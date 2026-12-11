@@ -75,7 +75,23 @@ export function ItemDetailPage() {
   const autoMarkedIdRef = useRef<number | null>(null);
   const qaEndRef = useRef<HTMLDivElement | null>(null);
 
-  const starterQuestions = [t('detail.starterQ1'), t('detail.starterQ2'), t('detail.starterQ3')];
+  const askPresets = [
+    {
+      id: 'takeaways',
+      label: t('detail.presetTakeawaysLabel'),
+      prompt: t('detail.presetTakeawaysPrompt'),
+    },
+    {
+      id: 'architecture',
+      label: t('detail.presetArchitectureLabel'),
+      prompt: t('detail.presetArchitecturePrompt'),
+    },
+    {
+      id: 'adoption',
+      label: t('detail.presetAdoptionLabel'),
+      prompt: t('detail.presetAdoptionPrompt'),
+    },
+  ];
 
   const { data: item, isLoading, error } = useQuery({
     queryKey: ['item', id],
@@ -256,7 +272,7 @@ export function ItemDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3">
         <Link
           to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-muted transition-colors hover:text-ink"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-sm font-medium text-muted transition-colors hover:text-ink md:min-h-0"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>{t('detail.backToRadar')}</span>
@@ -268,7 +284,7 @@ export function ItemDetailPage() {
               <button
                 type="button"
                 onClick={() => setAutoMarkRead((v) => !v)}
-                className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[36px] items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
                   autoMarkRead
                     ? 'border-line bg-elevated text-ink'
                     : 'border-line bg-surface text-muted hover:text-ink'
@@ -287,7 +303,7 @@ export function ItemDetailPage() {
                   })
                 }
                 disabled={noteMutation.isPending}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
                   item.note.isRead
                     ? 'border-line bg-elevated text-ink'
                     : 'border-line bg-surface text-ink hover:bg-elevated'
@@ -309,7 +325,7 @@ export function ItemDetailPage() {
                   )
                 }
                 disabled={noteMutation.isPending}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
                   item.note.isBookmarked
                     ? 'border-selected bg-selected text-selected-ink'
                     : 'border-line bg-surface text-ink hover:bg-elevated'
@@ -326,7 +342,7 @@ export function ItemDetailPage() {
           <button
             type="button"
             onClick={() => void handleCopy('link')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
               copiedKind === 'link'
                 ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
                 : 'border-line bg-surface text-ink hover:bg-elevated'
@@ -344,7 +360,7 @@ export function ItemDetailPage() {
           <button
             type="button"
             onClick={() => void handleCopy('md')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
               copiedKind === 'md'
                 ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
                 : 'border-line bg-surface text-ink hover:bg-elevated'
@@ -363,7 +379,7 @@ export function ItemDetailPage() {
             href={item.canonicalUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated md:min-h-0"
           >
             <span>{t('detail.originalLink')}</span>
             <ExternalLink className="h-3.5 w-3.5" />
@@ -374,8 +390,8 @@ export function ItemDetailPage() {
       {/* Split Two-Column Reader & Intelligence Panel */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
         {/* Left Column: Reader + GitHub Metrics + SKILL.md Inspector */}
-        <section className="space-y-4">
-          <div className="rounded-card border border-line bg-surface p-5 sm:p-7">
+        <section className="min-w-0 space-y-4">
+          <div className="min-w-0 rounded-card border border-line bg-surface p-4 sm:p-7">
             <div className="flex flex-wrap items-center gap-2">
               <ContentTypeBadge type={item.contentType} />
               <ProvenanceBadge provenance={item.provenance} />
@@ -492,20 +508,37 @@ export function ItemDetailPage() {
               </div>
             )}
 
-            <div className="mt-5">
+            <div className="mt-5 min-w-0 max-w-full">
               {activeTab === 'skill' && skillMdContent ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 font-mono text-xs tabular-nums text-muted">
                     <span>{t('detail.inspectedFile', { path: skillMdPath })}</span>
                     <span>{t('detail.charsCount', { count: skillMdContent.length.toLocaleString() })}</span>
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
+                  <pre className="max-w-full overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
                     {skillMdContent}
                   </pre>
                 </div>
               ) : (
-                <div className="fathom-prose text-ink">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                <div className="fathom-prose max-w-full overflow-x-auto text-ink">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      pre: ({ children, ...props }) => (
+                        <pre className="max-w-full overflow-x-auto" {...props}>
+                          {children}
+                        </pre>
+                      ),
+                      table: ({ children, ...props }) => (
+                        <div className="my-4 max-w-full overflow-x-auto">
+                          <table {...props}>{children}</table>
+                        </div>
+                      ),
+                      img: ({ ...props }) => (
+                        <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
+                      ),
+                    }}
+                  >
                     {item.rawContent || item.rawSummary || t('detail.noContentSnapshot')}
                   </ReactMarkdown>
                 </div>
@@ -647,7 +680,7 @@ export function ItemDetailPage() {
                           {entry.question}
                         </div>
                         <div className="rounded-lg border border-line bg-canvas p-3">
-                          <div className="fathom-prose-compact text-ink">
+                          <div className="fathom-prose-compact max-w-full overflow-x-auto text-ink">
                             <ReactMarkdown remarkPlugins={[remarkGfm]}>
                               {entry.answer}
                             </ReactMarkdown>
@@ -662,23 +695,7 @@ export function ItemDetailPage() {
                     <div ref={qaEndRef} />
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
-                    <p className="text-xs leading-relaxed text-muted">{t('detail.askEmptyHint')}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {starterQuestions.map((prompt) => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          onClick={() => submitQuestion(prompt)}
-                          disabled={askMutation.isPending}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-elevated disabled:opacity-50"
-                        >
-                          <MessageSquareText className="h-3 w-3 shrink-0 text-muted" />
-                          <span>{prompt}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <p className="text-xs leading-relaxed text-muted">{t('detail.askEmptyHint')}</p>
                 )}
 
                 {qaError && (
@@ -687,6 +704,23 @@ export function ItemDetailPage() {
                   </p>
                 )}
 
+                {/* One-Click Quick AI Deep-Reading Presets */}
+                <div className="flex flex-wrap gap-1.5">
+                  {askPresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => submitQuestion(preset.prompt)}
+                      disabled={askMutation.isPending}
+                      title={preset.prompt}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-left text-xs font-medium text-ink transition-colors hover:border-ink/30 hover:bg-elevated disabled:opacity-50 md:min-h-0"
+                    >
+                      <MessageSquareText className="h-3 w-3 shrink-0 text-muted" />
+                      <span>{preset.label}</span>
+                    </button>
+                  ))}
+                </div>
+
                 <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
                   <input
                     type="text"
@@ -694,12 +728,12 @@ export function ItemDetailPage() {
                     onChange={(e) => setQuestion(e.target.value)}
                     disabled={askMutation.isPending}
                     placeholder={t('detail.askPlaceholder')}
-                    className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-ink disabled:opacity-60"
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-ink disabled:opacity-60 md:min-h-0"
                   />
                   <button
                     type="submit"
                     disabled={askMutation.isPending || !question.trim()}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45 md:h-8 md:w-8"
                     title={t('detail.askSendAria')}
                     aria-label={t('detail.askSendAria')}
                   >

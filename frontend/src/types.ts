@@ -203,6 +203,11 @@ export interface OpmlImportResponse {
   sources: SourceItem[];
 }
 
+export interface SourcesCleanupResponse {
+  deletedItems: number;
+  olderThanDays: number;
+}
+
 export interface DigestTopItem {
   itemId: number;
   title: string;

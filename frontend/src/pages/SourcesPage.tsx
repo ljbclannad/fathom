@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Download,
+  Eraser,
   ExternalLink,
   FileUp,
   Languages,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import {
   formatDateTime,
@@ -48,6 +51,31 @@ export function SourcesPage() {
   const [lastRun, setLastRun] = useState<FetchRunSummary | null>(null);
   const [reanalyzeResult, setReanalyzeResult] = useState<ReanalyzeBatchResponse | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [rssCopied, setRssCopied] = useState(false);
+  const rssCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rssCopyTimerRef.current !== null) {
+        window.clearTimeout(rssCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyCuratedRss = async () => {
+    const url = api.curatedFeedUrl(packFilter);
+    const ok = await copyTextToClipboard(url);
+    if (!ok) return;
+    setRssCopied(true);
+    setNotice(t('rss.curatedCopiedNotice', { url }));
+    if (rssCopyTimerRef.current !== null) {
+      window.clearTimeout(rssCopyTimerRef.current);
+    }
+    rssCopyTimerRef.current = window.setTimeout(() => {
+      setRssCopied(false);
+      rssCopyTimerRef.current = null;
+    }, 2000);
+  };
 
   // Smart Feed Auto-Probe state
   const [probeUrl, setProbeUrl] = useState('');
@@ -119,6 +147,19 @@ export function SourcesPage() {
     onError: (err) => {
       setReanalyzeResult(null);
       setNotice(err instanceof ApiError ? err.message : t('admin.reanalyzeBatchError'));
+    },
+  });
+
+  const cleanupMutation = useMutation({
+    mutationFn: () => api.cleanupSources(30),
+    onSuccess: (res) => {
+      setNotice(t('sources.cleanupSuccess', { count: res.deletedItems }));
+      void queryClient.invalidateQueries({ queryKey: ['items'] });
+      void queryClient.invalidateQueries({ queryKey: ['stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['packs'] });
+    },
+    onError: (err) => {
+      setNotice(err instanceof ApiError ? err.message : t('sources.cleanupError'));
     },
   });
 
@@ -194,10 +235,28 @@ export function SourcesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyCuratedRss()}
+            title={t('rss.curatedTitle')}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors md:min-h-0 ${
+              rssCopied
+                ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+          >
+            {rssCopied ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Rss className="h-3.5 w-3.5 text-muted" />
+            )}
+            <span>{rssCopied ? t('rss.curatedCopied') : t('rss.curatedBtn')}</span>
+          </button>
+
           <a
             href={api.opmlExportUrl()}
             download="fathom-feeds.opml"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated md:min-h-0"
           >
             <Download className="h-3.5 w-3.5" />
             <span>{t('sources.exportOpml')}</span>
@@ -208,7 +267,7 @@ export function SourcesPage() {
               <button
                 type="button"
                 onClick={() => requireAdmin(() => setOpmlOpen(true))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated md:min-h-0"
               >
                 <Upload className="h-3.5 w-3.5" />
                 <span>{t('sources.importOpml')}</span>
@@ -217,7 +276,7 @@ export function SourcesPage() {
               <button
                 type="button"
                 onClick={() => requireAdmin(() => setAddOpen(true))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated md:min-h-0"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('sources.addManual')}</span>
@@ -228,7 +287,7 @@ export function SourcesPage() {
                 onClick={() => requireAdmin(() => reanalyzeBatchMutation.mutate())}
                 disabled={reanalyzeBatchMutation.isPending}
                 title={t('admin.reanalyzeBatchTitle')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50 md:min-h-0"
               >
                 {reanalyzeBatchMutation.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -244,9 +303,28 @@ export function SourcesPage() {
 
               <button
                 type="button"
+                onClick={() => requireAdmin(() => cleanupMutation.mutate())}
+                disabled={cleanupMutation.isPending}
+                title={t('sources.cleanupTitle')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50 md:min-h-0"
+              >
+                {cleanupMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eraser className="h-3.5 w-3.5 text-muted" />
+                )}
+                <span>
+                  {cleanupMutation.isPending
+                    ? t('sources.cleanupRunning')
+                    : t('sources.cleanupBtn')}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
                 disabled={fetchNowMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50 md:min-h-0"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${fetchNowMutation.isPending ? 'animate-spin' : ''}`}

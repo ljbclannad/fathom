@@ -201,6 +201,8 @@ const zhCN = {
   'feed.loadingMore': '加载中…',
   'feed.endOfFeed': '已加载全部匹配信号',
   'feed.clearFilters': '清空筛选',
+  'feed.filtersToggle': '筛选',
+  'feed.filtersToggleAria': '展开或收起更多筛选条件',
   'feed.loadError': '无法获取信号列表，请确认后端 API 服务已启动。',
   'feed.emptyTitle': '暂无匹配信号',
   'feed.emptyUnreadTitle': '已全部读完',
@@ -297,6 +299,15 @@ const zhCN = {
   'detail.starterQ1': '用 3 条要点概括本文的核心结论。',
   'detail.starterQ2': '这个方案有哪些主要权衡或局限？',
   'detail.starterQ3': '它适合如何接入日常工程工作流？',
+  'detail.presetTakeawaysLabel': '提炼中文精读要点',
+  'detail.presetTakeawaysPrompt':
+    '请用中文提炼本文 3–5 条结构化精读要点，包含关键指标、实验数据与核心结论。',
+  'detail.presetArchitectureLabel': '评估工程架构与优缺点',
+  'detail.presetArchitecturePrompt':
+    '请评估该方案的工程架构设计，总结核心优势、主要权衡局限与潜在风险。',
+  'detail.presetAdoptionLabel': '拆解实操落地步骤',
+  'detail.presetAdoptionPrompt':
+    '请拆解开发者可落地的实操步骤：如何快速上手试用，以及如何接入日常研发工作流？',
   'detail.securityAuditTitle': 'Skill 安全体检',
   'detail.securityCleanBefore': '确定性扫描已检查远程 Shell 管道执行、凭证外传、高危 ',
   'detail.securityCleanAfter': ' 命令及提示词注入模式，未检出风险项。',
@@ -315,6 +326,15 @@ const zhCN = {
   'sources.addManual': '添加自定义源',
   'sources.fetchNow': '立即抓取',
   'sources.fetching': '抓取中…',
+  'sources.cleanupBtn': '清理 30 天前噪音',
+  'sources.cleanupRunning': '清理中…',
+  'sources.cleanupTitle': '清理 30 天前被判定为「跳过」的低分噪音条目，高分与收藏均会保留',
+  'sources.cleanupSuccess': '已清理 {count} 条超期跳过条目，高分与收藏均已保留',
+  'sources.cleanupError': '清理超期噪音失败，请检查管理员登录状态。',
+  'rss.curatedBtn': '订阅精选 RSS',
+  'rss.curatedTitle': '复制 Fathom AI 精选 RSS 订阅地址',
+  'rss.curatedCopied': '已复制 RSS',
+  'rss.curatedCopiedNotice': '已复制精选 RSS 订阅地址：{url}',
   'admin.reanalyzeBatchBtn': '中文化旧摘要',
   'admin.reanalyzeBatchRunning': '中文化处理中…',
   'admin.reanalyzeBatchTitle': '批量将高分英文旧条目重新分析为中文摘要（每次最多 8 条）',
@@ -665,6 +685,8 @@ const en: Record<TranslationKey, string> = {
   'feed.loadingMore': 'Loading…',
   'feed.endOfFeed': 'All matching signals loaded',
   'feed.clearFilters': 'Clear filters',
+  'feed.filtersToggle': 'Filters',
+  'feed.filtersToggleAria': 'Toggle secondary filters',
   'feed.loadError': 'Could not load signals. Check that the backend API is running.',
   'feed.emptyTitle': 'No matching signals',
   'feed.emptyUnreadTitle': 'All caught up',
@@ -767,6 +789,15 @@ const en: Record<TranslationKey, string> = {
   'detail.starterQ1': 'Summarize the core technical takeaways in 3 bullets.',
   'detail.starterQ2': 'What are the main tradeoffs or limitations?',
   'detail.starterQ3': 'How does this fit into an engineering workflow?',
+  'detail.presetTakeawaysLabel': 'Key takeaways (zh-CN)',
+  'detail.presetTakeawaysPrompt':
+    'Extract 3–5 structured takeaways in Simplified Chinese (zh-CN), highlighting key metrics, benchmark numbers, and core conclusions.',
+  'detail.presetArchitectureLabel': 'Architecture & tradeoffs',
+  'detail.presetArchitecturePrompt':
+    'Evaluate the engineering architecture of this project/article: summarize the core design, strengths, tradeoffs, and limitations or risks.',
+  'detail.presetAdoptionLabel': 'Practical adoption steps',
+  'detail.presetAdoptionPrompt':
+    'Break down practical adoption steps: how can a developer quickly try this out and integrate it into their daily engineering workflow?',
   'detail.securityAuditTitle': 'Security & Skill audit',
   'detail.securityCleanBefore':
     'Deterministic scanner checked remote shell pipelines, credential exfiltration, destructive ',
@@ -788,6 +819,17 @@ const en: Record<TranslationKey, string> = {
   'sources.addManual': 'Add custom source',
   'sources.fetchNow': 'Fetch now',
   'sources.fetching': 'Fetching…',
+  'sources.cleanupBtn': 'Prune old skips',
+  'sources.cleanupRunning': 'Pruning…',
+  'sources.cleanupTitle':
+    'Delete low-score "Skip" items older than 30 days (preserves high-score signals & bookmarks)',
+  'sources.cleanupSuccess':
+    'Pruned {count} expired skip item(s); high-score signals and bookmarks were preserved.',
+  'sources.cleanupError': 'Failed to prune old skip items. Check your admin session.',
+  'rss.curatedBtn': 'Curated RSS',
+  'rss.curatedTitle': 'Copy Fathom AI-curated RSS feed URL',
+  'rss.curatedCopied': 'RSS copied',
+  'rss.curatedCopiedNotice': 'Copied curated RSS feed URL: {url}',
   'admin.reanalyzeBatchBtn': 'Re-analyze in zh-CN',
   'admin.reanalyzeBatchRunning': 'Re-analyzing…',
   'admin.reanalyzeBatchTitle':
