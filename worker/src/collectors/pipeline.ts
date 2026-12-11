@@ -1,0 +1,572 @@
+import { asJson, getSql, toIso, toIsoOrNull } from '../db';
+import type { FetchRunSummary, ItemDetail, SourceItem, WorkerEnv } from '../types';
+import { scanSkillSecurity, type SecurityReport } from '../analyzer/securityScanner';
+import { analyzeItem, type VerifiableItem, type VerificationResult } from '../analyzer/verifier';
+import {
+  canonicalizeUrl,
+  collectGitHubRelease,
+  collectGitHubSearch,
+  extractRepoRef,
+  inspectGitHubRepo,
+  type CollectedSignal,
+} from './github';
+import { collectHfPapers } from './hfPapers';
+import { collectHackerNews } from './hn';
+import { collectRss, stripHtmlTags, validateSafeHttpUrl } from './rss';
+import { collectWebIndex } from './webIndex';
+
+type DbRow = Record<string, unknown>;
+
+const MAX_GITHUB_INSPECTIONS_PER_SOURCE = 5;
+const SOURCE_CONCURRENCY = 3;
+
+function truncateText(value: string | null | undefined, max: number): string {
+  if (!value) return '';
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+export function mapSourceRow(row: DbRow): SourceItem {
+  return {
+    id: Number(row.id),
+    packCode: String(row.pack_code ?? ''),
+    sourceType: String(row.source_type ?? ''),
+    name: String(row.name ?? ''),
+    endpoint: String(row.endpoint ?? ''),
+    configJson: asJson<Record<string, unknown>>(row.config_json, {}),
+    fetchIntervalMin: Number(row.fetch_interval_min ?? 60),
+    enabled: Boolean(row.enabled),
+    lastFetchedAt: toIsoOrNull(row.last_fetched_at),
+    lastError: row.last_error == null ? null : String(row.last_error),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function defaultSecurityReport(): SecurityReport {
+  return { risk_level: 'low', has_skill_md: false, findings: [] };
+}
+
+function hasDetectedFile(meta: Record<string, unknown>, target: string): boolean {
+  const files = meta.detected_files;
+  if (!Array.isArray(files)) return false;
+  const lowerTarget = target.toLowerCase();
+  return files.some((entry) => {
+    const s = String(entry).toLowerCase();
+    return s === lowerTarget || s.endsWith(`/${lowerTarget}`);
+  });
+}
+
+async function runCollectorForSource(
+  source: SourceItem,
+  env: WorkerEnv
+): Promise<CollectedSignal[]> {
+  const type = source.sourceType.toLowerCase();
+  switch (type) {
+    case 'rss':
+      return collectRss(source, env);
+    case 'github_search':
+      return collectGitHubSearch(source, env);
+    case 'github_release':
+      return collectGitHubRelease(source, env);
+    case 'hn':
+      return collectHackerNews(source);
+    case 'hf_papers':
+      return collectHfPapers(source);
+    case 'web_index':
+    case 'anthropic_engineering':
+      return collectWebIndex(source);
+    default:
+      return [];
+  }
+}
+
+async function analyzeAndPersist(
+  env: WorkerEnv,
+  itemRow: DbRow
+): Promise<VerificationResult | null> {
+  const sql = getSql(env);
+  const itemId = Number(itemRow.id);
+  const metadata = asJson<Record<string, unknown>>(itemRow.metadata_json, {});
+  const skillMd =
+    typeof metadata.skill_md_content === 'string' && metadata.skill_md_content.trim()
+      ? metadata.skill_md_content
+      : null;
+  const hasSkillMd = Boolean(skillMd) || hasDetectedFile(metadata, 'SKILL.md');
+
+  const verifiable: VerifiableItem = {
+    id: itemId,
+    canonicalUrl: String(itemRow.canonical_url ?? ''),
+    contentType: String(itemRow.content_type ?? 'article'),
+    provenance: String(itemRow.provenance ?? 'community'),
+    title: String(itemRow.title ?? ''),
+    author: String(itemRow.author ?? ''),
+    rawSummary: String(itemRow.raw_summary ?? ''),
+    rawContent: String(itemRow.raw_content ?? ''),
+    metadata,
+  };
+
+  try {
+    const securityReport = scanSkillSecurity(skillMd, verifiable.rawContent, hasSkillMd);
+    const result = await analyzeItem(verifiable, securityReport, env);
+
+    await sql`
+      INSERT INTO item_analyses (
+        item_id,
+        one_liner,
+        verdict,
+        score,
+        highlights_json,
+        fit_scenarios,
+        tags_json,
+        security_report_json,
+        model_name,
+        analyzed_at
+      )
+      VALUES (
+        ${itemId},
+        ${result.oneLiner},
+        ${result.verdict},
+        ${result.score},
+        ${JSON.stringify(result.highlights)}::jsonb,
+        ${result.fitScenarios},
+        ${JSON.stringify(result.tags)}::jsonb,
+        ${JSON.stringify(result.securityReport)}::jsonb,
+        ${result.modelName},
+        NOW()
+      )
+      ON CONFLICT (item_id) DO UPDATE SET
+        one_liner = EXCLUDED.one_liner,
+        verdict = EXCLUDED.verdict,
+        score = EXCLUDED.score,
+        highlights_json = EXCLUDED.highlights_json,
+        fit_scenarios = EXCLUDED.fit_scenarios,
+        tags_json = EXCLUDED.tags_json,
+        security_report_json = EXCLUDED.security_report_json,
+        model_name = EXCLUDED.model_name,
+        analyzed_at = NOW()
+    `;
+
+    await sql`UPDATE items SET status = 'analyzed' WHERE id = ${itemId}`;
+    return result;
+  } catch {
+    await sql`UPDATE items SET status = 'failed' WHERE id = ${itemId}`.catch(() => {});
+    return null;
+  }
+}
+
+async function enrichAndInsertSignal(
+  env: WorkerEnv,
+  signal: CollectedSignal,
+  source: SourceItem | null,
+  allowGitHubInspection: boolean
+): Promise<DbRow | null> {
+  const sql = getSql(env);
+  const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
+  if (source) {
+    metadata.pack_code = source.packCode;
+  }
+
+  let rawContent = signal.rawContent ?? '';
+  let rawSummary = signal.rawSummary ?? '';
+  let contentType = signal.contentType || 'article';
+
+  const repoRef = extractRepoRef(signal.canonicalUrl);
+  if (allowGitHubInspection && repoRef && !('detected_files' in metadata)) {
+    const inspected = await inspectGitHubRepo(repoRef.canonicalRepoUrl, env);
+    if (inspected) {
+      Object.assign(metadata, inspected.metadata);
+      if (rawContent.length < 200 && inspected.readme) {
+        rawContent = inspected.readme;
+      }
+      if (!rawSummary && inspected.description) {
+        rawSummary = inspected.description;
+      }
+      if (inspected.skillMdContent && contentType.toLowerCase() === 'repo') {
+        contentType = 'skill';
+      }
+    }
+  }
+
+  const inserted = (await sql`
+    INSERT INTO items (
+      source_id,
+      canonical_url,
+      content_type,
+      provenance,
+      title,
+      author,
+      raw_summary,
+      raw_content,
+      metadata_json,
+      status,
+      published_at,
+      fetched_at
+    )
+    VALUES (
+      ${source ? source.id : null},
+      ${signal.canonicalUrl},
+      ${contentType},
+      ${signal.provenance || 'community'},
+      ${truncateText(signal.title, 500)},
+      ${truncateText(signal.author, 190)},
+      ${rawSummary},
+      ${rawContent},
+      ${JSON.stringify(metadata)}::jsonb,
+      'pending',
+      ${signal.publishedAt || new Date().toISOString()}::timestamptz,
+      NOW()
+    )
+    ON CONFLICT (canonical_url) DO NOTHING
+    RETURNING *
+  `) as DbRow[];
+
+  return inserted[0] ?? null;
+}
+
+export async function runFetchCycle(
+  env: WorkerEnv,
+  options?: { sourceId?: number; batchSize?: number }
+): Promise<FetchRunSummary> {
+  const sql = getSql(env);
+  let sourceRows: DbRow[];
+
+  if (options?.sourceId != null) {
+    sourceRows = (await sql`
+      SELECT * FROM sources WHERE id = ${options.sourceId} LIMIT 1
+    `) as DbRow[];
+    if (sourceRows.length === 0) {
+      throw new Error(`Source not found: ${options.sourceId}`);
+    }
+  } else if (options?.batchSize && options.batchSize > 0) {
+    const limit = Math.min(Math.trunc(options.batchSize), 50);
+    sourceRows = (await sql`
+      SELECT * FROM sources
+      WHERE enabled = TRUE
+      ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
+      LIMIT ${limit}
+    `) as DbRow[];
+  } else {
+    sourceRows = (await sql`
+      SELECT * FROM sources
+      WHERE enabled = TRUE
+      ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
+    `) as DbRow[];
+  }
+
+  const sources = sourceRows.map(mapSourceRow);
+  let itemsDiscovered = 0;
+  let itemsAnalyzed = 0;
+  const errors: string[] = [];
+
+  const processOneSource = async (source: SourceItem): Promise<void> => {
+    try {
+      const signals = await runCollectorForSource(source, env);
+      let inspectionsDone = 0;
+
+      for (const signal of signals) {
+        const existing = (await sql`
+          SELECT id FROM items WHERE canonical_url = ${signal.canonicalUrl} LIMIT 1
+        `) as DbRow[];
+        if (existing.length > 0) {
+          continue;
+        }
+
+        const shouldInspect =
+          inspectionsDone < MAX_GITHUB_INSPECTIONS_PER_SOURCE &&
+          Boolean(extractRepoRef(signal.canonicalUrl));
+        if (shouldInspect) {
+          inspectionsDone++;
+        }
+
+        const inserted = await enrichAndInsertSignal(env, signal, source, shouldInspect);
+        if (!inserted) {
+          continue;
+        }
+
+        itemsDiscovered++;
+        const analysis = await analyzeAndPersist(env, inserted);
+        if (analysis) {
+          itemsAnalyzed++;
+        }
+      }
+
+      await sql`
+        UPDATE sources
+        SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW()
+        WHERE id = ${source.id}
+      `;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      errors.push(`${source.name}: ${reason}`);
+      await sql`
+        UPDATE sources
+        SET last_fetched_at = NOW(), last_error = ${truncateText(reason, 500)}, updated_at = NOW()
+        WHERE id = ${source.id}
+      `.catch(() => {});
+    }
+  };
+
+  for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
+    const slice = sources.slice(i, i + SOURCE_CONCURRENCY);
+    await Promise.all(slice.map((src) => processOneSource(src)));
+  }
+
+  return {
+    triggered: true,
+    alreadyRunning: false,
+    sourcesProcessed: sources.length,
+    itemsDiscovered,
+    itemsAnalyzed,
+    errors,
+  };
+}
+
+export async function getItemDetailById(
+  env: WorkerEnv,
+  itemId: number,
+  userId: number | null = null
+): Promise<ItemDetail | null> {
+  const sql = getSql(env);
+  const rows = (await sql`
+    SELECT
+      i.*,
+      s.name AS source_name,
+      s.pack_code AS source_pack_code,
+      a.one_liner,
+      a.verdict,
+      a.score,
+      a.highlights_json,
+      a.fit_scenarios,
+      a.tags_json,
+      a.security_report_json,
+      a.model_name,
+      a.analyzed_at
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE i.id = ${itemId}
+    LIMIT 1
+  `) as DbRow[];
+
+  const row = rows[0];
+  if (!row) return null;
+
+  let noteRow: DbRow | null = null;
+  if (userId != null) {
+    const notes = (await sql`
+      SELECT is_bookmarked, is_read, note_markdown, updated_at
+      FROM user_notes
+      WHERE user_id = ${userId} AND item_id = ${itemId}
+      LIMIT 1
+    `) as DbRow[];
+    noteRow = notes[0] ?? null;
+  }
+
+  const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const packCode =
+    typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
+      ? row.source_pack_code
+      : typeof metadata.pack_code === 'string' && metadata.pack_code.trim()
+        ? metadata.pack_code
+        : 'ai_agent';
+
+  const hasAnalysis = row.one_liner != null || row.verdict != null;
+
+  return {
+    id: Number(row.id),
+    sourceId: row.source_id == null ? null : Number(row.source_id),
+    sourceName:
+      typeof row.source_name === 'string' && row.source_name.trim()
+        ? row.source_name
+        : 'Manual Ingest',
+    packCode,
+    canonicalUrl: String(row.canonical_url ?? ''),
+    contentType: String(row.content_type ?? 'article'),
+    provenance: String(row.provenance ?? 'community'),
+    title: String(row.title ?? ''),
+    author: String(row.author ?? ''),
+    rawSummary: String(row.raw_summary ?? ''),
+    rawContent: String(row.raw_content ?? ''),
+    metadata,
+    status: String(row.status ?? 'pending'),
+    publishedAt: toIso(row.published_at ?? row.fetched_at),
+    fetchedAt: toIso(row.fetched_at),
+    analysis: hasAnalysis
+      ? {
+          oneLiner: String(row.one_liner ?? ''),
+          verdict: String(row.verdict ?? 'skim'),
+          score: Number(row.score ?? 50),
+          highlights: asJson<string[]>(row.highlights_json, []),
+          fitScenarios: String(row.fit_scenarios ?? ''),
+          tags: asJson<string[]>(row.tags_json, []),
+          securityReport: asJson<SecurityReport>(
+            row.security_report_json,
+            defaultSecurityReport()
+          ),
+          modelName: String(row.model_name ?? ''),
+          analyzedAt: toIso(row.analyzed_at),
+        }
+      : null,
+    note: noteRow
+      ? {
+          isBookmarked: Boolean(noteRow.is_bookmarked),
+          isRead: Boolean(noteRow.is_read),
+          noteMarkdown: String(noteRow.note_markdown ?? ''),
+          updatedAt: toIsoOrNull(noteRow.updated_at),
+        }
+      : {
+          isBookmarked: false,
+          isRead: false,
+          noteMarkdown: '',
+          updatedAt: null,
+        },
+  };
+}
+
+function extractMetaContent(html: string, names: string[]): string {
+  const metaRegex = /<meta\b[^>]*>/gi;
+  const targets = new Set(names.map((n) => n.toLowerCase()));
+  let match: RegExpExecArray | null;
+  while ((match = metaRegex.exec(html)) !== null) {
+    const tag = match[0];
+    const nameMatch = /\b(?:name|property)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const attrName = (nameMatch?.[1] ?? nameMatch?.[2] ?? '').trim().toLowerCase();
+    if (!targets.has(attrName)) continue;
+    const contentMatch = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const content = (contentMatch?.[1] ?? contentMatch?.[2] ?? '').trim();
+    if (content) return content;
+  }
+  return '';
+}
+
+function extractHtmlTitle(html: string): string {
+  const m = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  return m ? stripHtmlTags(m[1]) : '';
+}
+
+export async function ingestManualUrl(
+  env: WorkerEnv,
+  input: { url: string; packCode?: string; contentType?: string },
+  userId: number | null = null
+): Promise<ItemDetail> {
+  const canonicalUrl = canonicalizeUrl(input.url);
+  validateSafeHttpUrl(canonicalUrl);
+
+  const sql = getSql(env);
+  const existingRows = (await sql`
+    SELECT * FROM items WHERE canonical_url = ${canonicalUrl} LIMIT 1
+  `) as DbRow[];
+
+  if (existingRows.length > 0) {
+    const existing = existingRows[0];
+    await analyzeAndPersist(env, existing);
+    const detail = await getItemDetailById(env, Number(existing.id), userId);
+    if (!detail) {
+      throw new Error(`Failed to reload item ${existing.id}`);
+    }
+    return detail;
+  }
+
+  const resolvedPack = input.packCode?.trim() || 'ai_agent';
+  const contentTypeHint = input.contentType?.trim() || '';
+  const metadata: Record<string, unknown> = { pack_code: resolvedPack };
+
+  let title = canonicalUrl;
+  let author = 'manual';
+  let summary = '';
+  let content = '';
+  let contentType = contentTypeHint || 'article';
+
+  const repoRef = extractRepoRef(canonicalUrl);
+  if (repoRef) {
+    contentType = contentTypeHint || 'repo';
+    const inspected = await inspectGitHubRepo(repoRef.canonicalRepoUrl, env);
+    if (inspected) {
+      title = inspected.description
+        ? `${inspected.fullName} — ${truncateText(inspected.description, 100)}`
+        : inspected.fullName;
+      author = inspected.author;
+      summary = inspected.description;
+      content = inspected.readme || inspected.description;
+      Object.assign(metadata, inspected.metadata);
+      if (inspected.skillMdContent && !contentTypeHint) {
+        contentType = 'skill';
+      }
+    } else {
+      title = repoRef.fullName;
+      author = repoRef.owner;
+      summary = 'GitHub repository queued for inspection.';
+    }
+  } else {
+    try {
+      const response = await fetch(canonicalUrl, {
+        headers: {
+          'User-Agent': 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.ok) {
+        const html = (await response.text()).slice(0, 512_000);
+        const pageTitle = extractHtmlTitle(html);
+        if (pageTitle) title = pageTitle;
+        const metaDesc = extractMetaContent(html, ['description', 'og:description']);
+        const metaAuthor = extractMetaContent(html, ['author']);
+        if (metaAuthor) author = metaAuthor;
+        const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+        const bodyText = stripHtmlTags(bodyMatch ? bodyMatch[1] : html);
+        summary = metaDesc || truncateText(bodyText, 300);
+        content = truncateText(bodyText, 24_000);
+      }
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'Error';
+      summary = `Manually submitted URL (${name} while fetching live preview).`;
+    }
+  }
+
+  const signal: CollectedSignal = {
+    canonicalUrl,
+    contentType,
+    provenance: 'manual',
+    title,
+    author,
+    rawSummary: summary,
+    rawContent: content,
+    metadata,
+    publishedAt: new Date().toISOString(),
+  };
+
+  let savedRow = await enrichAndInsertSignal(env, signal, null, false);
+  if (!savedRow) {
+    const retryRows = (await sql`
+      SELECT * FROM items WHERE canonical_url = ${canonicalUrl} LIMIT 1
+    `) as DbRow[];
+    savedRow = retryRows[0] ?? null;
+  }
+  if (!savedRow) {
+    throw new Error('Failed to persist ingested URL');
+  }
+
+  await analyzeAndPersist(env, savedRow);
+  const detail = await getItemDetailById(env, Number(savedRow.id), userId);
+  if (!detail) {
+    throw new Error(`Failed to load ingested item ${savedRow.id}`);
+  }
+  return detail;
+}
+
+export async function reanalyzeItemById(
+  env: WorkerEnv,
+  itemId: number,
+  userId: number | null = null
+): Promise<ItemDetail | null> {
+  const sql = getSql(env);
+  const rows = (await sql`
+    SELECT * FROM items WHERE id = ${itemId} LIMIT 1
+  `) as DbRow[];
+  const itemRow = rows[0];
+  if (!itemRow) return null;
+
+  await analyzeAndPersist(env, itemRow);
+  return getItemDetailById(env, itemId, userId);
+}
