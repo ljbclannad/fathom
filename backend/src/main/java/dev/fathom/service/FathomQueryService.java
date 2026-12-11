@@ -1,6 +1,7 @@
 package dev.fathom.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import dev.fathom.auth.UnauthorizedException;
 import dev.fathom.dto.ApiDtos;
 import dev.fathom.dto.ApiDtos.*;
 import dev.fathom.entity.ItemAnalysisEntity;
@@ -61,8 +62,9 @@ public class FathomQueryService {
                                       String query,
                                       Boolean bookmarkedOnly,
                                       Boolean unreadOnly,
-                                      int limit) {
-        return listFeed(packCode, null, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit);
+                                      int limit,
+                                      Long userId) {
+        return listFeed(packCode, null, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit, userId);
     }
 
     public List<ItemCardDto> listFeed(String packCode,
@@ -73,7 +75,11 @@ public class FathomQueryService {
                                       String query,
                                       Boolean bookmarkedOnly,
                                       Boolean unreadOnly,
-                                      int limit) {
+                                      int limit,
+                                      Long userId) {
+        if (userId == null && Boolean.TRUE.equals(bookmarkedOnly)) {
+            return List.of();
+        }
         List<ItemEntity> items = itemMapper.selectList(
                 new LambdaQueryWrapper<ItemEntity>()
                         .orderByDesc(ItemEntity::getPublishedAt)
@@ -87,8 +93,7 @@ public class FathomQueryService {
                 .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
         Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
                 .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
-        Map<Long, UserNoteEntity> notesByItemId = noteMapper.selectList(null).stream()
-                .collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = loadNotesByItemId(userId);
 
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         int max = limit <= 0 ? 100 : Math.min(limit, 300);
@@ -148,7 +153,7 @@ public class FathomQueryService {
         return result;
     }
 
-    public Optional<ItemDetailDto> getItemDetail(Long id) {
+    public Optional<ItemDetailDto> getItemDetail(Long id, Long userId) {
         ItemEntity item = itemMapper.selectById(id);
         if (item == null) {
             return Optional.empty();
@@ -157,40 +162,49 @@ public class FathomQueryService {
         ItemAnalysisEntity analysis = analysisMapper.selectOne(
                 new LambdaQueryWrapper<ItemAnalysisEntity>().eq(ItemAnalysisEntity::getItemId, id)
         );
-        UserNoteEntity note = noteMapper.selectOne(
-                new LambdaQueryWrapper<UserNoteEntity>().eq(UserNoteEntity::getItemId, id)
+        UserNoteEntity note = userId == null ? null : noteMapper.selectOne(
+                new LambdaQueryWrapper<UserNoteEntity>()
+                        .eq(UserNoteEntity::getUserId, userId)
+                        .eq(UserNoteEntity::getItemId, id)
         );
         return Optional.of(ApiDtos.toDetail(item, source, analysis, note));
     }
 
-    public NoteDto upsertNote(Long itemId, UpdateNoteRequest req) {
+    public NoteDto upsertNote(Long itemId, UpdateNoteRequest req, Long userId) {
+        if (userId == null) {
+            throw new UnauthorizedException("Authentication required to update notes or bookmarks.");
+        }
         ItemEntity item = itemMapper.selectById(itemId);
         if (item == null) {
             throw new IllegalArgumentException("Item not found: " + itemId);
         }
+        UpdateNoteRequest safeReq = req != null ? req : new UpdateNoteRequest(null, null, null);
         UserNoteEntity existing = noteMapper.selectOne(
-                new LambdaQueryWrapper<UserNoteEntity>().eq(UserNoteEntity::getItemId, itemId)
+                new LambdaQueryWrapper<UserNoteEntity>()
+                        .eq(UserNoteEntity::getUserId, userId)
+                        .eq(UserNoteEntity::getItemId, itemId)
         );
         if (existing == null) {
             UserNoteEntity created = new UserNoteEntity();
+            created.setUserId(userId);
             created.setItemId(itemId);
-            created.setIsBookmarked(Boolean.TRUE.equals(req.isBookmarked()));
-            created.setIsRead(Boolean.TRUE.equals(req.isRead()));
-            created.setNoteMarkdown(req.noteMarkdown() != null ? req.noteMarkdown() : "");
+            created.setIsBookmarked(Boolean.TRUE.equals(safeReq.isBookmarked()));
+            created.setIsRead(Boolean.TRUE.equals(safeReq.isRead()));
+            created.setNoteMarkdown(safeReq.noteMarkdown() != null ? safeReq.noteMarkdown() : "");
             created.setUpdatedAt(OffsetDateTime.now());
             noteMapper.insert(created);
             return NoteDto.from(created);
         } else {
-            if (req.isBookmarked() != null) existing.setIsBookmarked(req.isBookmarked());
-            if (req.isRead() != null) existing.setIsRead(req.isRead());
-            if (req.noteMarkdown() != null) existing.setNoteMarkdown(req.noteMarkdown());
+            if (safeReq.isBookmarked() != null) existing.setIsBookmarked(safeReq.isBookmarked());
+            if (safeReq.isRead() != null) existing.setIsRead(safeReq.isRead());
+            if (safeReq.noteMarkdown() != null) existing.setNoteMarkdown(safeReq.noteMarkdown());
             existing.setUpdatedAt(OffsetDateTime.now());
             noteMapper.updateById(existing);
             return NoteDto.from(existing);
         }
     }
 
-    public StatsSummaryDto getStatsSummary() {
+    public StatsSummaryDto getStatsSummary(Long userId) {
         List<SourceEntity> sources = sourceMapper.selectList(
                 new LambdaQueryWrapper<SourceEntity>()
                         .orderByAsc(SourceEntity::getPackCode)
@@ -201,8 +215,7 @@ public class FathomQueryService {
                 .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
         Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
                 .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
-        Map<Long, UserNoteEntity> notesByItemId = noteMapper.selectList(null).stream()
-                .collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = loadNotesByItemId(userId);
 
         OffsetDateTime todayCutoff = OffsetDateTime.now().minusHours(24);
 
@@ -286,7 +299,10 @@ public class FathomQueryService {
         );
     }
 
-    public MarkReadResponse markItemsRead(MarkReadRequest request) {
+    public MarkReadResponse markItemsRead(MarkReadRequest request, Long userId) {
+        if (userId == null) {
+            throw new UnauthorizedException("Authentication required to update read state.");
+        }
         boolean targetRead = request == null || request.read() == null || request.read();
         String packFilter = request != null && request.packCode() != null && !request.packCode().isBlank()
                 && !"all".equalsIgnoreCase(request.packCode())
@@ -304,8 +320,7 @@ public class FathomQueryService {
 
         Map<Long, SourceEntity> sourcesById = sourceMapper.selectList(null).stream()
                 .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
-        Map<Long, UserNoteEntity> notesByItemId = noteMapper.selectList(null).stream()
-                .collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = loadNotesByItemId(userId);
 
         OffsetDateTime now = OffsetDateTime.now();
         int updatedCount = 0;
@@ -329,6 +344,7 @@ public class FathomQueryService {
             if (existing == null) {
                 if (targetRead) {
                     UserNoteEntity created = new UserNoteEntity();
+                    created.setUserId(userId);
                     created.setItemId(item.getId());
                     created.setIsBookmarked(false);
                     created.setIsRead(true);
@@ -346,6 +362,15 @@ public class FathomQueryService {
         }
 
         return new MarkReadResponse(updatedCount);
+    }
+
+    private Map<Long, UserNoteEntity> loadNotesByItemId(Long userId) {
+        if (userId == null) {
+            return Map.of();
+        }
+        return noteMapper.selectList(
+                new LambdaQueryWrapper<UserNoteEntity>().eq(UserNoteEntity::getUserId, userId)
+        ).stream().collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
     }
 
     private String resolveItemPack(ItemEntity item, SourceEntity source) {
@@ -390,8 +415,8 @@ public class FathomQueryService {
         return summaries;
     }
 
-    public String buildLibraryMarkdownExport(String packCode, String query) {
-        List<ItemCardDto> saved = listFeed(packCode, null, null, null, query, true, null, 300);
+    public String buildLibraryMarkdownExport(String packCode, String query, Long userId) {
+        List<ItemCardDto> saved = listFeed(packCode, null, null, null, query, true, null, 300, userId);
         StringBuilder md = new StringBuilder();
         md.append("# Fathom Library Export\n\n");
         md.append("> Generated: ").append(OffsetDateTime.now()).append(" | Bookmarked signals: ").append(saved.size()).append("\n\n");

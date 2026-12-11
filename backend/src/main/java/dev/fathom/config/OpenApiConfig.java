@@ -22,6 +22,6 @@ public class OpenApiConfig {
                                 .type(SecurityScheme.Type.HTTP)
                                 .scheme("bearer")
                                 .bearerFormat("JWT")
-                                .description("Obtain an admin token via POST /api/auth/login")));
+                                .description("Obtain a Bearer JWT via GitHub OAuth (GET /api/auth/github/login) or local admin login (POST /api/auth/login)")));
     }
 }

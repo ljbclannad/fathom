@@ -45,6 +45,12 @@ fathom:
     admin-password: ${FATHOM_ADMIN_PASSWORD:fathom-admin}
     jwt-secret: ${FATHOM_AUTH_JWT_SECRET:fathom-dev-secret-change-in-production-32bytes!}
     token-ttl-hours: ${FATHOM_AUTH_TOKEN_TTL_HOURS:168}
+    frontend-base-url: ${FATHOM_FRONTEND_BASE_URL:http://localhost:3000}
+    github:
+      client-id: ${FATHOM_GITHUB_OAUTH_CLIENT_ID:}
+      client-secret: ${FATHOM_GITHUB_OAUTH_CLIENT_SECRET:}
+      callback-url: ${FATHOM_GITHUB_OAUTH_CALLBACK_URL:http://localhost:3000/api/auth/github/callback}
+      admin-logins: ${FATHOM_ADMIN_GITHUB_LOGINS:}
   seed-demo: ${FATHOM_SEED_DEMO:true}
   llm:
     base-url: ${FATHOM_LLM_BASE_URL:https://api.openai.com/v1}

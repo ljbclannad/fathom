@@ -19,9 +19,29 @@ public final class ApiDtos {
 
     public record LoginRequest(@NotBlank String password) {}
 
-    public record LoginResponse(String token, String expiresAt, boolean authenticated) {}
+    public record UserProfileDto(
+            Long id,
+            String username,
+            String displayName,
+            String avatarUrl,
+            String role
+    ) {}
 
-    public record AuthStatusResponse(boolean authenticated, String role, String expiresAt) {}
+    public record LoginResponse(
+            String token,
+            UserProfileDto user,
+            long expiresInSeconds,
+            String expiresAt,
+            boolean authenticated
+    ) {}
+
+    public record AuthStatusResponse(
+            boolean authenticated,
+            boolean githubOAuthEnabled,
+            UserProfileDto user,
+            String role,
+            String expiresAt
+    ) {}
 
     public record IngestUrlRequest(
             @NotBlank String url,
@@ -260,12 +280,12 @@ public final class ApiDtos {
     ) {
         public static NoteDto from(UserNoteEntity entity) {
             if (entity == null) {
-                return new NoteDto(false, false, "", null);
+                return new NoteDto(false, false, null, null);
             }
             return new NoteDto(
                     Boolean.TRUE.equals(entity.getIsBookmarked()),
                     Boolean.TRUE.equals(entity.getIsRead()),
-                    entity.getNoteMarkdown() != null ? entity.getNoteMarkdown() : "",
+                    entity.getNoteMarkdown(),
                     entity.getUpdatedAt()
             );
         }

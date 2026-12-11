@@ -1,10 +1,13 @@
 package dev.fathom.controller;
 
+import dev.fathom.auth.AuthContext;
+import dev.fathom.auth.AuthenticatedUser;
 import dev.fathom.dto.ApiDtos.*;
 import dev.fathom.entity.ItemEntity;
 import dev.fathom.service.FathomQueryService;
 import dev.fathom.service.ItemQaService;
 import dev.fathom.service.PipelineOrchestrator;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -37,44 +40,57 @@ public class ItemController {
             @RequestParam(required = false) String riskLevel,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Boolean bookmarked,
+            @RequestParam(required = false) Boolean bookmarkedOnly,
             @RequestParam(required = false) Boolean unread,
             @RequestParam(required = false) Boolean unreadOnly,
-            @RequestParam(defaultValue = "100") int limit) {
+            @RequestParam(defaultValue = "100") int limit,
+            HttpServletRequest request) {
+        Boolean effectiveBookmarkedOnly = Boolean.TRUE.equals(bookmarkedOnly) || Boolean.TRUE.equals(bookmarked) ? Boolean.TRUE : null;
         Boolean effectiveUnreadOnly = Boolean.TRUE.equals(unreadOnly) || Boolean.TRUE.equals(unread) ? Boolean.TRUE : null;
-        return queryService.listFeed(pack, sourceId, contentType, verdict, riskLevel, q, bookmarked, effectiveUnreadOnly, limit);
+        Long userId = AuthContext.getUserId(request);
+        return queryService.listFeed(pack, sourceId, contentType, verdict, riskLevel, q, effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId);
     }
 
     @PostMapping("/mark-read")
-    public MarkReadResponse markRead(@RequestBody(required = false) MarkReadRequest request) {
-        return queryService.markItemsRead(request);
+    public MarkReadResponse markRead(@RequestBody(required = false) MarkReadRequest request,
+                                     HttpServletRequest httpRequest) {
+        AuthenticatedUser user = AuthContext.requireUser(httpRequest);
+        return queryService.markItemsRead(request, user.id());
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ItemDetailDto> getItem(@PathVariable Long id) {
-        return queryService.getItemDetail(id)
+    public ResponseEntity<ItemDetailDto> getItem(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = AuthContext.getUserId(request);
+        return queryService.getItemDetail(id, userId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @PostMapping("/ingest")
-    public ResponseEntity<ItemDetailDto> ingestUrl(@Valid @RequestBody IngestUrlRequest request) {
+    public ResponseEntity<ItemDetailDto> ingestUrl(@Valid @RequestBody IngestUrlRequest request,
+                                                   HttpServletRequest httpRequest) {
         ItemEntity saved = orchestrator.ingestManualUrl(request.url(), request.packCode(), request.contentType());
-        return queryService.getItemDetail(saved.getId())
+        Long userId = AuthContext.getUserId(httpRequest);
+        return queryService.getItemDetail(saved.getId(), userId)
                 .map(dto -> ResponseEntity.status(HttpStatus.CREATED).body(dto))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build());
     }
 
     @PostMapping("/{id}/reanalyze")
-    public ResponseEntity<ItemDetailDto> reanalyze(@PathVariable Long id) {
+    public ResponseEntity<ItemDetailDto> reanalyze(@PathVariable Long id, HttpServletRequest httpRequest) {
         orchestrator.reanalyzeItem(id);
-        return queryService.getItemDetail(id)
+        Long userId = AuthContext.getUserId(httpRequest);
+        return queryService.getItemDetail(id, userId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
-    @PutMapping("/{id}/note")
-    public NoteDto updateNote(@PathVariable Long id, @RequestBody UpdateNoteRequest request) {
-        return queryService.upsertNote(id, request);
+    @RequestMapping(value = "/{id}/note", method = {RequestMethod.PUT, RequestMethod.POST})
+    public NoteDto updateNote(@PathVariable Long id,
+                              @RequestBody UpdateNoteRequest request,
+                              HttpServletRequest httpRequest) {
+        AuthenticatedUser user = AuthContext.requireUser(httpRequest);
+        return queryService.upsertNote(id, request, user.id());
     }
 
     @PostMapping("/{id}/ask")

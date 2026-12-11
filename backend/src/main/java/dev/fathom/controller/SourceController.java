@@ -85,7 +85,7 @@ public class SourceController {
         return ResponseEntity.status(HttpStatus.CREATED).body(entity);
     }
 
-    @PatchMapping("/sources/{id}")
+    @RequestMapping(value = "/sources/{id}", method = {RequestMethod.PATCH, RequestMethod.PUT})
     public ResponseEntity<SourceEntity> updateSource(@PathVariable Long id, @RequestBody UpdateSourceRequest req) {
         SourceEntity existing = sourceMapper.selectById(id);
         if (existing == null) {
