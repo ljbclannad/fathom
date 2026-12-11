@@ -7,6 +7,7 @@ import { RadarFeedPage } from './pages/RadarFeedPage';
 import { ItemDetailPage } from './pages/ItemDetailPage';
 import { SourcesPage } from './pages/SourcesPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { DigestPage } from './pages/DigestPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -29,6 +30,7 @@ export default function App() {
                 <Route path="/items/:id" element={<ItemDetailPage />} />
                 <Route path="/sources" element={<SourcesPage />} />
                 <Route path="/library" element={<LibraryPage />} />
+                <Route path="/digest" element={<DigestPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Layout>

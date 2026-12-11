@@ -126,3 +126,65 @@
   padding: 0.45rem 0.65rem;
   text-align: left;
 }
+
+/* Compact Markdown styling for AI Q&A answers */
+.fathom-prose-compact {
+  line-height: 1.6;
+  font-size: 0.8125rem;
+}
+
+.fathom-prose-compact p {
+  margin-bottom: 0.55rem;
+}
+
+.fathom-prose-compact p:last-child {
+  margin-bottom: 0;
+}
+
+.fathom-prose-compact ul,
+.fathom-prose-compact ol {
+  margin-left: 1.15rem;
+  margin-bottom: 0.55rem;
+}
+
+.fathom-prose-compact ul {
+  list-style-type: disc;
+}
+
+.fathom-prose-compact ol {
+  list-style-type: decimal;
+}
+
+.fathom-prose-compact li {
+  margin-bottom: 0.2rem;
+}
+
+.fathom-prose-compact code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.85em;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.25rem;
+  background-color: var(--bg-elevated);
+}
+
+.fathom-prose-compact pre {
+  background-color: #0d1520;
+  color: #e2e8f0;
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.45rem;
+  overflow-x: auto;
+  margin: 0.5rem 0;
+  border: 1px solid var(--border-line);
+}
+
+.fathom-prose-compact pre code {
+  background-color: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.fathom-prose-compact a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

@@ -102,3 +102,111 @@ export interface HealthStatus {
   pipelineRunning: boolean;
   virtualThread: boolean;
 }
+
+export interface PackStat {
+  packCode: string;
+  total: number;
+  unread: number;
+}
+
+export interface SourceStat {
+  sourceId: number;
+  sourceName: string;
+  packCode: string;
+  total: number;
+  unread: number;
+}
+
+export interface StatsSummary {
+  totalItems: number;
+  unreadItems: number;
+  bookmarkedItems: number;
+  todayItems: number;
+  mustReadUnread: number;
+  byPack: PackStat[];
+  bySource: SourceStat[];
+}
+
+export interface MarkReadRequest {
+  packCode?: string | null;
+  sourceId?: number | null;
+  itemIds?: number[] | null;
+  read: boolean;
+}
+
+export interface MarkReadResponse {
+  updatedCount: number;
+}
+
+export interface FeedPreviewItem {
+  title: string;
+  url: string;
+  publishedAt?: string;
+}
+
+export interface FeedProbeResult {
+  inputUrl: string;
+  feedUrl: string;
+  title: string;
+  feedType: string;
+  previewItems: FeedPreviewItem[];
+}
+
+export interface OpmlImportResponse {
+  importedCount: number;
+  skippedCount: number;
+  sources: SourceItem[];
+}
+
+export interface DigestTopItem {
+  itemId: number;
+  title: string;
+  verdict: string;
+  score: number;
+  oneLiner: string;
+  canonicalUrl: string;
+}
+
+export interface DigestItem {
+  id: number;
+  digestDate: string;
+  title: string;
+  summaryMarkdown: string;
+  itemCount: number;
+  mustReadCount: number;
+  topItems: DigestTopItem[];
+  pushedAt: string | null;
+  createdAt: string;
+}
+
+export type WebhookProvider = 'feishu' | 'generic' | 'slack' | 'discord';
+
+export interface WebhookItem {
+  id: number;
+  name: string;
+  provider: WebhookProvider;
+  webhookUrl: string;
+  enabled: boolean;
+  lastPushedAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+}
+
+export interface WebhookUpsertPayload {
+  id?: number;
+  name: string;
+  provider: WebhookProvider;
+  webhookUrl: string;
+  enabled: boolean;
+}
+
+export interface WebhookTestResult {
+  ok: boolean;
+  statusCode: number;
+  message: string;
+}
+
+export interface ItemAskResponse {
+  answer: string;
+  modelName: string;
+}
