@@ -164,8 +164,10 @@ export function SourcesPage() {
       {/* Header & OPML / Fetch Actions */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('sources.title')}</h1>
-          <p className="mt-1 text-sm text-muted">{t('sources.subtitle')}</p>
+          <h2 className="text-xl font-bold tracking-tight text-ink">{t('sources.title')}</h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
+            {t('sources.subtitle')}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -485,7 +487,7 @@ export function SourcesPage() {
       {/* Sources Status Table */}
       <div className="overflow-x-auto rounded-card border border-line bg-surface">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-line bg-elevated text-xs text-muted">
+          <thead className="border-b border-line bg-rail text-xs text-muted">
             <tr>
               <th className="px-4 py-3 font-medium">{t('sources.colSource')}</th>
               <th className="px-4 py-3 font-medium">{t('sources.colPackType')}</th>
@@ -930,11 +932,11 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
                 className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
               >
                 <option value="rss">{t('sources.type.rss')}</option>
+                <option value="hf_papers">{t('sources.type.hf_papers')}</option>
+                <option value="web_index">{t('sources.type.web_index')}</option>
                 <option value="github_release">{t('sources.type.github_release')}</option>
                 <option value="github_search">{t('sources.type.github_search')}</option>
                 <option value="hn">{t('sources.type.hn')}</option>
-                <option value="hf_papers">{t('sources.type.hf_papers')}</option>
-                <option value="web_index">{t('sources.type.web_index')}</option>
               </select>
             </div>
           </div>
@@ -965,12 +967,12 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
               placeholder={
                 sourceType === 'rss'
                   ? 'https://example.dev/feed.xml'
-                  : sourceType === 'github_release'
-                    ? 'owner/repo'
-                    : sourceType === 'hf_papers'
-                      ? 'https://huggingface.co/api/daily_papers'
-                      : sourceType === 'web_index'
-                        ? 'https://www.anthropic.com/engineering'
+                  : sourceType === 'hf_papers'
+                    ? 'https://huggingface.co/api/daily_papers'
+                    : sourceType === 'web_index'
+                      ? 'https://www.anthropic.com/engineering'
+                      : sourceType === 'github_release'
+                        ? 'owner/repo'
                         : sourceType === 'hn'
                           ? 'agentic coding'
                           : 'topic:agent-skills stars:>=10'

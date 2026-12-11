@@ -28,8 +28,10 @@ export function LibraryPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('library.title')}</h1>
-          <p className="mt-1 text-sm text-muted">{t('library.subtitle')}</p>
+          <h2 className="text-xl font-bold tracking-tight text-ink">{t('library.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+            {t('library.subtitle')}
+          </p>
         </div>
 
         <a
@@ -133,7 +135,7 @@ export function LibraryPage() {
                   </p>
 
                   {item.note.noteMarkdown && (
-                    <div className="rounded-lg border border-line bg-elevated p-3.5">
+                    <div className="rounded-lg border border-line bg-rail p-3.5">
                       <div className="text-xs font-semibold text-muted">
                         {t('library.personalNote')}
                       </div>
