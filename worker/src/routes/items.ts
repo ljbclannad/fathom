@@ -1,0 +1,580 @@
+import { Hono } from 'hono';
+import { requireAuth } from '../auth';
+import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import type {
+  Analysis,
+  AppEnv,
+  ItemCard,
+  ItemDetail,
+  MarkReadRequest,
+  MarkReadResponse,
+  Note,
+  SecurityFinding,
+  SecurityReport,
+  UpdateNoteRequest,
+} from '../types';
+
+export interface ItemListFilter {
+  pack?: string | null;
+  sourceId?: number | null;
+  contentType?: string | null;
+  verdict?: string | null;
+  riskLevel?: string | null;
+  q?: string | null;
+  bookmarkedOnly?: boolean;
+  unreadOnly?: boolean;
+  limit?: number;
+}
+
+function normalizeSecurityReport(raw: unknown): SecurityReport {
+  const obj = asJson<Record<string, unknown>>(raw, {});
+  const riskLevel =
+    typeof obj.risk_level === 'string'
+      ? obj.risk_level
+      : typeof obj.riskLevel === 'string'
+        ? obj.riskLevel
+        : 'low';
+  const hasSkillMd = Boolean(obj.has_skill_md ?? obj.hasSkillMd ?? false);
+  const findings = Array.isArray(obj.findings) ? (obj.findings as SecurityFinding[]) : [];
+  return {
+    risk_level: riskLevel,
+    has_skill_md: hasSkillMd,
+    findings,
+  };
+}
+
+function mapAnalysis(row: Record<string, unknown>): Analysis | null {
+  if (row.analysis_id === null || row.analysis_id === undefined) {
+    return null;
+  }
+  return {
+    oneLiner: String(row.one_liner ?? ''),
+    verdict: String(row.verdict ?? 'skim'),
+    score: Number(row.score ?? 50),
+    highlights: asJson<string[]>(row.highlights_json, []),
+    fitScenarios: String(row.fit_scenarios ?? ''),
+    tags: asJson<string[]>(row.tags_json, []),
+    securityReport: normalizeSecurityReport(row.security_report_json),
+    modelName: String(row.model_name ?? ''),
+    analyzedAt: toIso(row.analyzed_at),
+  };
+}
+
+function mapNote(row: Record<string, unknown>, authenticated: boolean): Note {
+  if (!authenticated || row.note_id === null || row.note_id === undefined) {
+    return {
+      isBookmarked: false,
+      isRead: false,
+      noteMarkdown: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    isBookmarked: Boolean(row.note_is_bookmarked),
+    isRead: Boolean(row.note_is_read),
+    noteMarkdown:
+      row.note_markdown !== null && row.note_markdown !== undefined
+        ? String(row.note_markdown)
+        : '',
+    updatedAt: toIsoOrNull(row.note_updated_at),
+  };
+}
+
+function mapItemCard(row: Record<string, unknown>, authenticated: boolean): ItemCard {
+  const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const metaPack =
+    typeof metadata.pack_code === 'string' && metadata.pack_code.trim()
+      ? metadata.pack_code.trim()
+      : 'ai_agent';
+  const sourcePack =
+    typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
+      ? row.source_pack_code.trim()
+      : null;
+
+  return {
+    id: Number(row.id),
+    sourceId:
+      row.source_id !== null && row.source_id !== undefined ? Number(row.source_id) : null,
+    sourceName:
+      row.source_name !== null && row.source_name !== undefined
+        ? String(row.source_name)
+        : 'Manual Ingest',
+    packCode: sourcePack ?? metaPack,
+    canonicalUrl: String(row.canonical_url),
+    contentType: String(row.content_type ?? 'article'),
+    provenance: String(row.provenance ?? 'community'),
+    title: String(row.title),
+    author: row.author !== null && row.author !== undefined ? String(row.author) : '',
+    rawSummary:
+      row.raw_summary !== null && row.raw_summary !== undefined ? String(row.raw_summary) : '',
+    metadata,
+    status: String(row.status ?? 'pending'),
+    publishedAt: toIso(row.published_at ?? row.fetched_at),
+    fetchedAt: toIso(row.fetched_at),
+    analysis: mapAnalysis(row),
+    note: mapNote(row, authenticated),
+  };
+}
+
+export async function queryItemCards(
+  sql: SqlClient,
+  filter: ItemListFilter,
+  userId: number | null
+): Promise<ItemCard[]> {
+  if (userId === null && filter.bookmarkedOnly) {
+    return [];
+  }
+
+  const params: unknown[] = [];
+  const nextParam = (val: unknown): string => {
+    params.push(val);
+    return `$${params.length}`;
+  };
+
+  let noteJoin = '';
+  let noteSelect = `
+    NULL::bigint AS note_id,
+    FALSE AS note_is_bookmarked,
+    FALSE AS note_is_read,
+    NULL::text AS note_markdown,
+    NULL::timestamptz AS note_updated_at
+  `;
+
+  if (userId !== null) {
+    const userParam = nextParam(userId);
+    noteJoin = `LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${userParam}`;
+    noteSelect = `
+      n.id AS note_id,
+      COALESCE(n.is_bookmarked, FALSE) AS note_is_bookmarked,
+      COALESCE(n.is_read, FALSE) AS note_is_read,
+      n.note_markdown AS note_markdown,
+      n.updated_at AS note_updated_at
+    `;
+  }
+
+  const conditions: string[] = [];
+
+  const pack = filter.pack?.trim();
+  if (pack && pack.toLowerCase() !== 'all') {
+    const p = nextParam(pack.toLowerCase());
+    conditions.push(
+      `LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = ${p}`
+    );
+  }
+
+  if (typeof filter.sourceId === 'number' && Number.isFinite(filter.sourceId)) {
+    const p = nextParam(filter.sourceId);
+    conditions.push(`i.source_id = ${p}`);
+  }
+
+  const contentType = filter.contentType?.trim();
+  if (contentType && contentType.toLowerCase() !== 'all') {
+    const p = nextParam(contentType.toLowerCase());
+    conditions.push(`LOWER(i.content_type) = ${p}`);
+  }
+
+  const verdict = filter.verdict?.trim();
+  if (verdict && verdict.toLowerCase() !== 'all') {
+    const p = nextParam(verdict.toLowerCase());
+    conditions.push(`a.id IS NOT NULL AND LOWER(a.verdict) = ${p}`);
+  }
+
+  const riskLevel = filter.riskLevel?.trim();
+  if (riskLevel && riskLevel.toLowerCase() !== 'all') {
+    const p = nextParam(riskLevel.toLowerCase());
+    conditions.push(
+      `LOWER(COALESCE(a.security_report_json->>'risk_level', a.security_report_json->>'riskLevel', 'low')) = ${p}`
+    );
+  }
+
+  if (filter.bookmarkedOnly && userId !== null) {
+    conditions.push(`n.is_bookmarked = TRUE`);
+  }
+
+  if (filter.unreadOnly && userId !== null) {
+    conditions.push(`(n.id IS NULL OR n.is_read = FALSE)`);
+  }
+
+  const q = filter.q?.trim().toLowerCase();
+  if (q) {
+    const p = nextParam(q);
+    const searchClauses = [
+      `POSITION(${p} IN LOWER(COALESCE(i.title, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(i.raw_summary, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(i.author, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(i.canonical_url, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.one_liner, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.fit_scenarios, ''))) > 0`,
+      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE POSITION(${p} IN LOWER(t)) > 0)`,
+    ];
+    if (userId !== null) {
+      searchClauses.push(`POSITION(${p} IN LOWER(COALESCE(n.note_markdown, ''))) > 0`);
+    }
+    conditions.push(`(${searchClauses.join(' OR ')})`);
+  }
+
+  const rawLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 100;
+  const max = rawLimit <= 0 ? 100 : Math.min(Math.floor(rawLimit), 300);
+  const limitParam = nextParam(max);
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const queryText = `
+    SELECT
+      i.id,
+      i.source_id,
+      i.canonical_url,
+      i.content_type,
+      i.provenance,
+      i.title,
+      i.author,
+      i.raw_summary,
+      i.metadata_json,
+      i.status,
+      i.published_at,
+      i.fetched_at,
+      s.name AS source_name,
+      s.pack_code AS source_pack_code,
+      a.id AS analysis_id,
+      a.one_liner,
+      a.verdict,
+      a.score,
+      a.highlights_json,
+      a.fit_scenarios,
+      a.tags_json,
+      a.security_report_json,
+      a.model_name,
+      a.analyzed_at,
+      ${noteSelect}
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    ${noteJoin}
+    ${whereSql}
+    ORDER BY i.published_at DESC NULLS LAST, i.fetched_at DESC NULLS LAST, i.id DESC
+    LIMIT ${limitParam}
+  `;
+
+  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+  const authenticated = userId !== null;
+  return rows.map((row) => mapItemCard(row, authenticated));
+}
+
+export async function getItemDetailById(
+  sql: SqlClient,
+  itemId: number,
+  userId: number | null
+): Promise<ItemDetail | null> {
+  const rows = userId !== null
+    ? await sql`
+        SELECT
+          i.id,
+          i.source_id,
+          i.canonical_url,
+          i.content_type,
+          i.provenance,
+          i.title,
+          i.author,
+          i.raw_summary,
+          i.raw_content,
+          i.metadata_json,
+          i.status,
+          i.published_at,
+          i.fetched_at,
+          s.name AS source_name,
+          s.pack_code AS source_pack_code,
+          a.id AS analysis_id,
+          a.one_liner,
+          a.verdict,
+          a.score,
+          a.highlights_json,
+          a.fit_scenarios,
+          a.tags_json,
+          a.security_report_json,
+          a.model_name,
+          a.analyzed_at,
+          n.id AS note_id,
+          COALESCE(n.is_bookmarked, FALSE) AS note_is_bookmarked,
+          COALESCE(n.is_read, FALSE) AS note_is_read,
+          n.note_markdown AS note_markdown,
+          n.updated_at AS note_updated_at
+        FROM items i
+        LEFT JOIN sources s ON s.id = i.source_id
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${userId}
+        WHERE i.id = ${itemId}
+        LIMIT 1
+      `
+    : await sql`
+        SELECT
+          i.id,
+          i.source_id,
+          i.canonical_url,
+          i.content_type,
+          i.provenance,
+          i.title,
+          i.author,
+          i.raw_summary,
+          i.raw_content,
+          i.metadata_json,
+          i.status,
+          i.published_at,
+          i.fetched_at,
+          s.name AS source_name,
+          s.pack_code AS source_pack_code,
+          a.id AS analysis_id,
+          a.one_liner,
+          a.verdict,
+          a.score,
+          a.highlights_json,
+          a.fit_scenarios,
+          a.tags_json,
+          a.security_report_json,
+          a.model_name,
+          a.analyzed_at,
+          NULL::bigint AS note_id,
+          FALSE AS note_is_bookmarked,
+          FALSE AS note_is_read,
+          NULL::text AS note_markdown,
+          NULL::timestamptz AS note_updated_at
+        FROM items i
+        LEFT JOIN sources s ON s.id = i.source_id
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE i.id = ${itemId}
+        LIMIT 1
+      `;
+
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const row = rows[0] as Record<string, unknown>;
+  const card = mapItemCard(row, userId !== null);
+  return {
+    ...card,
+    rawContent:
+      row.raw_content !== null && row.raw_content !== undefined ? String(row.raw_content) : '',
+  };
+}
+
+function parseBoolParam(val: string | undefined): boolean {
+  return val?.trim().toLowerCase() === 'true';
+}
+
+function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw || !/^\d+$/.test(raw.trim())) {
+    return null;
+  }
+  const parsed = Number(raw.trim());
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export const itemRoutes = new Hono<AppEnv>();
+
+itemRoutes.get('/', async (c) => {
+  const user = c.get('user') ?? null;
+  const sql = getSql(c.env);
+
+  const sourceIdRaw = c.req.query('sourceId');
+  const sourceId = sourceIdRaw ? parsePositiveInt(sourceIdRaw) : null;
+  const limitRaw = c.req.query('limit');
+  const limit = limitRaw ? Number(limitRaw) : 100;
+
+  const bookmarkedOnly =
+    parseBoolParam(c.req.query('bookmarked')) || parseBoolParam(c.req.query('bookmarkedOnly'));
+  const unreadOnly =
+    parseBoolParam(c.req.query('unread')) || parseBoolParam(c.req.query('unreadOnly'));
+
+  const cards = await queryItemCards(
+    sql,
+    {
+      pack: c.req.query('pack'),
+      sourceId,
+      contentType: c.req.query('contentType'),
+      verdict: c.req.query('verdict'),
+      riskLevel: c.req.query('riskLevel'),
+      q: c.req.query('q'),
+      bookmarkedOnly,
+      unreadOnly,
+      limit: Number.isFinite(limit) ? limit : 100,
+    },
+    user?.id ?? null
+  );
+
+  return c.json(cards);
+});
+
+itemRoutes.post('/mark-read', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  let body: MarkReadRequest = {};
+  try {
+    const text = await c.req.text();
+    if (text.trim()) {
+      body = JSON.parse(text) as MarkReadRequest;
+    }
+  } catch {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON request body.' }, 400);
+  }
+
+  const targetRead = body.read === undefined || body.read === null ? true : Boolean(body.read);
+  const packFilter =
+    typeof body.packCode === 'string' &&
+    body.packCode.trim() &&
+    body.packCode.trim().toLowerCase() !== 'all'
+      ? body.packCode.trim().toLowerCase()
+      : null;
+  const sourceFilter =
+    typeof body.sourceId === 'number' && Number.isFinite(body.sourceId) ? body.sourceId : null;
+  const itemIdsFilter =
+    Array.isArray(body.itemIds) && body.itemIds.length > 0
+      ? body.itemIds.map((id) => Number(id)).filter((id) => Number.isSafeInteger(id) && id > 0)
+      : null;
+
+  if (Array.isArray(body.itemIds) && body.itemIds.length > 0 && (!itemIdsFilter || itemIdsFilter.length === 0)) {
+    const emptyRes: MarkReadResponse = { updatedCount: 0 };
+    return c.json(emptyRes);
+  }
+
+  const sql = getSql(c.env);
+  const params: unknown[] = [user.id];
+  const nextParam = (val: unknown): string => {
+    params.push(val);
+    return `$${params.length}`;
+  };
+
+  const conditions: string[] = [];
+  if (itemIdsFilter && itemIdsFilter.length > 0) {
+    const p = nextParam(itemIdsFilter);
+    conditions.push(`i.id = ANY(${p}::bigint[])`);
+  }
+  if (sourceFilter !== null) {
+    const p = nextParam(sourceFilter);
+    conditions.push(`i.source_id = ${p}`);
+  }
+  if (packFilter !== null) {
+    const p = nextParam(packFilter);
+    conditions.push(
+      `LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = ${p}`
+    );
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const queryText = targetRead
+    ? `
+      WITH target_items AS (
+        SELECT i.id
+        FROM items i
+        LEFT JOIN sources s ON s.id = i.source_id
+        ${whereSql}
+      ),
+      upserted AS (
+        INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
+        SELECT $1, ti.id, FALSE, TRUE, '', NOW()
+        FROM target_items ti
+        LEFT JOIN user_notes existing ON existing.user_id = $1 AND existing.item_id = ti.id
+        WHERE existing.id IS NULL OR existing.is_read IS DISTINCT FROM TRUE
+        ON CONFLICT (user_id, item_id) DO UPDATE SET
+          is_read = TRUE,
+          updated_at = NOW()
+        WHERE user_notes.is_read IS DISTINCT FROM TRUE
+        RETURNING id
+      )
+      SELECT COUNT(*)::int AS updated_count FROM upserted
+    `
+    : `
+      WITH target_items AS (
+        SELECT i.id
+        FROM items i
+        LEFT JOIN sources s ON s.id = i.source_id
+        ${whereSql}
+      ),
+      updated AS (
+        UPDATE user_notes un
+        SET is_read = FALSE, updated_at = NOW()
+        FROM target_items ti
+        WHERE un.user_id = $1
+          AND un.item_id = ti.id
+          AND un.is_read IS DISTINCT FROM FALSE
+        RETURNING un.id
+      )
+      SELECT COUNT(*)::int AS updated_count FROM updated
+    `;
+
+  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+  const updatedCount = rows.length > 0 ? Number(rows[0].updated_count ?? 0) : 0;
+  const response: MarkReadResponse = { updatedCount };
+  return c.json(response);
+});
+
+itemRoutes.get('/:id', async (c) => {
+  const itemId = parsePositiveInt(c.req.param('id'));
+  if (!itemId) {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid item id.' }, 400);
+  }
+
+  const user = c.get('user') ?? null;
+  const sql = getSql(c.env);
+  const detail = await getItemDetailById(sql, itemId, user?.id ?? null);
+  if (!detail) {
+    return c.json({ error: 'NOT_FOUND', message: `Item not found: ${itemId}` }, 404);
+  }
+  return c.json(detail);
+});
+
+const handleUpsertNote = async (c: Parameters<typeof requireAuth>[0]) => {
+  const itemId = parsePositiveInt(c.req.param('id'));
+  if (!itemId) {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid item id.' }, 400);
+  }
+
+  let body: UpdateNoteRequest = {};
+  try {
+    body = (await c.req.json()) as UpdateNoteRequest;
+  } catch {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON request body.' }, 400);
+  }
+
+  const user = c.get('user')!;
+  const sql = getSql(c.env);
+
+  const exists = await sql`SELECT id FROM items WHERE id = ${itemId} LIMIT 1`;
+  if (exists.length === 0) {
+    return c.json({ error: 'NOT_FOUND', message: `Item not found: ${itemId}` }, 404);
+  }
+
+  const isBookmarked =
+    typeof body.isBookmarked === 'boolean' ? body.isBookmarked : null;
+  const isRead = typeof body.isRead === 'boolean' ? body.isRead : null;
+  const noteMarkdown = typeof body.noteMarkdown === 'string' ? body.noteMarkdown : null;
+
+  const rows = await sql`
+    INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
+    VALUES (
+      ${user.id},
+      ${itemId},
+      COALESCE(${isBookmarked}, FALSE),
+      COALESCE(${isRead}, FALSE),
+      COALESCE(${noteMarkdown}, ''),
+      NOW()
+    )
+    ON CONFLICT (user_id, item_id) DO UPDATE SET
+      is_bookmarked = COALESCE(${isBookmarked}, user_notes.is_bookmarked),
+      is_read = COALESCE(${isRead}, user_notes.is_read),
+      note_markdown = COALESCE(${noteMarkdown}, user_notes.note_markdown),
+      updated_at = NOW()
+    RETURNING is_bookmarked, is_read, note_markdown, updated_at
+  `;
+
+  const saved = rows[0] as Record<string, unknown>;
+  const note: Note = {
+    isBookmarked: Boolean(saved.is_bookmarked),
+    isRead: Boolean(saved.is_read),
+    noteMarkdown: saved.note_markdown !== null && saved.note_markdown !== undefined ? String(saved.note_markdown) : '',
+    updatedAt: toIsoOrNull(saved.updated_at),
+  };
+
+  return c.json(note);
+};
+
+itemRoutes.put('/:id/note', requireAuth, handleUpsertNote);
+itemRoutes.post('/:id/note', requireAuth, handleUpsertNote);
