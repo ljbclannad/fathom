@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Circle,
   ExternalLink,
+  EyeOff,
   Flame,
   Newspaper,
   RefreshCw,
@@ -39,6 +40,19 @@ import { FathomMascot } from '../components/FathomMascot';
 import { SplitPreviewPane } from '../components/SplitPreviewPane';
 
 const PULSE_COLLAPSED_KEY = 'fathom_pulse_collapsed';
+const HIDE_SKIP_STORAGE_KEY = 'fathom_hide_skip';
+
+type TimeWindow = 'all' | '1' | '3' | '7' | '30';
+
+const TIME_WINDOWS: Array<{
+  value: '1' | '3' | '7' | 'all';
+  labelKey: 'feed.time24h' | 'feed.time3d' | 'feed.time7d' | 'feed.timeAll';
+}> = [
+  { value: '1', labelKey: 'feed.time24h' },
+  { value: '3', labelKey: 'feed.time3d' },
+  { value: '7', labelKey: 'feed.time7d' },
+  { value: 'all', labelKey: 'feed.timeAll' },
+];
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -76,10 +90,22 @@ export function RadarFeedPage() {
   const sourceId = parsedSourceId !== null && !Number.isNaN(parsedSourceId) ? parsedSourceId : null;
   const pack = sourceId !== null ? 'all' : packParam;
   const verdict = searchParams.get('verdict') || 'all';
+  const daysParam = searchParams.get('days');
+  const days: TimeWindow =
+    daysParam === '1' || daysParam === '3' || daysParam === '7' || daysParam === '30'
+      ? daysParam
+      : 'all';
   const sort: 'score' | 'latest' = searchParams.get('sort') === 'latest' ? 'latest' : 'score';
 
   const [contentType, setContentType] = useState('all');
   const [riskLevel, setRiskLevel] = useState('all');
+  const [hideSkip, setHideSkip] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HIDE_SKIP_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [pulseCollapsed, setPulseCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PULSE_COLLAPSED_KEY) === 'true';
@@ -93,11 +119,21 @@ export function RadarFeedPage() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(HIDE_SKIP_STORAGE_KEY, String(hideSkip));
+    } catch {
+      // ignore
+    }
+  }, [hideSkip]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(PULSE_COLLAPSED_KEY, String(pulseCollapsed));
     } catch {
       // ignore
     }
   }, [pulseCollapsed]);
+
+  const effectiveExcludeSkip = hideSkip && verdict !== 'skip';
 
   const { data: stats } = useQuery({
     queryKey: ['stats'],
@@ -119,7 +155,21 @@ export function RadarFeedPage() {
     isLoading,
     error,
   } = useQuery({
-    queryKey: ['items', { pack, sourceId, contentType, verdict, riskLevel, unreadOnly, search, sort }],
+    queryKey: [
+      'items',
+      {
+        pack,
+        sourceId,
+        contentType,
+        verdict,
+        riskLevel,
+        unreadOnly,
+        days,
+        excludeSkip: effectiveExcludeSkip,
+        search,
+        sort,
+      },
+    ],
     queryFn: () =>
       api.listItems({
         pack,
@@ -128,6 +178,8 @@ export function RadarFeedPage() {
         verdict,
         riskLevel,
         unreadOnly,
+        days: days === 'all' ? undefined : days,
+        excludeSkip: effectiveExcludeSkip,
         q: search,
         sort,
       }),
@@ -148,12 +200,25 @@ export function RadarFeedPage() {
       if (prev >= items.length) return items.length - 1;
       return prev;
     });
-  }, [items.length, viewMode, pack, sourceId, unreadOnly, contentType, verdict, riskLevel, search, sort]);
+  }, [
+    items.length,
+    viewMode,
+    pack,
+    sourceId,
+    unreadOnly,
+    contentType,
+    verdict,
+    riskLevel,
+    days,
+    effectiveExcludeSkip,
+    search,
+    sort,
+  ]);
 
   // Reset to first item when switching scope so split preview reflects the new feed immediately
   useEffect(() => {
     setSelectedIndex(viewMode === 'split' ? 0 : -1);
-  }, [pack, sourceId, verdict, sort, viewMode]);
+  }, [pack, sourceId, verdict, days, effectiveExcludeSkip, sort, viewMode]);
 
   // Keep keyboard-selected row scrolled into view
   useEffect(() => {
@@ -307,10 +372,30 @@ export function RadarFeedPage() {
     setSearchParams(params);
   };
 
+  const setTimeWindow = (next: TimeWindow) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'all') {
+      params.delete('days');
+    } else {
+      params.set('days', next);
+    }
+    setSearchParams(params);
+  };
+
+  const handleToggleHideSkip = () => {
+    if (verdict === 'skip') {
+      setHideSkip(true);
+      setVerdictFilter('all');
+      return;
+    }
+    setHideSkip((prev) => !prev);
+  };
+
   const hasActiveFilters =
     contentType !== 'all' ||
     verdict !== 'all' ||
     riskLevel !== 'all' ||
+    days !== 'all' ||
     unreadOnly ||
     search.trim().length > 0;
 
@@ -321,6 +406,7 @@ export function RadarFeedPage() {
     setSearch('');
     const params = new URLSearchParams(searchParams);
     params.delete('verdict');
+    params.delete('days');
     setSearchParams(params);
   };
 
@@ -557,6 +643,26 @@ export function RadarFeedPage() {
             })}
           </div>
 
+          {/* Hide Skip Noise Toggle Pill */}
+          <button
+            type="button"
+            onClick={handleToggleHideSkip}
+            aria-pressed={effectiveExcludeSkip}
+            title={
+              verdict === 'skip'
+                ? t('feed.hideSkipBypassedTitle')
+                : t('feed.hideSkipTitle')
+            }
+            className={`inline-flex h-[26px] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+              effectiveExcludeSkip
+                ? 'border-line bg-elevated text-ink'
+                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+            } ${verdict === 'skip' ? 'opacity-55 hover:opacity-100' : ''}`}
+          >
+            <EyeOff className="h-3 w-3 shrink-0" />
+            <span>{t('feed.hideSkip')}</span>
+          </button>
+
           <span className="mx-0.5 hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden="true" />
 
           {/* Risk Filter Select */}
@@ -590,7 +696,33 @@ export function RadarFeedPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Segmented Time-Window Pills */}
+          <div
+            className="inline-flex h-[26px] items-center rounded-md border border-line bg-rail p-0.5"
+            role="group"
+            aria-label={t('feed.timeWindowAria')}
+          >
+            {TIME_WINDOWS.map((win) => {
+              const active = days === win.value;
+              return (
+                <button
+                  key={win.value}
+                  type="button"
+                  onClick={() => setTimeWindow(win.value)}
+                  aria-pressed={active}
+                  className={`rounded px-2 py-0.5 text-xs font-medium leading-none transition-colors ${
+                    active
+                      ? 'bg-selected text-selected-ink'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {t(win.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="inline-flex items-center gap-1.5">
             <ArrowDownWideNarrow className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
             <select
