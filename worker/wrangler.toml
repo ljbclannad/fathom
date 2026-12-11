@@ -1,6 +1,7 @@
 name = "fathom"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
+keep_vars = true
 
 [assets]
 directory = "../frontend/dist"

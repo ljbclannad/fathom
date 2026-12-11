@@ -141,20 +141,21 @@ Deploy the entire Fathom full-stack app (React SPA + `/api/*` Hono backend + 30-
 | **Build command** | `npm ci && npm run build:frontend` |
 | **Deploy command** | `npx wrangler deploy` |
 
-3. **Add Secrets in Cloudflare Workers Settings**:
-   - After creating the Worker, go to **Worker → Settings → Variables and Secrets → Add (Type: Secret)** and configure:
-     - **Required Secrets**:
+3. **Add Variables & Secrets in Cloudflare Workers Settings**:
+   - After creating the Worker, go to **Worker → Settings → Variables and Secrets → Add**.
+   - **Important (Use `Type = Secret` for sensitive values)**: Always add sensitive variables — `DATABASE_URL`, `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET`, `FATHOM_LLM_API_KEY`, and `FATHOM_GITHUB_OAUTH_CLIENT_SECRET` (plus `FATHOM_GITHUB_TOKEN` if used) — with **Type = Secret** so they are encrypted at rest and never exposed in plaintext.
+     - **Required Secrets (`Type = Secret`)**:
        - `DATABASE_URL` — Neon connection string (`postgresql://user:pass@ep-xxx-pooler.<region>.aws.neon.tech/neondb?sslmode=require`)
        - `FATHOM_ADMIN_PASSWORD` — strong admin password for `POST /api/auth/login`
        - `FATHOM_AUTH_JWT_SECRET` — random 32+ character string for HS256 JWT & OAuth state signing
-     - **Optional AI / GitHub / OAuth Secrets**:
-       - `FATHOM_LLM_API_KEY` — OpenAI / DeepSeek / OpenRouter API key (leave unset for built-in heuristic fallback)
-       - `FATHOM_GITHUB_TOKEN` — GitHub PAT to raise collector rate limits from 60 to 5,000 req/hr
-       - `FATHOM_GITHUB_OAUTH_CLIENT_ID` & `FATHOM_GITHUB_OAUTH_CLIENT_SECRET` — enables multi-user GitHub OAuth sign-in
-       - `FATHOM_ADMIN_GITHUB_LOGINS` — comma-separated GitHub usernames promoted to `ADMIN`
-       - `FATHOM_GITHUB_OAUTH_CALLBACK_URL` — `https://<your-worker-domain>/api/auth/github/callback` (defaults automatically to `<request-origin>/api/auth/github/callback`)
-       - `FATHOM_FRONTEND_BASE_URL` — `https://<your-worker-domain>` (defaults automatically to `<request-origin>`)
-   - Non-secret defaults (`FATHOM_LLM_BASE_URL`, `FATHOM_LLM_MODEL`, `FATHOM_DIGEST_HOURS`, `FATHOM_CRON_BATCH_SIZE`) and the 30-minute Cron Trigger (`*/30 * * * *`) are already declared in [`worker/wrangler.toml`](./worker/wrangler.toml).
+     - **Optional AI / GitHub / OAuth Variables**:
+       - `FATHOM_LLM_API_KEY` (**Type = Secret**) — OpenAI / DeepSeek / OpenRouter API key (leave unset for built-in heuristic fallback)
+       - `FATHOM_GITHUB_TOKEN` (**Type = Secret**) — GitHub PAT to raise collector rate limits from 60 to 5,000 req/hr
+       - `FATHOM_GITHUB_OAUTH_CLIENT_ID` (Text) & `FATHOM_GITHUB_OAUTH_CLIENT_SECRET` (**Type = Secret**) — enables multi-user GitHub OAuth sign-in
+       - `FATHOM_ADMIN_GITHUB_LOGINS` (Text) — comma-separated GitHub usernames promoted to `ADMIN`
+       - `FATHOM_GITHUB_OAUTH_CALLBACK_URL` (Text) — `https://<your-worker-domain>/api/auth/github/callback` (defaults automatically to `<request-origin>/api/auth/github/callback`)
+       - `FATHOM_FRONTEND_BASE_URL` (Text) — `https://<your-worker-domain>` (defaults automatically to `<request-origin>`)
+   - Non-secret defaults (`FATHOM_LLM_BASE_URL`, `FATHOM_LLM_MODEL`, `FATHOM_DIGEST_HOURS`, `FATHOM_CRON_BATCH_SIZE`), `keep_vars = true` (preserving Dashboard Text variables across Cloudflare Git Build deploys), and the 30-minute Cron Trigger (`*/30 * * * *`) are already declared in [`worker/wrangler.toml`](./worker/wrangler.toml).
 4. **Verify Live Deployment**:
    - Open `https://<your-worker-domain>/` (SPA loads immediately), `https://<your-worker-domain>/api/health` (`status: "UP"`, `storageBackend: "cloudflare-workers-neon"`), and `https://<your-worker-domain>/api/sources`.
 
