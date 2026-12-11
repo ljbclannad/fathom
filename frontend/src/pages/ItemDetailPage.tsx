@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useI18n } from '../lib/i18n';
+import { formatDateTime } from '../lib/packs';
 import {
   ContentTypeBadge,
   ProvenanceBadge,
@@ -35,12 +37,6 @@ import {
 } from '../components/Badges';
 
 const AUTO_READ_STORAGE_KEY = 'fathom_auto_mark_read';
-
-const STARTER_QUESTIONS = [
-  'Summarize the core technical takeaways in 3 bullets.',
-  'What are the main tradeoffs or limitations?',
-  'How does this fit into an engineering workflow?',
-];
 
 interface QaEntry {
   id: string;
@@ -53,6 +49,7 @@ interface QaEntry {
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { requireAdmin, isAdmin, openLoginModal } = useAuth();
+  const { locale, t } = useI18n();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<'reader' | 'skill'>('reader');
@@ -69,6 +66,8 @@ export function ItemDetailPage() {
   const [qaError, setQaError] = useState<string | null>(null);
   const autoMarkedIdRef = useRef<number | null>(null);
   const qaEndRef = useRef<HTMLDivElement | null>(null);
+
+  const starterQuestions = [t('detail.starterQ1'), t('detail.starterQ2'), t('detail.starterQ3')];
 
   const { data: item, isLoading, error } = useQuery({
     queryKey: ['item', id],
@@ -148,7 +147,10 @@ export function ItemDetailPage() {
           question: askedQuestion,
           answer: res.answer,
           modelName: res.modelName,
-          askedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          askedAt: new Date().toLocaleTimeString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
         },
       ]);
       setQuestion('');
@@ -157,11 +159,7 @@ export function ItemDetailPage() {
       }, 50);
     },
     onError: (err) => {
-      setQaError(
-        err instanceof ApiError
-          ? err.message
-          : 'Failed to reach AI Q&A endpoint. Check your session or LLM configuration.'
-      );
+      setQaError(err instanceof ApiError ? err.message : t('detail.askErrorFallback'));
     },
   });
 
@@ -180,18 +178,19 @@ export function ItemDetailPage() {
   };
 
   if (isLoading) {
-    return <div className="h-96 animate-pulse rounded-xl border border-line bg-surface" />;
+    return <div className="h-96 animate-pulse rounded-card border border-line bg-surface" />;
   }
 
   if (error || !item) {
     return (
-      <div className="rounded-xl border border-line bg-surface p-8">
-        <p className="text-sm font-medium">Signal not found.</p>
+      <div className="rounded-card border border-line bg-surface p-8">
+        <p className="text-sm font-semibold text-ink">{t('detail.notFound')}</p>
         <Link
           to="/"
-          className="mt-3 inline-flex items-center gap-1 text-xs text-teal-700 dark:text-teal-300"
+          className="fathom-link mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-ink"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Radar
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>{t('detail.backToRadar')}</span>
         </Link>
       </div>
     );
@@ -213,13 +212,13 @@ export function ItemDetailPage() {
   return (
     <div className="space-y-5">
       {/* Reader Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3">
         <Link
           to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-muted transition-colors hover:text-ink"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to Radar
+          <span>{t('detail.backToRadar')}</span>
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -227,14 +226,14 @@ export function ItemDetailPage() {
             <button
               type="button"
               onClick={() => setAutoMarkRead((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 autoMarkRead
-                  ? 'border-teal-600/30 bg-teal-500/10 text-teal-800 dark:text-teal-300'
-                  : 'border-line bg-canvas text-muted hover:text-ink'
+                  ? 'border-line bg-elevated text-ink'
+                  : 'border-line bg-surface text-muted hover:text-ink'
               }`}
-              title="Automatically mark articles as read shortly after opening"
+              title={t('detail.autoReadTitle')}
             >
-              <span>Auto-read: {autoMarkRead ? 'On' : 'Off'}</span>
+              {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
             </button>
           )}
 
@@ -247,18 +246,18 @@ export function ItemDetailPage() {
               })
             }
             disabled={noteMutation.isPending}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
               item.note.isRead
-                ? 'border-teal-600/35 bg-teal-500/10 text-teal-800 dark:text-teal-300'
+                ? 'border-line bg-elevated text-ink'
                 : 'border-line bg-surface text-ink hover:bg-elevated'
             }`}
           >
             {item.note.isRead ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
             ) : (
               <Circle className="h-3.5 w-3.5 text-muted" />
             )}
-            {item.note.isRead ? 'Read · Mark unread' : 'Mark read'}
+            <span>{item.note.isRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
           </button>
 
           <button
@@ -269,23 +268,23 @@ export function ItemDetailPage() {
               )
             }
             disabled={noteMutation.isPending}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
               item.note.isBookmarked
-                ? 'border-teal-600/40 bg-teal-500/10 text-teal-800 dark:text-teal-300'
-                : 'border-line bg-surface text-muted hover:text-ink'
+                ? 'border-selected bg-selected text-selected-ink'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
             }`}
           >
             <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
-            {item.note.isBookmarked ? 'Bookmarked' : 'Bookmark'}
+            <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
           </button>
 
           <a
             href={item.canonicalUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
           >
-            <span>Canonical source</span>
+            <span>{t('detail.originalLink')}</span>
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         </div>
@@ -295,7 +294,7 @@ export function ItemDetailPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
         {/* Left Column: Reader + GitHub Metrics + SKILL.md Inspector */}
         <section className="space-y-4">
-          <div className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+          <div className="rounded-card border border-line bg-surface p-5 sm:p-7">
             <div className="flex flex-wrap items-center gap-2">
               <ContentTypeBadge type={item.contentType} />
               <ProvenanceBadge provenance={item.provenance} />
@@ -305,31 +304,31 @@ export function ItemDetailPage() {
               />
             </div>
 
-            <h1 className="mt-3 text-xl font-bold leading-snug tracking-tight sm:text-2xl">
+            <h1 className="mt-3.5 text-xl font-bold leading-snug tracking-tight text-ink sm:text-2xl">
               {item.title}
             </h1>
 
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted">
-              <span>Author: {item.author || 'Unknown'}</span>
-              <span>Source: {item.sourceName}</span>
-              <time dateTime={item.publishedAt}>
-                {new Date(item.publishedAt).toLocaleString()}
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+              <span>{t('detail.author', { author: item.author || t('common.unknown') })}</span>
+              <span>{t('detail.source', { source: item.sourceName })}</span>
+              <time dateTime={item.publishedAt} className="font-mono tabular-nums">
+                {formatDateTime(item.publishedAt, locale)}
               </time>
             </div>
 
             {/* GitHub Hard Metrics Strip */}
             {(stars !== null || forks !== null || language || license || detectedFiles.length > 0) && (
-              <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-elevated/70 px-3.5 py-2.5 font-mono text-xs">
+              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-elevated px-3.5 py-2.5 font-mono text-xs tabular-nums">
                 {stars !== null && (
                   <span className="inline-flex items-center gap-1 text-ink">
-                    <Star className="h-3.5 w-3.5 text-amber-500" />
-                    {stars.toLocaleString()} stars
+                    <Star className="h-3.5 w-3.5 text-sem-amber" />
+                    {t('detail.stars', { count: stars.toLocaleString() })}
                   </span>
                 )}
                 {forks !== null && (
                   <span className="inline-flex items-center gap-1 text-muted">
                     <GitFork className="h-3.5 w-3.5" />
-                    {forks.toLocaleString()} forks
+                    {t('detail.forks', { count: forks.toLocaleString() })}
                   </span>
                 )}
                 {language && (
@@ -361,29 +360,29 @@ export function ItemDetailPage() {
 
             {/* Reader vs SKILL.md Inspector Tabs */}
             {skillMdContent && (
-              <div className="mt-5 flex items-center gap-2 border-b border-line pb-2.5">
+              <div className="mt-5 flex items-center gap-2 border-b border-line pb-3">
                 <button
                   type="button"
                   onClick={() => setActiveTab('reader')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                     activeTab === 'reader'
-                      ? 'bg-elevated text-ink'
-                      : 'text-muted hover:text-ink'
+                      ? 'bg-selected text-selected-ink'
+                      : 'text-muted hover:bg-elevated hover:text-ink'
                   }`}
                 >
-                  README / Article
+                  {t('detail.tabReader')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('skill')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-mono text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
                     activeTab === 'skill'
-                      ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                      : 'border border-line text-muted hover:text-ink'
+                      ? 'bg-selected text-selected-ink'
+                      : 'border border-line text-muted hover:bg-elevated hover:text-ink'
                   }`}
                 >
                   <FileCode2 className="h-3.5 w-3.5" />
-                  {skillMdPath}
+                  <span>{skillMdPath}</span>
                 </button>
               </div>
             )}
@@ -391,18 +390,18 @@ export function ItemDetailPage() {
             <div className="mt-5">
               {activeTab === 'skill' && skillMdContent ? (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between rounded-lg border border-line bg-elevated/60 px-3 py-2 font-mono text-xs text-muted">
-                    <span>Inspected file: {skillMdPath}</span>
-                    <span>{skillMdContent.length.toLocaleString()} chars</span>
+                  <div className="flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 font-mono text-xs tabular-nums text-muted">
+                    <span>{t('detail.inspectedFile', { path: skillMdPath })}</span>
+                    <span>{t('detail.charsCount', { count: skillMdContent.length.toLocaleString() })}</span>
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-line bg-[#0d1520] p-4 font-mono text-xs leading-relaxed text-slate-200">
+                  <pre className="overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
                     {skillMdContent}
                   </pre>
                 </div>
               ) : (
                 <div className="fathom-prose text-ink">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                    {item.rawContent || item.rawSummary || '_No content snapshot captured._'}
+                    {item.rawContent || item.rawSummary || t('detail.noContentSnapshot')}
                   </ReactMarkdown>
                 </div>
               )}
@@ -413,17 +412,21 @@ export function ItemDetailPage() {
         {/* Right Column: Verification Scorecard, Ask AI Q&A, Security Report, Personal Notes */}
         <aside className="space-y-4">
           {/* Verification Scorecard */}
-          <div className="rounded-xl border border-line bg-surface p-5">
+          <div className="rounded-card border border-line bg-surface p-5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <ScoreDial score={item.analysis?.score} />
                 <div>
                   <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold">Verification scorecard</h2>
+                    <h2 className="text-sm font-bold tracking-tight text-ink">
+                      {t('detail.scorecardTitle')}
+                    </h2>
                     <VerdictBadge verdict={item.analysis?.verdict} />
                   </div>
                   <p className="mt-0.5 font-mono text-[11px] text-muted">
-                    Engine: {item.analysis?.modelName || 'pending'}
+                    {t('detail.engine', {
+                      model: item.analysis?.modelName || t('detail.enginePending'),
+                    })}
                   </p>
                 </div>
               </div>
@@ -432,8 +435,8 @@ export function ItemDetailPage() {
                 type="button"
                 onClick={() => requireAdmin(() => reanalyzeMutation.mutate())}
                 disabled={reanalyzeMutation.isPending}
-                className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-muted hover:text-ink disabled:opacity-50"
-                title="Re-run verification analysis"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50"
+                title={t('detail.reanalyzeTitle')}
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${reanalyzeMutation.isPending ? 'animate-spin' : ''}`}
@@ -442,15 +445,15 @@ export function ItemDetailPage() {
             </div>
 
             {item.analysis && (
-              <div className="mt-4 space-y-3.5 text-sm">
+              <div className="mt-4 space-y-4 text-sm">
                 <p className="font-medium leading-relaxed text-ink">{item.analysis.oneLiner}</p>
 
                 <div>
-                  <h3 className="text-xs font-semibold text-muted">Key highlights</h3>
-                  <ul className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-ink">
+                  <h3 className="text-xs font-semibold text-muted">{t('detail.keyHighlights')}</h3>
+                  <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-ink">
                     {item.analysis.highlights.map((h, idx) => (
                       <li key={idx} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600 dark:bg-teal-400" />
+                        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-ink" />
                         <span>{h}</span>
                       </li>
                     ))}
@@ -458,8 +461,8 @@ export function ItemDetailPage() {
                 </div>
 
                 {item.analysis.fitScenarios && (
-                  <div className="rounded-lg border border-line bg-elevated/60 p-3">
-                    <h3 className="text-xs font-semibold text-muted">When this fits</h3>
+                  <div className="rounded-lg border border-line bg-elevated p-3">
+                    <h3 className="text-xs font-semibold text-muted">{t('detail.fitScenarios')}</h3>
                     <p className="mt-1 text-xs leading-relaxed text-ink">
                       {item.analysis.fitScenarios}
                     </p>
@@ -483,52 +486,50 @@ export function ItemDetailPage() {
           </div>
 
           {/* Ask AI about this article/repo */}
-          <div className="rounded-xl border border-line bg-surface p-5">
+          <div className="rounded-card border border-line bg-surface p-5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                <h2 className="text-sm font-semibold">Ask AI about this signal</h2>
+                <Sparkles className="h-4 w-4 text-ink" />
+                <h2 className="text-sm font-bold tracking-tight text-ink">
+                  {t('detail.askAiTitle')}
+                </h2>
               </div>
               {qaHistory.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setQaHistory([])}
-                  className="text-[11px] text-muted hover:text-ink"
+                  className="text-xs text-muted hover:text-ink"
                 >
-                  Clear
+                  {t('detail.clearChat')}
                 </button>
               )}
             </div>
 
             {!isAdmin ? (
-              <div className="mt-3 rounded-lg border border-line bg-elevated/50 p-3.5 text-xs">
+              <div className="mt-3 rounded-lg border border-line bg-elevated p-3.5 text-xs">
                 <div className="flex items-start gap-2.5">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
-                  <div className="space-y-2">
-                    <p className="leading-relaxed text-muted">
-                      Sign in as Admin to ask grounded AI questions about this article or
-                      repository.
-                    </p>
+                  <div className="space-y-2.5">
+                    <p className="leading-relaxed text-muted">{t('detail.askLoginHint')}</p>
                     <button
                       type="button"
                       onClick={openLoginModal}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+                      className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
                     >
-                      Sign in as Admin
+                      {t('auth.signInAsAdmin')}
                     </button>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="mt-3 space-y-3">
-                {/* Session Q&A History */}
                 {qaHistory.length > 0 ? (
                   <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
                     {qaHistory.map((entry) => (
                       <div key={entry.id} className="space-y-2">
-                        <div className="rounded-lg bg-teal-500/10 px-3 py-2 text-xs font-medium text-ink">
-                          <span className="mr-1.5 font-mono text-[10px] uppercase text-teal-800 dark:text-teal-300">
-                            You
+                        <div className="rounded-lg bg-elevated px-3 py-2 text-xs font-medium text-ink">
+                          <span className="mr-2 font-mono text-[11px] text-muted">
+                            {t('detail.qaYou')}
                           </span>
                           {entry.question}
                         </div>
@@ -538,7 +539,7 @@ export function ItemDetailPage() {
                               {entry.answer}
                             </ReactMarkdown>
                           </div>
-                          <div className="mt-2 flex items-center justify-between border-t border-line pt-1.5 font-mono text-[10px] text-muted">
+                          <div className="mt-2 flex items-center justify-between border-t border-line pt-1.5 font-mono text-[10px] tabular-nums text-muted">
                             <span>{entry.modelName}</span>
                             <span>{entry.askedAt}</span>
                           </div>
@@ -548,21 +549,18 @@ export function ItemDetailPage() {
                     <div ref={qaEndRef} />
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    <p className="text-xs leading-relaxed text-muted">
-                      Ask follow-up questions grounded in this item&apos;s captured content and
-                      metadata.
-                    </p>
+                  <div className="space-y-2.5">
+                    <p className="text-xs leading-relaxed text-muted">{t('detail.askEmptyHint')}</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {STARTER_QUESTIONS.map((prompt) => (
+                      {starterQuestions.map((prompt) => (
                         <button
                           key={prompt}
                           type="button"
                           onClick={() => submitQuestion(prompt)}
                           disabled={askMutation.isPending}
-                          className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated/60 px-2.5 py-1 text-left text-[11px] text-ink hover:border-teal-600/40 hover:bg-elevated disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-elevated disabled:opacity-50"
                         >
-                          <MessageSquareText className="h-3 w-3 shrink-0 text-teal-700 dark:text-teal-400" />
+                          <MessageSquareText className="h-3 w-3 shrink-0 text-muted" />
                           <span>{prompt}</span>
                         </button>
                       ))}
@@ -571,7 +569,7 @@ export function ItemDetailPage() {
                 )}
 
                 {qaError && (
-                  <p className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300">
+                  <p className="rounded-lg border border-sem-red/30 bg-sem-red/[0.06] px-2.5 py-1.5 text-xs text-sem-red">
                     {qaError}
                   </p>
                 )}
@@ -582,15 +580,15 @@ export function ItemDetailPage() {
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
                     disabled={askMutation.isPending}
-                    placeholder="Ask anything about this signal…"
-                    className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-teal-600 disabled:opacity-60"
+                    placeholder={t('detail.askPlaceholder')}
+                    className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-ink disabled:opacity-60"
                   />
                   <button
                     type="submit"
                     disabled={askMutation.isPending || !question.trim()}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-500 dark:text-slate-950"
-                    title="Send question"
-                    aria-label="Send question"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45"
+                    title={t('detail.askSendAria')}
+                    aria-label={t('detail.askSendAria')}
                   >
                     {askMutation.isPending ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -604,9 +602,11 @@ export function ItemDetailPage() {
           </div>
 
           {/* Skill & Security Report */}
-          <div className="rounded-xl border border-line bg-surface p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Security &amp; Skill audit</h2>
+          <div className="rounded-card border border-line bg-surface p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold tracking-tight text-ink">
+                {t('detail.securityAuditTitle')}
+              </h2>
               <SecurityBadge
                 riskLevel={security?.risk_level}
                 hasSkillMd={security?.has_skill_md}
@@ -620,39 +620,39 @@ export function ItemDetailPage() {
                     key={`${finding.rule_id}-${idx}`}
                     className={`rounded-lg border p-3 text-xs ${
                       finding.severity === 'high'
-                        ? 'border-red-500/35 bg-red-500/10'
-                        : 'border-amber-500/35 bg-amber-500/10'
+                        ? 'border-sem-red/30 bg-sem-red/[0.06]'
+                        : 'border-sem-amber/30 bg-sem-amber/[0.06]'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 font-semibold">
+                    <div className="flex items-center gap-1.5 font-semibold text-ink">
                       <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                       <span>{finding.title}</span>
                     </div>
-                    <p className="mt-1.5 break-all rounded bg-black/10 px-2 py-1 font-mono text-[11px] dark:bg-black/30">
+                    <p className="mt-1.5 break-all rounded bg-canvas/80 px-2 py-1 font-mono text-[11px] text-ink">
                       {finding.evidence}
                     </p>
-                    <p className="mt-1.5 leading-relaxed opacity-90">{finding.recommendation}</p>
+                    <p className="mt-1.5 leading-relaxed text-muted">{finding.recommendation}</p>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="mt-3 flex items-start gap-2 rounded-lg border border-emerald-600/20 bg-emerald-500/5 p-3 text-xs text-muted">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-sem-green/20 bg-sem-green/[0.05] p-3 text-xs leading-relaxed text-muted">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sem-green" />
                 <span>
-                  Deterministic scanner checked remote shell pipelines, credential exfiltration,
-                  destructive <code className="font-mono">rm -rf</code>, and prompt-injection
-                  patterns with zero matches.
+                  {t('detail.securityCleanBefore')}
+                  <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">rm -rf</code>
+                  {t('detail.securityCleanAfter')}
                 </span>
               </div>
             )}
           </div>
 
           {/* Personal Markdown Notes */}
-          <div className="rounded-xl border border-line bg-surface p-5">
+          <div className="rounded-card border border-line bg-surface p-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Personal notes</h2>
+              <h2 className="text-sm font-bold tracking-tight text-ink">{t('detail.notesTitle')}</h2>
               {savedNotice && (
-                <span className="text-xs font-medium text-teal-700 dark:text-teal-300">Saved</span>
+                <span className="text-xs font-medium text-sem-green">{t('common.saved')}</span>
               )}
             </div>
             <textarea
@@ -660,14 +660,12 @@ export function ItemDetailPage() {
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
               placeholder={
-                isAdmin
-                  ? 'Capture takeaways, architectural tradeoffs, or follow-up experiments in Markdown…'
-                  : 'Sign in as Admin to save personal Markdown notes.'
+                isAdmin ? t('detail.notesPlaceholderAdmin') : t('detail.notesPlaceholderGuest')
               }
-              className="mt-2.5 w-full rounded-lg border border-line bg-canvas p-2.5 font-mono text-xs leading-relaxed text-ink outline-none focus:border-teal-600"
+              className="mt-2.5 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-ink outline-none focus:border-ink"
             />
-            <div className="mt-2.5 flex items-center justify-between">
-              <span className="text-[11px] text-muted">Supports Markdown export in Library</span>
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs text-muted">{t('detail.notesExportHint')}</span>
               <button
                 type="button"
                 onClick={() =>
@@ -679,10 +677,10 @@ export function ItemDetailPage() {
                   )
                 }
                 disabled={noteMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-500 dark:text-slate-950"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
-                {noteMutation.isPending ? 'Saving…' : 'Save note'}
+                <span>{noteMutation.isPending ? t('common.saving') : t('detail.saveNote')}</span>
               </button>
             </div>
           </div>

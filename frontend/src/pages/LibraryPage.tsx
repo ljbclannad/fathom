@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bookmark, Download, ExternalLink, Search } from 'lucide-react';
 import { api } from '../lib/api';
+import { useI18n } from '../lib/i18n';
+import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
 import {
   ContentTypeBadge,
   ScoreDial,
@@ -11,6 +13,7 @@ import {
 } from '../components/Badges';
 
 export function LibraryPage() {
+  const { locale, t } = useI18n();
   const [pack, setPack] = useState('all');
   const [search, setSearch] = useState('');
 
@@ -22,22 +25,20 @@ export function LibraryPage() {
   const exportHref = api.libraryExportUrl({ pack, q: search });
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Library &amp; Notes</h1>
-          <p className="text-sm text-muted">
-            Saved signals, verified highlights, and personal engineering notes ready for Markdown export.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('library.title')}</h1>
+          <p className="mt-1 text-sm text-muted">{t('library.subtitle')}</p>
         </div>
 
         <a
           href={exportHref}
           download
-          className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
         >
           <Download className="h-3.5 w-3.5" />
-          Export Markdown
+          <span>{t('library.exportMarkdown')}</span>
         </a>
       </div>
 
@@ -48,40 +49,43 @@ export function LibraryPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search saved items and personal notes…"
-            className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink outline-none focus:border-teal-600"
+            placeholder={t('library.searchPlaceholder')}
+            className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink outline-none focus:border-ink"
           />
         </div>
         <select
           value={pack}
           onChange={(e) => setPack(e.target.value)}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-teal-600 sm:col-span-4"
+          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-ink sm:col-span-4"
         >
-          <option value="all">All Starter Packs</option>
-          <option value="ai_agent">AI Agent / Skill / Harness</option>
-          <option value="ai_engineering">AI Engineering</option>
-          <option value="oss_design">Show HN &amp; OSS Design</option>
+          <option value="all">{t('library.allPacks')}</option>
+          {STARTER_PACKS.map((p) => (
+            <option key={p.code} value={p.code}>
+              {getPackLabel(p.code, locale)}
+            </option>
+          ))}
         </select>
       </div>
 
       {isLoading ? (
         <div className="space-y-3">
           {[1, 2].map((n) => (
-            <div key={n} className="h-28 animate-pulse rounded-xl border border-line bg-surface" />
+            <div
+              key={n}
+              className="h-28 animate-pulse rounded-card border border-line bg-surface"
+            />
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-xl border border-line bg-surface p-10 text-center">
+        <div className="rounded-card border border-line bg-surface p-10 text-center">
           <Bookmark className="mx-auto h-6 w-6 text-muted" />
-          <p className="mt-2 text-sm font-medium">Your library has no saved signals yet.</p>
-          <p className="mt-1 text-xs text-muted">
-            Bookmark items from the Radar feed or add personal notes in the Inspector workbench.
-          </p>
+          <p className="mt-3 text-sm font-semibold text-ink">{t('library.emptyTitle')}</p>
+          <p className="mt-1 text-xs text-muted">{t('library.emptyDesc')}</p>
           <Link
             to="/"
-            className="mt-4 inline-block rounded-md border border-line px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
+            className="mt-4 inline-block rounded-lg border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
           >
-            Browse Radar
+            {t('library.browseRadar')}
           </Link>
         </div>
       ) : (
@@ -89,25 +93,27 @@ export function LibraryPage() {
           {items.map((item) => (
             <article
               key={item.id}
-              className="rounded-xl border border-line bg-surface p-5"
+              className="rounded-card border border-line bg-surface p-5 transition-colors hover:border-ink/25"
             >
               <div className="flex items-start gap-4">
                 <ScoreDial score={item.analysis?.score} />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="min-w-0 flex-1 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <VerdictBadge verdict={item.analysis?.verdict} />
                     <ContentTypeBadge type={item.contentType} />
                     <SecurityBadge
                       riskLevel={item.analysis?.securityReport?.risk_level}
                       hasSkillMd={item.analysis?.securityReport?.has_skill_md}
                     />
-                    <span className="font-mono text-[11px] text-muted">{item.packCode}</span>
+                    <span className="text-xs text-muted">
+                      {getPackShortLabel(item.packCode, locale)}
+                    </span>
                   </div>
 
                   <div className="flex items-start justify-between gap-3">
                     <Link
                       to={`/items/${item.id}`}
-                      className="text-base font-semibold leading-snug text-ink hover:text-teal-700 dark:hover:text-teal-300"
+                      className="fathom-link text-base font-bold leading-snug tracking-tight text-ink"
                     >
                       {item.title}
                     </Link>
@@ -115,21 +121,23 @@ export function LibraryPage() {
                       href={item.canonicalUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="shrink-0 rounded border border-line p-1.5 text-muted hover:text-ink"
-                      title="Open canonical source"
+                      className="shrink-0 rounded-lg border border-line p-1.5 text-muted hover:bg-elevated hover:text-ink"
+                      title={t('feed.openCanonicalTitle')}
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   </div>
 
-                  <p className="text-sm text-muted">
+                  <p className="max-w-[74ch] text-sm leading-relaxed text-muted">
                     {item.analysis?.oneLiner || item.rawSummary}
                   </p>
 
                   {item.note.noteMarkdown && (
-                    <div className="rounded-lg border border-line bg-elevated/60 p-3">
-                      <div className="text-[11px] font-semibold text-muted">Personal note</div>
-                      <p className="mt-1 whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink">
+                    <div className="rounded-lg border border-line bg-elevated p-3.5">
+                      <div className="text-xs font-semibold text-muted">
+                        {t('library.personalNote')}
+                      </div>
+                      <p className="mt-1.5 whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink">
                         {item.note.noteMarkdown}
                       </p>
                     </div>

@@ -16,47 +16,25 @@ import {
   Send,
   Sparkles,
   Trash2,
-  Webhook,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatRelativeDate } from '../lib/packs';
+import { useI18n } from '../lib/i18n';
+import { formatDateTime, formatRelativeDate } from '../lib/packs';
 import type { DigestItem, WebhookItem, WebhookProvider, WebhookTestResult } from '../types';
 import { ScoreDial, VerdictBadge } from '../components/Badges';
 
-const PROVIDER_META: Record<
-  WebhookProvider,
-  { label: string; badgeClass: string; placeholder: string }
-> = {
-  feishu: {
-    label: 'Feishu',
-    badgeClass:
-      'border-sky-600/35 bg-sky-500/10 text-sky-800 dark:text-sky-300',
-    placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
-  },
-  slack: {
-    label: 'Slack',
-    badgeClass:
-      'border-purple-600/35 bg-purple-500/10 text-purple-800 dark:text-purple-300',
-    placeholder: 'https://hooks.slack.com/services/...',
-  },
-  discord: {
-    label: 'Discord',
-    badgeClass:
-      'border-indigo-600/35 bg-indigo-500/10 text-indigo-800 dark:text-indigo-300',
-    placeholder: 'https://discord.com/api/webhooks/...',
-  },
-  generic: {
-    label: 'Generic',
-    badgeClass:
-      'border-line bg-elevated text-muted',
-    placeholder: 'https://example.com/webhooks/fathom',
-  },
+const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
+  feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+  slack: 'https://hooks.slack.com/services/...',
+  discord: 'https://discord.com/api/webhooks/...',
+  generic: 'https://example.com/webhooks/fathom',
 };
 
 export function DigestPage() {
   const { isAdmin, requireAdmin, openLoginModal } = useAuth();
+  const { locale, t } = useI18n();
   const queryClient = useQueryClient();
 
   // Digest generation controls
@@ -65,7 +43,7 @@ export function DigestPage() {
   const [selectedDigestId, setSelectedDigestId] = useState<number | null>(null);
   const [digestNotice, setDigestNotice] = useState<string | null>(null);
 
-  // Webhook panel state
+  // Notification channel / webhook state
   const [addWebhookOpen, setAddWebhookOpen] = useState(false);
   const [whName, setWhName] = useState('');
   const [whProvider, setWhProvider] = useState<WebhookProvider>('feishu');
@@ -73,6 +51,16 @@ export function DigestPage() {
   const [whEnabled, setWhEnabled] = useState(true);
   const [testResults, setTestResults] = useState<Record<number, WebhookTestResult>>({});
   const [testingId, setTestingId] = useState<number | null>(null);
+
+  const getProviderLabel = (provider: WebhookProvider): string => {
+    const labels: Record<WebhookProvider, string> = {
+      feishu: t('digest.provider.feishu'),
+      slack: t('digest.provider.slack'),
+      discord: t('digest.provider.discord'),
+      generic: t('digest.provider.generic'),
+    };
+    return labels[provider] ?? labels.generic;
+  };
 
   const {
     data: digests = [],
@@ -116,8 +104,8 @@ export function DigestPage() {
       setSelectedDigestId(created.id);
       setDigestNotice(
         alsoPush
-          ? `Generated "${created.title}" and pushed to enabled webhooks.`
-          : `Generated "${created.title}".`
+          ? t('digest.generatedAndPushed', { title: created.title })
+          : t('digest.generatedOnly', { title: created.title })
       );
     },
   });
@@ -168,7 +156,7 @@ export function DigestPage() {
         [id]: {
           ok: false,
           statusCode: err instanceof ApiError ? err.status : 0,
-          message: err instanceof Error ? err.message : 'Test push failed.',
+          message: err instanceof Error ? err.message : t('digest.testPushFail'),
         },
       }));
     },
@@ -195,41 +183,34 @@ export function DigestPage() {
       {/* Page Header & Admin Digest Generator Toolbar */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Daily Digest &amp; Push</h1>
-          <p className="mt-0.5 text-sm text-muted">
-            Editorial briefings synthesized from your highest-signal feeds, with optional webhook
-            delivery to Feishu, Slack, Discord, or custom endpoints.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('digest.title')}</h1>
+          <p className="mt-1 text-sm text-muted">{t('digest.subtitle')}</p>
         </div>
 
         {/* Admin Toolbar */}
-        <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-line bg-surface p-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-2">
           <div
             className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs font-medium"
             role="group"
-            aria-label="Digest lookback window"
+            aria-label={t('digest.windowAria')}
           >
             <button
               type="button"
               onClick={() => setHours(24)}
               className={`rounded-md px-2.5 py-1 transition-colors ${
-                hours === 24
-                  ? 'bg-surface text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
+                hours === 24 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
               }`}
             >
-              24h
+              {t('digest.window24h')}
             </button>
             <button
               type="button"
               onClick={() => setHours(168)}
               className={`rounded-md px-2.5 py-1 transition-colors ${
-                hours === 168
-                  ? 'bg-surface text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
+                hours === 168 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
               }`}
             >
-              7d
+              {t('digest.window7d')}
             </button>
           </div>
 
@@ -238,26 +219,26 @@ export function DigestPage() {
               type="checkbox"
               checked={alsoPush}
               onChange={(e) => setAlsoPush(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-line accent-teal-600"
+              className="h-3.5 w-3.5 rounded border-line accent-ink"
             />
-            <span>Also push to Webhooks</span>
+            <span>{t('digest.alsoPush')}</span>
           </label>
 
           <button
             type="button"
             onClick={() => requireAdmin(() => generateMutation.mutate())}
             disabled={generateMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {generateMutation.isPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Generating…
+                <span>{t('digest.generating')}</span>
               </>
             ) : (
               <>
                 <Sparkles className="h-3.5 w-3.5" />
-                Generate Digest Now
+                <span>{t('digest.generateNow')}</span>
               </>
             )}
           </button>
@@ -266,12 +247,13 @@ export function DigestPage() {
 
       {/* Generation Feedback */}
       {digestNotice && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-600/35 bg-teal-500/10 px-4 py-2.5 text-xs text-teal-900 dark:text-teal-200">
+        <div className="flex items-center justify-between gap-2 rounded-card border border-line bg-elevated px-4 py-2.5 text-xs text-ink">
           <span className="font-medium">{digestNotice}</span>
           <button
             type="button"
             onClick={() => setDigestNotice(null)}
             className="text-muted hover:text-ink"
+            aria-label={t('common.dismiss')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -279,45 +261,46 @@ export function DigestPage() {
       )}
 
       {generateMutation.error && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
+        <div className="flex items-center gap-2 rounded-card border border-sem-red/30 bg-sem-red/[0.06] px-4 py-2.5 text-xs text-sem-red">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>
             {generateMutation.error instanceof Error
               ? generateMutation.error.message
-              : 'Failed to generate digest.'}
+              : t('digest.generateFailed')}
           </span>
         </div>
       )}
 
-      {/* Main Grid: Digest Viewer + Webhook Delivery Panel */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+      {/* Main Grid: Digest Viewer + Notifications Panel */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         {/* Left Column: Historical Digests & Editorial Viewer */}
         <section className="space-y-4">
           {digestsLoading ? (
             <div className="space-y-3">
-              <div className="h-12 animate-pulse rounded-xl border border-line bg-surface" />
-              <div className="h-80 animate-pulse rounded-xl border border-line bg-surface" />
+              <div className="h-12 animate-pulse rounded-card border border-line bg-surface" />
+              <div className="h-80 animate-pulse rounded-card border border-line bg-surface" />
             </div>
           ) : digestsError ? (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
-              Failed to load daily digests. Check that the backend API is running.
+            <div className="rounded-card border border-sem-red/30 bg-sem-red/[0.06] p-4 text-sm text-sem-red">
+              {t('digest.loadError')}
             </div>
           ) : digests.length === 0 ? (
-            <div className="rounded-xl border border-line bg-surface p-10 text-center">
+            <div className="rounded-card border border-line bg-surface p-10 text-center">
               <Newspaper className="mx-auto h-7 w-7 text-muted" />
-              <h2 className="mt-3 text-base font-semibold">No digests generated yet</h2>
-              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted">
-                Generate your first AI briefing from the last 24 hours or 7 days of collected
-                signals using the toolbar above.
+              <h2 className="mt-3 text-base font-bold tracking-tight text-ink">
+                {t('digest.emptyTitle')}
+              </h2>
+              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted">
+                {t('digest.emptyDesc')}
               </p>
               <button
                 type="button"
                 onClick={() => requireAdmin(() => generateMutation.mutate())}
                 disabled={generateMutation.isPending}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Generate first digest
+                <span>{t('digest.generateFirst')}</span>
               </button>
             </div>
           ) : (
@@ -332,17 +315,22 @@ export function DigestPage() {
                         key={digest.id}
                         type="button"
                         onClick={() => setSelectedDigestId(digest.id)}
-                        className={`flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                        className={`flex shrink-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                           active
-                            ? 'border-teal-600/50 bg-teal-500/10 text-teal-900 dark:text-teal-200'
-                            : 'border-line bg-surface text-muted hover:text-ink'
+                            ? 'border-selected bg-selected text-selected-ink'
+                            : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
                         }`}
                       >
                         <Calendar className="h-3.5 w-3.5 shrink-0 opacity-75" />
                         <div>
-                          <div className="font-mono font-medium">{digest.digestDate}</div>
-                          <div className="text-[10px] opacity-80">
-                            {digest.itemCount} items · {digest.mustReadCount} must-read
+                          <div className="font-mono font-semibold tabular-nums">
+                            {digest.digestDate}
+                          </div>
+                          <div className="text-[11px] opacity-80">
+                            {t('digest.historyMeta', {
+                              items: digest.itemCount,
+                              mustRead: digest.mustReadCount,
+                            })}
                           </div>
                         </div>
                       </button>
@@ -353,58 +341,58 @@ export function DigestPage() {
 
               {/* Active Editorial Digest Card */}
               {activeDigest && (
-                <article className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+                <article className="rounded-card border border-line bg-surface p-5 sm:p-6">
                   <div className="border-b border-line pb-4">
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs tabular-nums text-muted">
                       <span className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2 py-0.5 text-ink">
                         <Calendar className="h-3 w-3" />
                         {activeDigest.digestDate}
                       </span>
-                      <span>{activeDigest.itemCount} signals reviewed</span>
-                      <span>·</span>
-                      <span className="text-teal-800 dark:text-teal-300">
-                        {activeDigest.mustReadCount} must-read
+                      <span>{t('digest.signalsReviewed', { count: activeDigest.itemCount })}</span>
+                      <span className="text-sem-green">
+                        {t('digest.mustReadCount', { count: activeDigest.mustReadCount })}
                       </span>
                       {activeDigest.pushedAt && (
-                        <>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
-                            <Bell className="h-3 w-3" />
-                            Pushed {formatRelativeDate(activeDigest.pushedAt)}
-                          </span>
-                        </>
+                        <span className="inline-flex items-center gap-1 text-sem-green">
+                          <Bell className="h-3 w-3" />
+                          {t('digest.pushedAt', {
+                            time: formatRelativeDate(activeDigest.pushedAt, locale),
+                          })}
+                        </span>
                       )}
                     </div>
 
-                    <h2 className="mt-2.5 text-xl font-bold tracking-tight text-ink">
+                    <h2 className="mt-3 text-xl font-bold tracking-tight text-ink">
                       {activeDigest.title}
                     </h2>
-                    <p className="mt-1 text-xs text-muted">
-                      Generated {new Date(activeDigest.createdAt).toLocaleString()}
+                    <p className="mt-1 font-mono text-xs tabular-nums text-muted">
+                      {t('digest.generatedAt', {
+                        time: formatDateTime(activeDigest.createdAt, locale),
+                      })}
                     </p>
                   </div>
 
                   {/* Rendered Summary Markdown */}
                   <div className="fathom-prose mt-5 text-ink">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {activeDigest.summaryMarkdown || '_No summary markdown captured._'}
+                      {activeDigest.summaryMarkdown || t('digest.noSummary')}
                     </ReactMarkdown>
                   </div>
 
                   {/* Top Signals Cards */}
                   {activeDigest.topItems && activeDigest.topItems.length > 0 && (
                     <div className="mt-6 border-t border-line pt-5">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
-                        Top signals in this digest
+                      <h3 className="text-sm font-bold tracking-tight text-ink">
+                        {t('digest.topSignalsHeading')}
                       </h3>
                       <div className="mt-3 space-y-2.5">
                         {activeDigest.topItems.map((top) => (
                           <div
                             key={`${activeDigest.id}-${top.itemId}`}
-                            className="flex items-start gap-3.5 rounded-xl border border-line bg-canvas p-3.5 transition-colors hover:border-teal-600/40"
+                            className="flex items-start gap-3.5 rounded-card border border-line bg-canvas p-3.5 transition-colors hover:border-ink/25"
                           >
                             <ScoreDial score={top.score} />
-                            <div className="min-w-0 flex-1 space-y-1">
+                            <div className="min-w-0 flex-1 space-y-1.5">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <VerdictBadge verdict={top.verdict} />
                                 {top.canonicalUrl && (
@@ -412,17 +400,17 @@ export function DigestPage() {
                                     href={top.canonicalUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
-                                    title="Open original link"
+                                    className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink"
+                                    title={t('digest.openOriginalTitle')}
                                   >
-                                    <span>Source</span>
+                                    <span>{t('digest.sourceLink')}</span>
                                     <ExternalLink className="h-3 w-3" />
                                   </a>
                                 )}
                               </div>
                               <Link
                                 to={`/items/${top.itemId}`}
-                                className="block text-sm font-semibold leading-snug text-ink hover:text-teal-700 dark:hover:text-teal-300"
+                                className="fathom-link block text-sm font-semibold leading-snug text-ink"
                               >
                                 {top.title}
                               </Link>
@@ -441,105 +429,105 @@ export function DigestPage() {
           )}
         </section>
 
-        {/* Right Column: Webhook Delivery Panel */}
+        {/* Right Column: Notifications / Webhook Delivery Panel */}
         <aside className="space-y-4">
-          <div className="rounded-xl border border-line bg-surface p-5">
+          <div className="rounded-card border border-line bg-surface p-5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Webhook className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                <h2 className="text-sm font-semibold">Webhook Delivery</h2>
+                <Bell className="h-4 w-4 text-ink" />
+                <h2 className="text-sm font-bold tracking-tight text-ink">
+                  {t('digest.webhookTitle')}
+                </h2>
               </div>
 
               {isAdmin && (
                 <button
                   type="button"
                   onClick={() => setAddWebhookOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated"
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated"
                 >
                   {addWebhookOpen ? (
                     <>
                       <X className="h-3.5 w-3.5" />
-                      Close
+                      <span>{t('common.close')}</span>
                     </>
                   ) : (
                     <>
                       <Plus className="h-3.5 w-3.5" />
-                      Add
+                      <span>{t('common.add')}</span>
                     </>
                   )}
                 </button>
               )}
             </div>
 
-            <p className="mt-1.5 text-xs leading-relaxed text-muted">
-              Automatically push daily digests to Feishu, Slack, Discord, or custom JSON webhooks.
-            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted">{t('digest.webhookDesc')}</p>
 
             {!isAdmin ? (
-              <div className="mt-4 rounded-lg border border-line bg-elevated/50 p-3.5 text-xs">
+              <div className="mt-4 rounded-lg border border-line bg-elevated p-3.5 text-xs">
                 <div className="flex items-start gap-2.5">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
-                  <div className="space-y-2">
-                    <p className="leading-relaxed text-muted">
-                      Sign in as Admin to configure webhook destinations and send test pushes.
-                    </p>
+                  <div className="space-y-2.5">
+                    <p className="leading-relaxed text-muted">{t('digest.webhookLoginHint')}</p>
                     <button
                       type="button"
                       onClick={openLoginModal}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+                      className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
                     >
-                      Sign in as Admin
+                      {t('auth.signInAsAdmin')}
                     </button>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="mt-4 space-y-3">
-                {/* Add Webhook Form */}
+                {/* Add Notification Channel Form */}
                 {addWebhookOpen && (
                   <form
                     onSubmit={handleAddWebhook}
-                    className="space-y-3 rounded-lg border border-teal-600/35 bg-canvas p-3.5"
+                    className="space-y-3 rounded-lg border border-line bg-elevated p-3.5"
                   >
                     <div>
-                      <label className="block text-[11px] font-medium text-muted">
-                        Webhook name
+                      <label className="block text-xs font-medium text-muted">
+                        {t('digest.webhookNameLabel')}
                       </label>
                       <input
                         type="text"
                         required
                         value={whName}
                         onChange={(e) => setWhName(e.target.value)}
-                        placeholder="e.g. Feishu Engineering Bot"
-                        className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-teal-600"
+                        placeholder={t('digest.webhookNamePlaceholder')}
+                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-ink"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-medium text-muted">Provider</label>
+                      <label className="block text-xs font-medium text-muted">
+                        {t('digest.webhookProviderLabel')}
+                      </label>
                       <select
                         value={whProvider}
                         onChange={(e) => setWhProvider(e.target.value as WebhookProvider)}
-                        className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-teal-600"
+                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-ink"
                       >
-                        <option value="feishu">Feishu</option>
-                        <option value="slack">Slack</option>
-                        <option value="discord">Discord</option>
-                        <option value="generic">Generic JSON</option>
+                        <option value="feishu">{t('digest.provider.feishu')}</option>
+                        <option value="slack">{t('digest.provider.slack')}</option>
+                        <option value="discord">{t('digest.provider.discord')}</option>
+                        <option value="generic">{t('digest.provider.genericOption')}</option>
                       </select>
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-medium text-muted">
-                        Webhook URL
+                      <label className="block text-xs font-medium text-muted">
+                        {t('digest.webhookUrlLabel')}
                       </label>
                       <input
                         type="url"
                         required
                         value={whUrl}
                         onChange={(e) => setWhUrl(e.target.value)}
-                        placeholder={PROVIDER_META[whProvider].placeholder}
-                        className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-teal-600"
+                        placeholder={PROVIDER_PLACEHOLDERS[whProvider]}
+                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-ink"
                       />
                     </div>
 
@@ -548,16 +536,16 @@ export function DigestPage() {
                         type="checkbox"
                         checked={whEnabled}
                         onChange={(e) => setWhEnabled(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-line accent-teal-600"
+                        className="h-3.5 w-3.5 rounded border-line accent-ink"
                       />
-                      <span>Enabled for digest pushes</span>
+                      <span>{t('digest.webhookEnabledLabel')}</span>
                     </label>
 
                     {saveWebhookMutation.error && (
-                      <p className="text-xs text-red-600 dark:text-red-400">
+                      <p className="text-xs text-sem-red">
                         {saveWebhookMutation.error instanceof Error
                           ? saveWebhookMutation.error.message
-                          : 'Failed to save webhook.'}
+                          : t('digest.webhookSaveFailed')}
                       </p>
                     )}
 
@@ -565,16 +553,18 @@ export function DigestPage() {
                       <button
                         type="button"
                         onClick={() => setAddWebhookOpen(false)}
-                        className="rounded-md border border-line px-2.5 py-1 text-xs text-muted hover:text-ink"
+                        className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-muted hover:text-ink"
                       >
-                        Cancel
+                        {t('common.cancel')}
                       </button>
                       <button
                         type="submit"
                         disabled={saveWebhookMutation.isPending}
-                        className="rounded-md bg-teal-700 px-3 py-1 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+                        className="rounded-lg bg-selected px-3 py-1 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
                       >
-                        {saveWebhookMutation.isPending ? 'Saving…' : 'Save webhook'}
+                        {saveWebhookMutation.isPending
+                          ? t('common.saving')
+                          : t('digest.webhookSaveBtn')}
                       </button>
                     </div>
                   </form>
@@ -584,14 +574,14 @@ export function DigestPage() {
                 {webhooksLoading ? (
                   <div className="h-24 animate-pulse rounded-lg border border-line bg-canvas" />
                 ) : webhooks.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-line bg-canvas p-4 text-center text-xs text-muted">
-                    No webhooks configured yet. Click <strong>Add</strong> to connect Feishu, Slack,
-                    Discord, or a custom endpoint.
+                  <div className="rounded-lg border border-dashed border-line bg-canvas p-4 text-center text-xs leading-relaxed text-muted">
+                    {t('digest.webhookEmptyBefore')}
+                    <strong className="text-ink">{t('common.add')}</strong>
+                    {t('digest.webhookEmptyAfter')}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
                     {webhooks.map((wh: WebhookItem) => {
-                      const meta = PROVIDER_META[wh.provider] ?? PROVIDER_META.generic;
                       const testRes = testResults[wh.id];
                       const isTesting = testingId === wh.id;
 
@@ -603,10 +593,8 @@ export function DigestPage() {
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${meta.badgeClass}`}
-                                >
-                                  {meta.label}
+                                <span className="rounded border border-line bg-elevated px-1.5 py-0.5 text-[11px] font-medium text-ink">
+                                  {getProviderLabel(wh.provider)}
                                 </span>
                                 <span className="truncate font-semibold text-ink">{wh.name}</span>
                               </div>
@@ -632,13 +620,17 @@ export function DigestPage() {
                                   enabled: !wh.enabled,
                                 })
                               }
-                              title={wh.enabled ? 'Disable webhook' : 'Enable webhook'}
+                              title={
+                                wh.enabled
+                                  ? t('digest.webhookDisableTitle')
+                                  : t('digest.webhookEnableTitle')
+                              }
                               className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                                wh.enabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                                wh.enabled ? 'bg-selected' : 'bg-line'
                               }`}
                             >
                               <span
-                                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface transition ${
                                   wh.enabled ? 'translate-x-4' : 'translate-x-0'
                                 }`}
                               />
@@ -647,19 +639,20 @@ export function DigestPage() {
 
                           {/* Last Push Metadata */}
                           {(wh.lastPushedAt || wh.lastError) && (
-                            <div className="mt-2 border-t border-line/70 pt-2 text-[11px]">
+                            <div className="mt-2.5 border-t border-line pt-2 text-[11px]">
                               {wh.lastError ? (
-                                <p className="flex items-start gap-1 text-red-700 dark:text-red-300">
+                                <p className="flex items-start gap-1 text-sem-red">
                                   <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
                                   <span className="break-words">{wh.lastError}</span>
                                 </p>
                               ) : (
-                                <p className="text-muted">
-                                  Last push:{' '}
-                                  {wh.lastPushedAt
-                                    ? formatRelativeDate(wh.lastPushedAt) ||
-                                      new Date(wh.lastPushedAt).toLocaleString()
-                                    : 'Never'}
+                                <p className="font-mono tabular-nums text-muted">
+                                  {t('digest.lastPush', {
+                                    time: wh.lastPushedAt
+                                      ? formatRelativeDate(wh.lastPushedAt, locale) ||
+                                        formatDateTime(wh.lastPushedAt, locale)
+                                      : t('common.never'),
+                                  })}
                                   {wh.lastStatus ? ` (${wh.lastStatus})` : ''}
                                 </p>
                               )}
@@ -671,8 +664,8 @@ export function DigestPage() {
                             <div
                               className={`mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] ${
                                 testRes.ok
-                                  ? 'border-emerald-600/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                                  : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+                                  ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
+                                  : 'border-sem-red/30 bg-sem-red/[0.06] text-sem-red'
                               }`}
                             >
                               {testRes.ok ? (
@@ -682,28 +675,29 @@ export function DigestPage() {
                               )}
                               <span className="break-words">
                                 {testRes.statusCode > 0 ? `[${testRes.statusCode}] ` : ''}
-                                {testRes.message || (testRes.ok ? 'Test push succeeded.' : 'Test push failed.')}
+                                {testRes.message ||
+                                  (testRes.ok ? t('digest.testPushOk') : t('digest.testPushFail'))}
                               </span>
                             </div>
                           )}
 
                           {/* Action Buttons */}
-                          <div className="mt-2.5 flex items-center justify-between gap-2 pt-0.5">
+                          <div className="mt-3 flex items-center justify-between gap-2">
                             <button
                               type="button"
                               onClick={() => testWebhookMutation.mutate(wh.id)}
                               disabled={isTesting}
-                              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-60"
+                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
                             >
                               {isTesting ? (
                                 <>
                                   <Loader2 className="h-3 w-3 animate-spin" />
-                                  Sending…
+                                  <span>{t('digest.sendingTest')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Send className="h-3 w-3" />
-                                  Send Test Push
+                                  <span>{t('digest.sendTest')}</span>
                                 </>
                               )}
                             </button>
@@ -712,9 +706,9 @@ export function DigestPage() {
                               type="button"
                               onClick={() => deleteWebhookMutation.mutate(wh.id)}
                               disabled={deleteWebhookMutation.isPending}
-                              className="rounded-md border border-line bg-surface p-1 text-muted hover:text-red-600 disabled:opacity-50"
-                              title="Delete webhook"
-                              aria-label={`Delete ${wh.name}`}
+                              className="rounded-lg border border-line bg-surface p-1.5 text-muted hover:bg-elevated hover:text-sem-red disabled:opacity-50"
+                              title={t('digest.deleteWebhookTitle')}
+                              aria-label={t('digest.deleteWebhookAria', { name: wh.name })}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>

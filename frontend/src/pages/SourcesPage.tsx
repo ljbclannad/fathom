@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,11 +19,21 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatRelativeDate, STARTER_PACKS } from '../lib/packs';
+import { useI18n } from '../lib/i18n';
+import {
+  formatDateTime,
+  formatRelativeDate,
+  formatShortDate,
+  getPackDescription,
+  getPackLabel,
+  getPackShortLabel,
+  STARTER_PACKS,
+} from '../lib/packs';
 import type { FeedProbeResult, FetchRunSummary, OpmlImportResponse, SourceItem } from '../types';
 
 export function SourcesPage() {
   const { requireAdmin } = useAuth();
+  const { locale, t } = useI18n();
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
   const [opmlOpen, setOpmlOpen] = useState(false);
@@ -98,11 +108,7 @@ export function SourcesPage() {
     },
     onError: (err) => {
       setProbeResult(null);
-      setProbeError(
-        err instanceof ApiError
-          ? err.message
-          : 'Could not discover an RSS or Atom feed at this URL.'
-      );
+      setProbeError(err instanceof ApiError ? err.message : t('sources.probeErrorFallback'));
     },
   });
 
@@ -120,13 +126,13 @@ export function SourcesPage() {
     },
     onSuccess: (created) => {
       invalidateAll();
-      setNotice(`Subscribed to "${created.name}". Click Fetch now to pull its latest posts.`);
+      setNotice(t('sources.subscribedNotice', { name: created.name }));
       setProbeResult(null);
       setProbeUrl('');
       setProbeTitle('');
     },
     onError: (err) => {
-      setProbeError(err instanceof Error ? err.message : 'Failed to subscribe to feed.');
+      setProbeError(err instanceof Error ? err.message : t('sources.subscribeErrorFallback'));
     },
   });
 
@@ -141,92 +147,103 @@ export function SourcesPage() {
     });
   };
 
+  const formatSourceType = (sourceType: string): string => {
+    const map: Record<string, string> = {
+      rss: t('sources.type.rss'),
+      github_release: t('sources.type.github_release'),
+      github_search: t('sources.type.github_search'),
+      hn: t('sources.type.hn'),
+    };
+    return map[sourceType] || sourceType;
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & OPML / Fetch Actions */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Sources &amp; OPML</h1>
-          <p className="text-sm text-muted">
-            Auto-discover RSS/Atom feeds, import or export OPML subscriptions, and manage Starter
-            Packs.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('sources.title')}</h1>
+          <p className="mt-1 text-sm text-muted">{t('sources.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <a
             href={api.opmlExportUrl()}
             download="fathom-feeds.opml"
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-elevated"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
           >
             <Download className="h-3.5 w-3.5" />
-            Export OPML
+            <span>{t('sources.exportOpml')}</span>
           </a>
 
           <button
             type="button"
             onClick={() => requireAdmin(() => setOpmlOpen(true))}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-elevated"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
           >
             <Upload className="h-3.5 w-3.5" />
-            Import OPML
+            <span>{t('sources.importOpml')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => requireAdmin(() => setAddOpen(true))}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-elevated"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
           >
             <Plus className="h-3.5 w-3.5" />
-            Manual source
+            <span>{t('sources.addManual')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
             disabled={fetchNowMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${fetchNowMutation.isPending ? 'animate-spin' : ''}`}
             />
-            {fetchNowMutation.isPending ? 'Fetching…' : 'Fetch now'}
+            <span>{fetchNowMutation.isPending ? t('sources.fetching') : t('sources.fetchNow')}</span>
           </button>
         </div>
       </div>
 
       {/* Notices */}
       {notice && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-600/35 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200">
+        <div className="flex items-center justify-between gap-2 rounded-card border border-line bg-elevated px-4 py-3 text-xs text-ink">
           <span className="font-medium">{notice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
             className="text-muted hover:text-ink"
           >
-            Dismiss
+            {t('common.dismiss')}
           </button>
         </div>
       )}
 
       {lastRun && (
-        <div className="rounded-xl border border-teal-600/35 bg-teal-500/10 p-4 text-xs">
+        <div className="rounded-card border border-line bg-elevated p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-teal-900 dark:text-teal-200">
+            <span className="font-semibold text-ink">
               {lastRun.alreadyRunning
-                ? 'A fetch cycle is already running.'
-                : `Fetch complete — ${lastRun.sourcesProcessed} source(s) checked, ${lastRun.itemsDiscovered} new item(s) discovered, ${lastRun.itemsAnalyzed} verified.`}
+                ? t('sources.fetchAlreadyRunning')
+                : t('sources.fetchComplete', {
+                    sources: lastRun.sourcesProcessed,
+                    discovered: lastRun.itemsDiscovered,
+                    analyzed: lastRun.itemsAnalyzed,
+                  })}
             </span>
             <button
               type="button"
               onClick={() => setLastRun(null)}
               className="text-muted hover:text-ink"
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
           {lastRun.errors.length > 0 && (
-            <ul className="mt-2 list-disc pl-4 text-red-700 dark:text-red-300">
+            <ul className="mt-2 list-disc pl-4 text-sem-red">
               {lastRun.errors.slice(0, 4).map((e, i) => (
                 <li key={i}>{e}</li>
               ))}
@@ -236,20 +253,18 @@ export function SourcesPage() {
       )}
 
       {/* Smart Auto-Probe RSS Discovery Panel */}
-      <section className="rounded-xl border border-line bg-surface p-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Radar className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-              <h2 className="text-sm font-semibold">Smart Feed Discovery</h2>
-            </div>
-            <p className="mt-1 text-xs text-muted">
-              Paste any blog homepage or feed URL (e.g.{' '}
-              <code className="font-mono">https://simonwillison.net</code>). Fathom auto-detects
-              RSS/Atom links, previews the latest entries, and subscribes in one click.
-            </p>
-          </div>
+      <section className="rounded-card border border-line bg-surface p-5">
+        <div className="flex items-center gap-2">
+          <Radar className="h-4 w-4 text-ink" />
+          <h2 className="text-sm font-bold tracking-tight text-ink">{t('sources.probeTitle')}</h2>
         </div>
+        <p className="mt-1 text-xs leading-relaxed text-muted">
+          {t('sources.probeDescBefore')}
+          <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">
+            https://simonwillison.net
+          </code>
+          {t('sources.probeDescAfter')}
+        </p>
 
         <form onSubmit={handleProbeSubmit} className="mt-3.5 flex flex-col gap-2.5 sm:flex-row">
           <input
@@ -257,30 +272,30 @@ export function SourcesPage() {
             required
             value={probeUrl}
             onChange={(e) => setProbeUrl(e.target.value)}
-            placeholder="https://simonwillison.net or https://blog.example.dev/feed.xml"
-            className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-teal-600"
+            placeholder={t('sources.probePlaceholder')}
+            className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-ink"
           />
           <button
             type="submit"
             disabled={probeMutation.isPending || !probeUrl.trim()}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {probeMutation.isPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Probing…
+                <span>{t('sources.probing')}</span>
               </>
             ) : (
               <>
                 <Rss className="h-3.5 w-3.5" />
-                Probe Feed
+                <span>{t('sources.probeBtn')}</span>
               </>
             )}
           </button>
         </form>
 
         {probeError && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-sem-red/30 bg-sem-red/[0.06] px-3 py-2 text-xs text-sem-red">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{probeError}</span>
           </div>
@@ -288,38 +303,45 @@ export function SourcesPage() {
 
         {/* Discovered Feed Preview Card */}
         {probeResult && (
-          <div className="mt-4 rounded-xl border border-teal-600/35 bg-elevated/45 p-4">
+          <div className="mt-4 rounded-card border border-line bg-elevated p-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded border border-teal-600/30 bg-teal-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-teal-800 dark:text-teal-300">
+                  <span className="rounded border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-ink">
                     {probeResult.feedType || 'RSS'}
                   </span>
-                  <span className="truncate font-mono text-xs text-muted" title={probeResult.feedUrl}>
+                  <span
+                    className="truncate font-mono text-xs text-muted"
+                    title={probeResult.feedUrl}
+                  >
                     {probeResult.feedUrl}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-12">
                   <div className="sm:col-span-7">
-                    <label className="block text-[11px] font-medium text-muted">Feed name</label>
+                    <label className="block text-xs font-medium text-muted">
+                      {t('sources.feedNameLabel')}
+                    </label>
                     <input
                       type="text"
                       value={probeTitle}
                       onChange={(e) => setProbeTitle(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm font-medium text-ink outline-none focus:border-teal-600"
+                      className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm font-medium text-ink outline-none focus:border-ink"
                     />
                   </div>
                   <div className="sm:col-span-5">
-                    <label className="block text-[11px] font-medium text-muted">Starter Pack</label>
+                    <label className="block text-xs font-medium text-muted">
+                      {t('sources.starterPackLabel')}
+                    </label>
                     <select
                       value={probePackCode}
                       onChange={(e) => setProbePackCode(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-teal-600"
+                      className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-ink"
                     >
                       {STARTER_PACKS.map((p) => (
                         <option key={p.code} value={p.code}>
-                          {p.label}
+                          {getPackLabel(p.code, locale)}
                         </option>
                       ))}
                     </select>
@@ -327,35 +349,37 @@ export function SourcesPage() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2 sm:pt-5">
+              <div className="flex shrink-0 items-center gap-2 sm:pt-6">
                 <button
                   type="button"
                   onClick={() => {
                     setProbeResult(null);
                     setProbeError(null);
                   }}
-                  className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-muted hover:text-ink"
+                  className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-muted hover:text-ink"
                 >
-                  Dismiss
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
                   onClick={() => requireAdmin(() => subscribeProbedMutation.mutate())}
                   disabled={subscribeProbedMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  {subscribeProbedMutation.isPending ? 'Subscribing…' : 'Subscribe'}
+                  <span>
+                    {subscribeProbedMutation.isPending
+                      ? t('sources.subscribing')
+                      : t('sources.subscribe')}
+                  </span>
                 </button>
               </div>
             </div>
 
             {probeResult.previewItems?.length > 0 && (
-              <div className="mt-3.5 border-t border-line pt-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Latest entries preview
-                </div>
-                <ul className="mt-2 divide-y divide-line/60 rounded-lg border border-line bg-surface">
+              <div className="mt-4 border-t border-line pt-3">
+                <div className="text-xs font-semibold text-muted">{t('sources.previewHeading')}</div>
+                <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-surface">
                   {probeResult.previewItems.slice(0, 3).map((entry, idx) => (
                     <li
                       key={`${entry.url}-${idx}`}
@@ -365,15 +389,15 @@ export function SourcesPage() {
                         href={entry.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="flex min-w-0 items-center gap-1.5 font-medium text-ink hover:text-teal-700 dark:hover:text-teal-300"
+                        className="fathom-link flex min-w-0 items-center gap-1.5 font-medium text-ink"
                       >
                         <span className="truncate">{entry.title}</span>
                         <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
                       </a>
                       {entry.publishedAt && (
-                        <span className="shrink-0 font-mono text-[11px] text-muted">
-                          {formatRelativeDate(entry.publishedAt) ||
-                            new Date(entry.publishedAt).toLocaleDateString()}
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">
+                          {formatRelativeDate(entry.publishedAt, locale) ||
+                            formatShortDate(entry.publishedAt, locale)}
                         </span>
                       )}
                     </li>
@@ -390,12 +414,14 @@ export function SourcesPage() {
         {packs.map((pack) => (
           <div
             key={pack.code}
-            className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4"
+            className="flex flex-col justify-between rounded-card border border-line bg-surface p-4"
           >
             <div>
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-sm font-semibold">{pack.name}</h2>
+                  <h2 className="text-sm font-bold tracking-tight text-ink">
+                    {getPackLabel(pack.code, locale, pack.name)}
+                  </h2>
                   <p className="mt-0.5 font-mono text-[11px] text-muted">{pack.code}</p>
                 </div>
                 <button
@@ -408,24 +434,29 @@ export function SourcesPage() {
                     )
                   }
                   className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                    pack.enabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                    pack.enabled ? 'bg-selected' : 'bg-line'
                   }`}
                 >
                   <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface transition ${
                       pack.enabled ? 'translate-x-4' : 'translate-x-0'
                     }`}
                   />
                 </button>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-muted">{pack.subtitle}</p>
+              <p className="mt-2.5 text-xs leading-relaxed text-muted">
+                {getPackDescription(pack.code, locale, pack.subtitle)}
+              </p>
             </div>
 
-            <div className="mt-4 flex items-center justify-between border-t border-line pt-3 font-mono text-xs text-muted">
+            <div className="mt-4 flex items-center justify-between border-t border-line pt-3 font-mono text-xs tabular-nums text-muted">
               <span>
-                {pack.enabledSources}/{pack.totalSources} sources active
+                {t('sources.packSourcesActive', {
+                  enabled: pack.enabledSources,
+                  total: pack.totalSources,
+                })}
               </span>
-              <span>{pack.itemCount} items</span>
+              <span>{t('sources.packItemsCount', { count: pack.itemCount })}</span>
             </div>
           </div>
         ))}
@@ -438,82 +469,86 @@ export function SourcesPage() {
             key={code}
             type="button"
             onClick={() => setPackFilter(code)}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               packFilter === code
-                ? 'bg-elevated text-ink'
-                : 'text-muted hover:bg-elevated/60 hover:text-ink'
+                ? 'bg-selected text-selected-ink'
+                : 'text-muted hover:bg-elevated hover:text-ink'
             }`}
           >
-            {code === 'all' ? 'All packs' : code}
+            {code === 'all' ? t('sources.allPacks') : getPackShortLabel(code, locale)}
           </button>
         ))}
       </div>
 
       {/* Sources Status Table */}
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-card border border-line bg-surface">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-line bg-elevated/60 text-xs text-muted">
+          <thead className="border-b border-line bg-elevated text-xs text-muted">
             <tr>
-              <th className="px-4 py-3 font-medium">Source</th>
-              <th className="px-4 py-3 font-medium">Pack &amp; Type</th>
-              <th className="px-4 py-3 font-medium">Status</th>
-              <th className="px-4 py-3 font-medium">Last fetched</th>
-              <th className="px-4 py-3 text-right font-medium">Actions</th>
+              <th className="px-4 py-3 font-medium">{t('sources.colSource')}</th>
+              <th className="px-4 py-3 font-medium">{t('sources.colPackType')}</th>
+              <th className="px-4 py-3 font-medium">{t('sources.colStatus')}</th>
+              <th className="px-4 py-3 font-medium">{t('sources.colLastFetched')}</th>
+              <th className="px-4 py-3 text-right font-medium">{t('sources.colActions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
             {isLoading ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-xs text-muted">
-                  Loading sources…
+                  {t('sources.loading')}
                 </td>
               </tr>
             ) : sources.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-xs text-muted">
-                  No sources in this pack yet. Probe a blog URL or import an OPML file above.
+                  {t('sources.empty')}
                 </td>
               </tr>
             ) : (
               sources.map((src: SourceItem) => (
-                <tr key={src.id} className="hover:bg-elevated/35">
+                <tr key={src.id} className="transition-colors hover:bg-elevated/50">
                   <td className="px-4 py-3">
                     <Link
                       to={`/?sourceId=${src.id}`}
-                      className="font-medium text-ink hover:text-teal-700 dark:hover:text-teal-300"
+                      className="fathom-link font-medium text-ink"
                     >
                       {src.name}
                     </Link>
-                    <div className="max-w-md truncate font-mono text-[11px] text-muted">
-                      {src.endpoint || '(default query)'}
+                    <div className="mt-0.5 max-w-md truncate font-mono text-[11px] text-muted">
+                      {src.endpoint || t('sources.defaultQuery')}
                     </div>
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-muted">
-                    <div>{src.packCode}</div>
-                    <div className="text-[11px]">{src.sourceType}</div>
+                  <td className="px-4 py-3 text-xs text-muted">
+                    <div className="font-medium text-ink">
+                      {getPackShortLabel(src.packCode, locale)}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px]">
+                      {formatSourceType(src.sourceType)}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-xs">
                     {src.lastError ? (
                       <span
-                        className="inline-flex items-center gap-1 text-red-700 dark:text-red-300"
+                        className="inline-flex items-center gap-1 text-sem-red"
                         title={src.lastError}
                       >
                         <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                         <span className="max-w-[180px] truncate">{src.lastError}</span>
                       </span>
                     ) : src.enabled ? (
-                      <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300">
+                      <span className="inline-flex items-center gap-1 text-sem-green">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Active
+                        <span>{t('sources.statusActive')}</span>
                       </span>
                     ) : (
-                      <span className="text-muted">Paused</span>
+                      <span className="text-muted">{t('sources.statusPaused')}</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-muted">
+                  <td className="px-4 py-3 font-mono text-xs tabular-nums text-muted">
                     {src.lastFetchedAt
-                      ? new Date(src.lastFetchedAt).toLocaleString()
-                      : 'Never'}
+                      ? formatDateTime(src.lastFetchedAt, locale)
+                      : t('sources.neverFetched')}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-1.5">
@@ -524,24 +559,24 @@ export function SourcesPage() {
                             toggleSourceMutation.mutate({ id: src.id, enabled: !src.enabled })
                           )
                         }
-                        className="rounded border border-line px-2 py-1 text-xs text-muted hover:text-ink"
+                        className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-muted hover:bg-elevated hover:text-ink"
                       >
-                        {src.enabled ? 'Pause' : 'Enable'}
+                        {src.enabled ? t('common.pause') : t('common.enable')}
                       </button>
                       <button
                         type="button"
                         onClick={() => requireAdmin(() => fetchOneMutation.mutate(src.id))}
                         disabled={fetchOneMutation.isPending}
-                        className="rounded border border-line p-1 text-muted hover:text-ink disabled:opacity-50"
-                        title="Fetch this source now"
+                        className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50"
+                        title={t('sources.fetchOneTitle')}
                       >
                         <Play className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => requireAdmin(() => deleteSourceMutation.mutate(src.id))}
-                        className="rounded border border-line p-1 text-muted hover:text-red-600"
-                        title="Delete source"
+                        className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-sem-red"
+                        title={t('sources.deleteSourceTitle')}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -561,7 +596,10 @@ export function SourcesPage() {
           onImported={(res) => {
             invalidateAll();
             setNotice(
-              `OPML import finished: ${res.importedCount} feed(s) imported, ${res.skippedCount} skipped.`
+              t('sources.opmlImportedNotice', {
+                imported: res.importedCount,
+                skipped: res.skippedCount,
+              })
             );
           }}
         />
@@ -577,12 +615,21 @@ function ImportOpmlModal({
   onClose: () => void;
   onImported: (result: OpmlImportResponse) => void;
 }) {
+  const { locale, t } = useI18n();
   const [defaultPackCode, setDefaultPackCode] = useState('ai_engineering');
   const [opmlXml, setOpmlXml] = useState('');
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [result, setResult] = useState<OpmlImportResponse | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -606,11 +653,11 @@ function ImportOpmlModal({
       if (typeof reader.result === 'string') {
         setOpmlXml(reader.result);
       } else {
-        setFileError('Unable to read file as text.');
+        setFileError(t('sources.opmlReadTextError'));
       }
     };
     reader.onerror = () => {
-      setFileError('Failed to read the selected OPML file.');
+      setFileError(t('sources.opmlReadFileError'));
     };
     reader.readAsText(file);
   };
@@ -623,42 +670,52 @@ function ImportOpmlModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-xl border border-line bg-surface p-5 shadow-xl"
+        className="w-full max-w-lg rounded-card border border-line bg-surface p-5"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('sources.opmlModalTitle')}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Upload className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-            <h2 className="text-base font-semibold">Import OPML feeds</h2>
+            <Upload className="h-4 w-4 text-ink" />
+            <h2 className="text-base font-bold tracking-tight text-ink">
+              {t('sources.opmlModalTitle')}
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-muted hover:bg-elevated hover:text-ink"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
+            aria-label={t('common.close')}
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <p className="mt-1.5 text-xs leading-relaxed text-muted">
-          Upload a <code className="font-mono">.opml</code> / <code className="font-mono">.xml</code>{' '}
-          export from Feedly, Inoreader, NetNewsWire, or paste OPML XML directly. Duplicate feed
-          URLs are automatically skipped.
+          {t('sources.opmlModalDescBefore')}
+          <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">.opml</code>
+          {t('sources.opmlModalDescMid')}
+          <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">.xml</code>
+          {t('sources.opmlModalDescAfter')}
         </p>
 
         {result ? (
           <div className="mt-4 space-y-3">
-            <div className="rounded-lg border border-teal-600/35 bg-teal-500/10 p-4 text-xs">
-              <p className="font-semibold text-teal-900 dark:text-teal-200">
-                Imported {result.importedCount} feed{result.importedCount === 1 ? '' : 's'} ·{' '}
-                Skipped {result.skippedCount} duplicate{result.skippedCount === 1 ? '' : 's'}
+            <div className="rounded-lg border border-line bg-elevated p-4 text-xs">
+              <p className="font-semibold text-ink">
+                {t('sources.opmlResultSummary', {
+                  imported: result.importedCount,
+                  skipped: result.skippedCount,
+                })}
               </p>
               {result.sources.length > 0 && (
-                <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-ink">
+                <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-muted">
                   {result.sources.map((src) => (
                     <li key={src.id} className="truncate font-mono text-[11px]">
                       + {src.name} ({src.endpoint})
@@ -671,24 +728,26 @@ function ImportOpmlModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+                className="rounded-lg bg-selected px-4 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
               >
-                Done
+                {t('common.done')}
               </button>
             </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
             <div>
-              <label className="block text-xs font-medium text-muted">Target Starter Pack</label>
+              <label className="block text-xs font-medium text-muted">
+                {t('sources.opmlTargetPack')}
+              </label>
               <select
                 value={defaultPackCode}
                 onChange={(e) => setDefaultPackCode(e.target.value)}
-                className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600"
+                className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
               >
                 {STARTER_PACKS.map((p) => (
                   <option key={p.code} value={p.code}>
-                    {p.label} ({p.code})
+                    {getPackLabel(p.code, locale)} ({p.code})
                   </option>
                 ))}
               </select>
@@ -696,7 +755,7 @@ function ImportOpmlModal({
 
             <div>
               <label className="block text-xs font-medium text-muted">
-                Upload .opml / .xml file
+                {t('sources.opmlUploadLabel')}
               </label>
               <input
                 ref={fileInputRef}
@@ -708,21 +767,24 @@ function ImportOpmlModal({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-1 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-canvas px-4 py-4 text-xs text-muted transition-colors hover:border-teal-600/50 hover:text-ink"
+                className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-canvas px-4 py-4 text-xs text-muted transition-colors hover:border-ink hover:text-ink"
               >
-                <FileUp className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                <FileUp className="h-4 w-4 text-ink" />
                 <span>
                   {fileName
-                    ? `Loaded: ${fileName} (${opmlXml.length.toLocaleString()} chars)`
-                    : 'Choose an OPML or XML file from disk'}
+                    ? t('sources.opmlLoadedFile', {
+                        fileName,
+                        count: opmlXml.length.toLocaleString(),
+                      })
+                    : t('sources.opmlChooseFile')}
                 </span>
               </button>
-              {fileError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{fileError}</p>}
+              {fileError && <p className="mt-1 text-xs text-sem-red">{fileError}</p>}
             </div>
 
             <div>
               <label className="block text-xs font-medium text-muted">
-                Or paste OPML XML directly
+                {t('sources.opmlPasteLabel')}
               </label>
               <textarea
                 rows={6}
@@ -730,13 +792,15 @@ function ImportOpmlModal({
                 value={opmlXml}
                 onChange={(e) => setOpmlXml(e.target.value)}
                 placeholder={'<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <body>\n    <outline text="Blog" xmlUrl="https://example.dev/feed.xml" />\n  </body>\n</opml>'}
-                className="mt-1 w-full rounded-lg border border-line bg-canvas p-2.5 font-mono text-[11px] leading-relaxed text-ink outline-none focus:border-teal-600"
+                className="mt-1.5 w-full rounded-lg border border-line bg-canvas p-2.5 font-mono text-[11px] leading-relaxed text-ink outline-none focus:border-ink"
               />
             </div>
 
             {mutation.error && (
-              <p className="text-xs text-red-600 dark:text-red-400">
-                {mutation.error instanceof Error ? mutation.error.message : 'OPML import failed.'}
+              <p className="text-xs text-sem-red">
+                {mutation.error instanceof Error
+                  ? mutation.error.message
+                  : t('sources.opmlImportFailed')}
               </p>
             )}
 
@@ -744,22 +808,22 @@ function ImportOpmlModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-md border border-line px-3 py-1.5 text-xs font-medium text-muted hover:text-ink"
+                className="rounded-lg border border-line bg-surface px-3.5 py-1.5 text-xs font-medium text-muted hover:bg-elevated hover:text-ink"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={mutation.isPending || !opmlXml.trim()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-4 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
               >
                 {mutation.isPending ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Importing…
+                    <span>{t('sources.opmlImporting')}</span>
                   </>
                 ) : (
-                  'Import feeds'
+                  t('sources.opmlImportBtn')
                 )}
               </button>
             </div>
@@ -771,12 +835,21 @@ function ImportOpmlModal({
 }
 
 function AddSourceModal({ onClose }: { onClose: () => void }) {
+  const { locale, t } = useI18n();
   const [packCode, setPackCode] = useState('ai_agent');
   const [sourceType, setSourceType] = useState('rss');
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [fetchIntervalMin, setFetchIntervalMin] = useState(60);
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -802,63 +875,83 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-card border border-line bg-surface p-5"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('sources.addModalTitle')}
+      >
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">Add signal source</h2>
+          <h2 className="text-base font-bold tracking-tight text-ink">
+            {t('sources.addModalTitle')}
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-muted hover:bg-elevated hover:text-ink"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
+            aria-label={t('common.close')}
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-muted">Starter Pack</label>
+              <label className="block text-xs font-medium text-muted">
+                {t('sources.starterPackLabel')}
+              </label>
               <select
                 value={packCode}
                 onChange={(e) => setPackCode(e.target.value)}
-                className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600"
+                className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
               >
-                <option value="ai_agent">ai_agent</option>
-                <option value="ai_engineering">ai_engineering</option>
-                <option value="oss_design">oss_design</option>
+                {STARTER_PACKS.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {getPackShortLabel(p.code, locale)}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-muted">Source type</label>
+              <label className="block text-xs font-medium text-muted">
+                {t('sources.sourceTypeLabel')}
+              </label>
               <select
                 value={sourceType}
                 onChange={(e) => setSourceType(e.target.value)}
-                className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600"
+                className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
               >
-                <option value="rss">RSS / Atom</option>
-                <option value="github_release">GitHub Release</option>
-                <option value="github_search">GitHub Search</option>
-                <option value="hn">HN Algolia</option>
+                <option value="rss">{t('sources.type.rss')}</option>
+                <option value="github_release">{t('sources.type.github_release')}</option>
+                <option value="github_search">{t('sources.type.github_search')}</option>
+                <option value="hn">{t('sources.type.hn')}</option>
               </select>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-muted">Display name</label>
+            <label className="block text-xs font-medium text-muted">
+              {t('sources.displayNameLabel')}
+            </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Releases: openai/codex"
-              className="mt-1 w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-teal-600"
+              placeholder={t('sources.displayNamePlaceholder')}
+              className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-ink"
             />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-muted">
-              Endpoint (Feed URL, owner/repo, or search query)
+              {t('sources.endpointLabel')}
             </label>
             <input
               type="text"
@@ -872,13 +965,13 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
                     ? 'owner/repo'
                     : 'topic:agent-skills stars:>=10'
               }
-              className="mt-1 w-full rounded-md border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink outline-none focus:border-teal-600"
+              className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink outline-none focus:border-ink"
             />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-muted">
-              Fetch interval (minutes)
+              {t('sources.fetchIntervalLabel')}
             </label>
             <input
               type="number"
@@ -886,13 +979,15 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
               max={1440}
               value={fetchIntervalMin}
               onChange={(e) => setFetchIntervalMin(Number(e.target.value))}
-              className="mt-1 w-32 rounded-md border border-line bg-canvas px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-teal-600"
+              className="mt-1.5 w-32 rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-xs tabular-nums text-ink outline-none focus:border-ink"
             />
           </div>
 
           {mutation.error && (
-            <p className="text-xs text-red-600 dark:text-red-400">
-              {mutation.error instanceof Error ? mutation.error.message : 'Failed to create source.'}
+            <p className="text-xs text-sem-red">
+              {mutation.error instanceof Error
+                ? mutation.error.message
+                : t('sources.createFailed')}
             </p>
           )}
 
@@ -900,16 +995,16 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-line px-3 py-1.5 text-xs font-medium text-muted hover:text-ink"
+              className="rounded-lg border border-line bg-surface px-3.5 py-1.5 text-xs font-medium text-muted hover:bg-elevated hover:text-ink"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={mutation.isPending}
-              className="rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-500 dark:text-slate-950"
+              className="rounded-lg bg-selected px-4 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
             >
-              {mutation.isPending ? 'Adding…' : 'Create source'}
+              {mutation.isPending ? t('sources.adding') : t('sources.createBtn')}
             </button>
           </div>
         </form>

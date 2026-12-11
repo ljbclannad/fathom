@@ -5,23 +5,31 @@ import {
   Bookmark,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   ExternalLink,
   Flame,
-  Keyboard,
   LayoutList,
   List,
-  Lock,
-  Rss,
+  Plus,
+  RefreshCw,
   Search,
-  Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatRelativeDate, getPackLabel, STARTER_PACKS } from '../lib/packs';
-import type { ItemCard } from '../types';
+import { useI18n } from '../lib/i18n';
+import {
+  formatDateTime,
+  formatMonthDay,
+  formatRelativeDate,
+  formatShortDate,
+  getPackShortLabel,
+  STARTER_PACKS,
+} from '../lib/packs';
+import type { ItemCard, SourceStat } from '../types';
 import {
   ContentTypeBadge,
   ProvenanceBadge,
@@ -29,16 +37,12 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
-import { ShortcutsModal } from '../components/ShortcutsModal';
+import { QuickIngestModal } from '../components/QuickIngestModal';
 
 const VIEW_MODE_KEY = 'fathom_feed_view_mode';
+const HERO_COLLAPSED_KEY = 'fathom_hero_collapsed';
 
 type ViewMode = 'card' | 'compact';
-
-const PACK_TABS = [
-  { code: 'all', label: 'All signals' },
-  ...STARTER_PACKS.map((p) => ({ code: p.code, label: p.label })),
-];
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -52,6 +56,7 @@ export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { isAdmin, requireAdmin, loginModalOpen } = useAuth();
+  const { locale, t } = useI18n();
   const queryClient = useQueryClient();
 
   const packParam = searchParams.get('pack') || 'all';
@@ -69,16 +74,31 @@ export function RadarFeedPage() {
     const saved = localStorage.getItem(VIEW_MODE_KEY);
     return saved === 'compact' ? 'compact' : 'card';
   });
+  const [heroCollapsed, setHeroCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem(HERO_COLLAPSED_KEY) === 'true';
+  });
+  const [ingestOpen, setIngestOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Map<number, HTMLElement>>(new Map());
 
+  const packTabs = useMemo(
+    () => [
+      { code: 'all', label: t('feed.allTab') },
+      ...STARTER_PACKS.map((p) => ({ code: p.code, label: getPackShortLabel(p.code, locale) })),
+    ],
+    [locale, t]
+  );
+
   useEffect(() => {
     localStorage.setItem(VIEW_MODE_KEY, viewMode);
   }, [viewMode]);
+
+  useEffect(() => {
+    localStorage.setItem(HERO_COLLAPSED_KEY, String(heroCollapsed));
+  }, [heroCollapsed]);
 
   const { data: stats } = useQuery({
     queryKey: ['stats'],
@@ -90,6 +110,21 @@ export function RadarFeedPage() {
   const { data: packs } = useQuery({
     queryKey: ['packs'],
     queryFn: api.listPacks,
+    retry: 1,
+  });
+
+  const { data: sources = [] } = useQuery({
+    queryKey: ['sources', 'all'],
+    queryFn: () => api.listSources('all'),
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  // Top must-read item for the Hero Pulse Card
+  const { data: featuredCandidates = [] } = useQuery({
+    queryKey: ['items', 'hero-featured'],
+    queryFn: () => api.listItems({ verdict: 'must_read' }),
+    staleTime: 30_000,
     retry: 1,
   });
 
@@ -110,6 +145,36 @@ export function RadarFeedPage() {
         q: search,
       }),
   });
+
+  // Merge source stats with enabled sources for the source selector dropdown
+  const sourceOptions = useMemo<SourceStat[]>(() => {
+    const byId = new Map<number, SourceStat>();
+    for (const s of stats?.bySource ?? []) {
+      byId.set(s.sourceId, s);
+    }
+    for (const src of sources) {
+      if (!byId.has(src.id) && src.enabled) {
+        byId.set(src.id, {
+          sourceId: src.id,
+          sourceName: src.name,
+          packCode: src.packCode,
+          total: 0,
+          unread: 0,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      if (b.unread !== a.unread) return b.unread - a.unread;
+      return a.sourceName.localeCompare(b.sourceName);
+    });
+  }, [stats, sources]);
+
+  const featuredItem = useMemo<ItemCard | null>(() => {
+    const unreadMustRead = featuredCandidates.find((i) => !i.note.isRead);
+    if (unreadMustRead) return unreadMustRead;
+    if (featuredCandidates.length > 0) return featuredCandidates[0];
+    return items[0] ?? null;
+  }, [featuredCandidates, items]);
 
   // Reset or clamp keyboard selection when the visible list changes
   useEffect(() => {
@@ -160,8 +225,27 @@ export function RadarFeedPage() {
       void queryClient.invalidateQueries({ queryKey: ['packs'] });
       setBannerMessage(
         res.updatedCount === 0
-          ? 'All matching signals are already marked read.'
-          : `Marked ${res.updatedCount} signal${res.updatedCount === 1 ? '' : 's'} as read.`
+          ? t('feed.markedReadNone')
+          : t('feed.markedReadCount', { count: res.updatedCount })
+      );
+    },
+  });
+
+  const fetchNowMutation = useMutation({
+    mutationFn: () => api.fetchNow(),
+    onSuccess: (summary) => {
+      void queryClient.invalidateQueries({ queryKey: ['items'] });
+      void queryClient.invalidateQueries({ queryKey: ['stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['packs'] });
+      void queryClient.invalidateQueries({ queryKey: ['sources'] });
+      setBannerMessage(
+        summary.alreadyRunning
+          ? t('feed.fetchRunningNotice')
+          : t('feed.fetchDoneNotice', {
+              sources: summary.sourcesProcessed,
+              discovered: summary.itemsDiscovered,
+              analyzed: summary.itemsAnalyzed,
+            })
       );
     },
   });
@@ -169,22 +253,17 @@ export function RadarFeedPage() {
   // Auto-dismiss banner
   useEffect(() => {
     if (!bannerMessage) return;
-    const timer = window.setTimeout(() => setBannerMessage(null), 4000);
+    const timer = window.setTimeout(() => setBannerMessage(null), 4500);
     return () => window.clearTimeout(timer);
   }, [bannerMessage]);
 
-  // Keyboard shortcuts handler
+  // Keyboard shortcuts handler (j/k/o/Enter/m/b///Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (loginModalOpen) return;
+      if (loginModalOpen || ingestOpen) return;
 
-      // Allow Escape to blur search input
       if (e.key === 'Escape') {
-        if (shortcutsOpen) {
-          setShortcutsOpen(false);
-          return;
-        }
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
@@ -192,14 +271,6 @@ export function RadarFeedPage() {
       }
 
       if (isTypingTarget(e.target)) return;
-
-      if (e.key === '?') {
-        e.preventDefault();
-        setShortcutsOpen((v) => !v);
-        return;
-      }
-
-      if (shortcutsOpen) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -256,30 +327,7 @@ export function RadarFeedPage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [items, selectedIndex, navigate, requireAdmin, toggleNoteMutation, shortcutsOpen, loginModalOpen]);
-
-  const activeSourceInfo = useMemo(() => {
-    if (sourceId === null) return null;
-    const fromStats = stats?.bySource?.find((s) => s.sourceId === sourceId);
-    if (fromStats) return fromStats;
-    const fromItems = items.find((i) => i.sourceId === sourceId);
-    if (fromItems) {
-      return {
-        sourceId,
-        sourceName: fromItems.sourceName,
-        packCode: fromItems.packCode,
-        total: items.length,
-        unread: items.filter((i) => !i.note.isRead).length,
-      };
-    }
-    return {
-      sourceId,
-      sourceName: `Feed #${sourceId}`,
-      packCode: '',
-      total: items.length,
-      unread: 0,
-    };
-  }, [sourceId, stats, items]);
+  }, [items, selectedIndex, navigate, requireAdmin, toggleNoteMutation, loginModalOpen, ingestOpen]);
 
   const selectPack = (code: string) => {
     setSelectedIndex(-1);
@@ -287,6 +335,19 @@ export function RadarFeedPage() {
       setSearchParams({});
     } else {
       setSearchParams({ pack: code });
+    }
+  };
+
+  const selectSource = (value: string) => {
+    setSelectedIndex(-1);
+    if (!value || value === 'all') {
+      if (pack !== 'all') {
+        setSearchParams({ pack });
+      } else {
+        setSearchParams({});
+      }
+    } else {
+      setSearchParams({ sourceId: value });
     }
   };
 
@@ -305,20 +366,27 @@ export function RadarFeedPage() {
 
   const markAllLabel =
     sourceId !== null
-      ? 'Mark feed read'
+      ? t('feed.markFeedRead')
       : pack !== 'all'
-        ? 'Mark pack read'
-        : 'Mark all read';
+        ? t('feed.markPackRead')
+        : t('feed.markAllRead');
 
-  const headingTitle = activeSourceInfo
-    ? activeSourceInfo.sourceName
-    : pack !== 'all'
-      ? getPackLabel(pack)
-      : 'Signal Radar';
+  const hasActiveFilters =
+    sourceId !== null ||
+    contentType !== 'all' ||
+    verdict !== 'all' ||
+    riskLevel !== 'all' ||
+    unreadOnly ||
+    search.trim().length > 0;
 
-  const headingSubtitle = activeSourceInfo
-    ? `Filtered to single feed${activeSourceInfo.packCode ? ` · ${getPackLabel(activeSourceInfo.packCode)}` : ''}`
-    : 'AI-verified RSS feeds, engineering essays, GitHub releases, and Show HN signals.';
+  const resetFilters = () => {
+    setContentType('all');
+    setVerdict('all');
+    setRiskLevel('all');
+    setUnreadOnly(false);
+    setSearch('');
+    if (sourceId !== null) setSearchParams({});
+  };
 
   const registerItemRef = (id: number, el: HTMLElement | null) => {
     if (el) {
@@ -328,395 +396,489 @@ export function RadarFeedPage() {
     }
   };
 
+  const unreadCount = stats?.unreadItems ?? 0;
+  const mustReadUnread = stats?.mustReadUnread ?? 0;
+  const todayItems = stats?.todayItems ?? 0;
+  const totalItems = stats?.totalItems ?? items.length;
+
   return (
-    <div className="space-y-4">
-      {/* Page Header & Power-User Controls */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-2xl font-bold tracking-tight">{headingTitle}</h1>
-            {activeSourceInfo && (
+    <div className="space-y-6">
+      {/* Collapsible Hero Signal Pulse Card (agytracker.com/zh-CN inspired) */}
+      <section className="rounded-card border border-line bg-surface p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-base font-bold tracking-tight text-ink">{t('hero.title')}</h1>
+            {heroCollapsed && (
+              <div className="inline-flex items-center gap-2 rounded-md bg-selected px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-selected-ink">
+                {unreadCount > 0 ? (
+                  <>
+                    <span>{t('hero.unreadCount', { count: unreadCount })}</span>
+                    {mustReadUnread > 0 && (
+                      <>
+                        <span className="opacity-45">/</span>
+                        <span>{t('hero.mustReadCount', { count: mustReadUnread })}</span>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <span>{t('hero.allCaughtUp')}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setHeroCollapsed((v) => !v)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink"
+            aria-label={heroCollapsed ? t('hero.expandAria') : t('hero.collapseAria')}
+            aria-expanded={!heroCollapsed}
+          >
+            {heroCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+          </button>
+        </div>
+
+        {!heroCollapsed && (
+          <div className="mt-4 space-y-5">
+            {/* Signature High-Contrast Monochrome Pill */}
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => selectPack('all')}
-                className="inline-flex items-center gap-1 rounded-full border border-teal-600/35 bg-teal-500/10 px-2.5 py-0.5 text-xs font-medium text-teal-800 hover:bg-teal-500/20 dark:text-teal-300"
+                onClick={() => {
+                  if (mustReadUnread > 0) {
+                    setVerdict('must_read');
+                    setUnreadOnly(true);
+                  } else if (unreadCount > 0) {
+                    setUnreadOnly(true);
+                  }
+                }}
+                className="inline-flex items-baseline gap-3 rounded-lg bg-selected px-4 py-2.5 text-selected-ink transition-opacity hover:opacity-90"
               >
-                <Rss className="h-3 w-3" />
-                <span>Clear feed filter</span>
-                <X className="h-3 w-3" />
+                {unreadCount > 0 ? (
+                  <>
+                    <span className="font-mono text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">
+                      {t('hero.unreadCount', { count: unreadCount })}
+                    </span>
+                    <span className="h-4 w-px bg-selected-ink/25" aria-hidden="true" />
+                    <span className="font-mono text-sm font-medium tabular-nums opacity-90 sm:text-base">
+                      {t('hero.mustReadCount', { count: mustReadUnread })}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-lg font-bold tracking-tight sm:text-xl">
+                    {t('hero.allCaughtUp')}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
-          <p className="mt-0.5 text-sm text-muted">{headingSubtitle}</p>
-        </div>
 
-        {/* Right Toolbar: Unread/All, View Mode, Mark All Read, Shortcuts */}
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Unread Only / All Segmented Toggle */}
-          <div
-            className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-medium"
-            role="group"
-            aria-label="Read status filter"
-          >
-            <button
-              type="button"
-              onClick={() => setUnreadOnly(false)}
-              className={`rounded-md px-2.5 py-1 transition-colors ${
-                !unreadOnly
-                  ? 'bg-elevated text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => setUnreadOnly(true)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
-                unreadOnly
-                  ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              <span>Unread Only</span>
-              {typeof stats?.unreadItems === 'number' && sourceId === null && pack === 'all' && (
-                <span className="font-mono text-[10px] opacity-85">{stats.unreadItems}</span>
+              {stats && (
+                <span className="text-xs text-muted">
+                  {t('hero.todaySummary', { today: todayItems, total: totalItems })}
+                </span>
               )}
-            </button>
+            </div>
+
+            {/* Featured Must-Read Signal + Primary CTA */}
+            <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                {featuredItem ? (
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span className="inline-flex shrink-0 items-center rounded border border-sem-green/25 bg-sem-green/[0.08] px-1.5 py-0.5 text-[11px] font-medium text-sem-green">
+                      {t('hero.featuredLabel')}
+                    </span>
+                    <Link
+                      to={`/items/${featuredItem.id}`}
+                      className="fathom-link min-w-0 truncate text-sm font-semibold text-ink"
+                    >
+                      {featuredItem.title}
+                    </Link>
+                    <time
+                      dateTime={featuredItem.publishedAt}
+                      className="shrink-0 font-mono text-xs tabular-nums text-muted"
+                    >
+                      {formatMonthDay(featuredItem.publishedAt, locale)}
+                    </time>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted">{t('hero.noFeatured')}</p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {unreadCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => requireAdmin(() => markAllReadMutation.mutate())}
+                    disabled={markAllReadMutation.isPending}
+                    title={
+                      isAdmin
+                        ? t('feed.markReadScopeTitle', { action: markAllLabel })
+                        : t('feed.markReadLoginTitle')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" />
+                    <span>{markAllReadMutation.isPending ? t('feed.markingRead') : markAllLabel}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
+                    disabled={fetchNowMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${fetchNowMutation.isPending ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {fetchNowMutation.isPending ? t('hero.fetching') : t('hero.fetchNow')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+        )}
+      </section>
 
-          {/* Card / Compact View Mode Toggle */}
-          <div
-            className="inline-flex rounded-lg border border-line bg-surface p-0.5"
-            role="group"
-            aria-label="Feed view mode"
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode('card')}
-              title="Card view"
-              aria-label="Card view"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                viewMode === 'card'
-                  ? 'bg-elevated text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              <LayoutList className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Cards</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('compact')}
-              title="Compact list view"
-              aria-label="Compact list view"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                viewMode === 'compact'
-                  ? 'bg-elevated text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Compact</span>
-            </button>
-          </div>
-
-          {/* Mark All Read */}
-          <button
-            type="button"
-            onClick={() => requireAdmin(() => markAllReadMutation.mutate())}
-            disabled={markAllReadMutation.isPending}
-            title={
-              isAdmin
-                ? `${markAllLabel} in current scope`
-                : 'Sign in as Admin to mark signals read'
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
-          >
-            {isAdmin ? (
-              <CheckCheck className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-            ) : (
-              <Lock className="h-3.5 w-3.5 text-muted" />
-            )}
-            <span>{markAllReadMutation.isPending ? 'Marking…' : markAllLabel}</span>
-          </button>
-
-          {/* Keyboard Shortcuts Hint */}
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            title="Keyboard shortcuts (?)"
-            aria-label="Open keyboard shortcuts"
-            className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-xs font-medium text-muted hover:text-ink"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-            <kbd className="font-mono text-[11px]">?</kbd>
-          </button>
-        </div>
-      </div>
-
-      {/* Quick Stats Strip (gracefully hidden when stats unavailable) */}
-      {stats && sourceId === null && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-muted">
-            <span>Unread</span>
-            <strong className="font-mono text-ink">{stats.unreadItems}</strong>
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-muted">
-            <span>Today</span>
-            <strong className="font-mono text-ink">{stats.todayItems}</strong>
-          </span>
-          {stats.mustReadUnread > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setVerdict('must_read');
-                setUnreadOnly(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-teal-600/35 bg-teal-500/10 px-2.5 py-1 font-medium text-teal-800 hover:bg-teal-500/20 dark:text-teal-300"
-            >
-              <Sparkles className="h-3 w-3" />
-              <span className="font-mono">{stats.mustReadUnread}</span>
-              <span>must-read unread</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Action Confirmation Banner */}
+      {/* Action Feedback Banner */}
       {bannerMessage && (
-        <div className="flex items-center justify-between rounded-lg border border-teal-600/35 bg-teal-500/10 px-3.5 py-2 text-xs text-teal-900 dark:text-teal-200">
+        <div className="flex items-center justify-between gap-3 rounded-card border border-line bg-elevated px-4 py-2.5 text-xs font-medium text-ink">
           <span>{bannerMessage}</span>
           <button
             type="button"
             onClick={() => setBannerMessage(null)}
-            className="rounded p-0.5 text-muted hover:text-ink"
-            aria-label="Dismiss message"
+            className="rounded-full p-1 text-muted hover:bg-surface hover:text-ink"
+            aria-label={t('feed.dismissMessageAria')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Starter Pack Tabs (shown when not locked to a single source) */}
-      {sourceId === null && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-3">
-          {PACK_TABS.map((tab) => {
-            const active = pack === tab.code;
-            const count = packBadgeCount(tab.code);
-            return (
-              <button
-                key={tab.code}
-                type="button"
-                onClick={() => selectPack(tab.code)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                    : 'border border-line bg-surface text-muted hover:text-ink'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {count !== null && (
-                  <span
-                    className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
-                      active ? 'bg-black/15 text-inherit' : 'bg-elevated text-muted'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Filter Bar */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-        <div className="relative sm:col-span-6">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted" />
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search titles, summaries, tags, or notes…"
-            className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-9 text-sm text-ink outline-none focus:border-teal-600"
-          />
-          {!search && (
-            <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline-block">
-              /
-            </kbd>
-          )}
-        </div>
-
-        <select
-          value={contentType}
-          onChange={(e) => setContentType(e.target.value)}
-          aria-label="Filter by content type"
-          className="rounded-lg border border-line bg-surface px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600 sm:col-span-2"
-        >
-          <option value="all">All types</option>
-          <option value="skill">Skill</option>
-          <option value="harness">Harness</option>
-          <option value="agent">Agent</option>
-          <option value="repo">OSS Repo</option>
-          <option value="article">Article</option>
-        </select>
-
-        <select
-          value={verdict}
-          onChange={(e) => setVerdict(e.target.value)}
-          aria-label="Filter by verdict"
-          className="rounded-lg border border-line bg-surface px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600 sm:col-span-2"
-        >
-          <option value="all">All verdicts</option>
-          <option value="must_read">Must read</option>
-          <option value="skim">Skim</option>
-          <option value="skip">Skip</option>
-        </select>
-
-        <select
-          value={riskLevel}
-          onChange={(e) => setRiskLevel(e.target.value)}
-          aria-label="Filter by security risk"
-          className="rounded-lg border border-line bg-surface px-2.5 py-2 text-sm text-ink outline-none focus:border-teal-600 sm:col-span-2"
-        >
-          <option value="all">All risk levels</option>
-          <option value="low">Low risk</option>
-          <option value="medium">Medium risk</option>
-          <option value="high">High risk</option>
-        </select>
+      {/* Segmented Starter Pack Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-3.5">
+        {packTabs.map((tab) => {
+          const active = sourceId === null && pack === tab.code;
+          const count = packBadgeCount(tab.code);
+          return (
+            <button
+              key={tab.code}
+              type="button"
+              onClick={() => selectPack(tab.code)}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                active
+                  ? 'bg-selected text-selected-ink'
+                  : 'text-muted hover:bg-elevated hover:text-ink'
+              }`}
+            >
+              <span>{tab.label}</span>
+              {count !== null && (
+                <span
+                  className={`font-mono text-xs tabular-nums ${
+                    active ? 'opacity-75' : 'text-muted'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Signal List */}
+      {/* Inline Filter Strip */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Search Input */}
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('feed.searchPlaceholder')}
+              className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-9 text-sm text-ink outline-none transition-colors focus:border-ink"
+            />
+            {!search && (
+              <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline-block">
+                /
+              </kbd>
+            )}
+          </div>
+
+          {/* Unread Only Toggle */}
+          <button
+            type="button"
+            onClick={() => setUnreadOnly((v) => !v)}
+            aria-pressed={unreadOnly}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+              unreadOnly
+                ? 'border-selected bg-selected text-selected-ink'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+          >
+            <span>{t('feed.unreadOnly')}</span>
+            {typeof stats?.unreadItems === 'number' && sourceId === null && pack === 'all' && (
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {stats.unreadItems}
+              </span>
+            )}
+          </button>
+
+          {/* Source Selector (preserves ?sourceId= filtering) */}
+          <select
+            value={sourceId !== null ? String(sourceId) : 'all'}
+            onChange={(e) => selectSource(e.target.value)}
+            aria-label={t('feed.filterSourceAria')}
+            className="h-9 max-w-[210px] rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink outline-none focus:border-ink"
+          >
+            <option value="all">{t('feed.allSourcesOption')}</option>
+            {sourceOptions.map((src) => (
+              <option key={src.sourceId} value={String(src.sourceId)}>
+                {src.unread > 0
+                  ? t('feed.sourceOptionUnread', { name: src.sourceName, unread: src.unread })
+                  : src.sourceName}
+              </option>
+            ))}
+          </select>
+
+          {/* Card / Compact View Toggle */}
+          <div
+            className="inline-flex h-9 items-center rounded-lg border border-line bg-surface p-0.5"
+            role="group"
+            aria-label={t('feed.viewModeAria')}
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('card')}
+              title={t('feed.cardView')}
+              aria-label={t('feed.cardView')}
+              className={`inline-flex h-full items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
+                viewMode === 'card'
+                  ? 'bg-elevated text-ink'
+                  : 'text-muted hover:text-ink'
+              }`}
+            >
+              <LayoutList className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t('feed.cardViewShort')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('compact')}
+              title={t('feed.compactView')}
+              aria-label={t('feed.compactView')}
+              className={`inline-flex h-full items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
+                viewMode === 'compact'
+                  ? 'bg-elevated text-ink'
+                  : 'text-muted hover:text-ink'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t('feed.compactViewShort')}</span>
+            </button>
+          </div>
+
+          {/* Ingest URL Button */}
+          <button
+            type="button"
+            onClick={() => requireAdmin(() => setIngestOpen(true))}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('nav.ingestUrl')}</span>
+          </button>
+        </div>
+
+        {/* Secondary Precision Filters (Type / Verdict / Risk / Reset) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={verdict}
+              onChange={(e) => setVerdict(e.target.value)}
+              aria-label={t('feed.filterVerdictAria')}
+              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink outline-none focus:border-ink"
+            >
+              <option value="all">{t('feed.allVerdicts')}</option>
+              <option value="must_read">{t('badge.verdict.must_read')}</option>
+              <option value="skim">{t('badge.verdict.skim')}</option>
+              <option value="skip">{t('badge.verdict.skip')}</option>
+            </select>
+
+            <select
+              value={contentType}
+              onChange={(e) => setContentType(e.target.value)}
+              aria-label={t('feed.filterTypeAria')}
+              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink outline-none focus:border-ink"
+            >
+              <option value="all">{t('feed.allTypes')}</option>
+              <option value="skill">{t('badge.type.skill')}</option>
+              <option value="harness">{t('badge.type.harness')}</option>
+              <option value="agent">{t('badge.type.agent')}</option>
+              <option value="repo">{t('badge.type.repo')}</option>
+              <option value="article">{t('badge.type.article')}</option>
+            </select>
+
+            <select
+              value={riskLevel}
+              onChange={(e) => setRiskLevel(e.target.value)}
+              aria-label={t('feed.filterRiskAria')}
+              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink outline-none focus:border-ink"
+            >
+              <option value="all">{t('feed.allRisks')}</option>
+              <option value="low">{t('badge.risk.low')}</option>
+              <option value="medium">{t('badge.risk.medium')}</option>
+              <option value="high">{t('badge.risk.high')}</option>
+            </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted hover:bg-elevated hover:text-ink"
+              >
+                <X className="h-3 w-3" />
+                <span>{t('feed.resetFilters')}</span>
+              </button>
+            )}
+          </div>
+
+          {items.length > 0 && (
+            <span className="font-mono text-xs tabular-nums text-muted">
+              {t('feed.shownCount', { count: items.length })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Signal Stream */}
       {isLoading ? (
         <div className="space-y-3">
           {[1, 2, 3, 4].map((n) => (
             <div
               key={n}
-              className={`animate-pulse rounded-xl border border-line bg-surface ${
-                viewMode === 'compact' ? 'h-14' : 'h-32'
+              className={`animate-pulse rounded-card border border-line bg-surface ${
+                viewMode === 'compact' ? 'h-14' : 'h-36'
               }`}
             />
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
-          Failed to load radar feed. Check that the backend API is running.
+        <div className="rounded-card border border-sem-red/30 bg-sem-red/[0.06] p-4 text-sm text-sem-red">
+          {t('feed.loadError')}
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-xl border border-line bg-surface p-10 text-center">
-          <p className="text-sm font-medium">No signals match the active filters.</p>
-          <p className="mt-1 text-xs text-muted">
-            {unreadOnly
-              ? 'You are all caught up here! Switch to All to revisit read signals.'
-              : 'Clear a filter, or open Sources & OPML to subscribe and fetch feeds.'}
+        <div className="rounded-card border border-line bg-surface p-10 text-center">
+          <p className="text-sm font-semibold text-ink">{t('feed.emptyTitle')}</p>
+          <p className="mt-1.5 text-xs text-muted">
+            {unreadOnly ? t('feed.emptyUnreadHint') : t('feed.emptyDefaultHint')}
           </p>
-          {unreadOnly && (
+          {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => setUnreadOnly(false)}
-              className="mt-3 rounded-md border border-line px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
+              onClick={resetFilters}
+              className="mt-4 rounded-lg border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
             >
-              Show all signals
+              {unreadOnly ? t('feed.showAllSignals') : t('feed.resetFilters')}
             </button>
           )}
         </div>
+      ) : viewMode === 'compact' ? (
+        <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+          {items.map((item, idx) => (
+            <CompactSignalRow
+              key={item.id}
+              item={item}
+              selected={idx === selectedIndex}
+              onSelect={() => setSelectedIndex(idx)}
+              setRef={(el) => registerItemRef(item.id, el)}
+              onToggleBookmark={() =>
+                requireAdmin(() =>
+                  toggleNoteMutation.mutate({
+                    id: item.id,
+                    isBookmarked: !item.note.isBookmarked,
+                  })
+                )
+              }
+              onToggleRead={() =>
+                requireAdmin(() =>
+                  toggleNoteMutation.mutate({
+                    id: item.id,
+                    isRead: !item.note.isRead,
+                  })
+                )
+              }
+            />
+          ))}
+        </div>
       ) : (
-        <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-          {items.map((item, idx) =>
-            viewMode === 'compact' ? (
-              <CompactSignalRow
-                key={item.id}
-                item={item}
-                selected={idx === selectedIndex}
-                onSelect={() => setSelectedIndex(idx)}
-                setRef={(el) => registerItemRef(item.id, el)}
-                onToggleBookmark={() =>
-                  requireAdmin(() =>
-                    toggleNoteMutation.mutate({
-                      id: item.id,
-                      isBookmarked: !item.note.isBookmarked,
-                    })
-                  )
-                }
-                onToggleRead={() =>
-                  requireAdmin(() =>
-                    toggleNoteMutation.mutate({
-                      id: item.id,
-                      isRead: !item.note.isRead,
-                    })
-                  )
-                }
-              />
-            ) : (
-              <CardSignalRow
-                key={item.id}
-                item={item}
-                selected={idx === selectedIndex}
-                onSelect={() => setSelectedIndex(idx)}
-                setRef={(el) => registerItemRef(item.id, el)}
-                onToggleBookmark={() =>
-                  requireAdmin(() =>
-                    toggleNoteMutation.mutate({
-                      id: item.id,
-                      isBookmarked: !item.note.isBookmarked,
-                    })
-                  )
-                }
-                onToggleRead={() =>
-                  requireAdmin(() =>
-                    toggleNoteMutation.mutate({
-                      id: item.id,
-                      isRead: !item.note.isRead,
-                    })
-                  )
-                }
-              />
-            )
-          )}
+        <div className="space-y-3">
+          {items.map((item, idx) => (
+            <CardSignalRow
+              key={item.id}
+              item={item}
+              selected={idx === selectedIndex}
+              onSelect={() => setSelectedIndex(idx)}
+              setRef={(el) => registerItemRef(item.id, el)}
+              onToggleBookmark={() =>
+                requireAdmin(() =>
+                  toggleNoteMutation.mutate({
+                    id: item.id,
+                    isBookmarked: !item.note.isBookmarked,
+                  })
+                )
+              }
+              onToggleRead={() =>
+                requireAdmin(() =>
+                  toggleNoteMutation.mutate({
+                    id: item.id,
+                    isRead: !item.note.isRead,
+                  })
+                )
+              }
+            />
+          ))}
         </div>
       )}
 
-      {/* Subtle Keyboard Navigation Hint Footer */}
+      {/* Calm Keyboard Hint Footer */}
       {items.length > 0 && (
-        <div className="hidden items-center justify-between text-[11px] text-muted sm:flex">
-          <div className="flex items-center gap-3">
-            <span>
-              <kbd className="rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px]">
+        <div className="hidden items-center justify-between border-t border-line pt-4 text-xs text-muted sm:flex">
+          <div className="flex items-center gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 j
-              </kbd>{' '}
-              /{' '}
-              <kbd className="rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px]">
+              </kbd>
+              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 k
-              </kbd>{' '}
-              navigate
+              </kbd>
+              <span>{t('feed.keyHintNavigate')}</span>
             </span>
-            <span>
-              <kbd className="rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px]">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 o
-              </kbd>{' '}
-              open
+              </kbd>
+              <span>{t('feed.keyHintOpen')}</span>
             </span>
-            <span>
-              <kbd className="rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px]">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 m
-              </kbd>{' '}
-              read
+              </kbd>
+              <span>{t('feed.keyHintRead')}</span>
             </span>
-            <span>
-              <kbd className="rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px]">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 b
-              </kbd>{' '}
-              bookmark
+              </kbd>
+              <span>{t('feed.keyHintBookmark')}</span>
             </span>
           </div>
-          <span className="font-mono">{items.length} shown</span>
+          <span className="font-mono tabular-nums">{t('feed.shownCount', { count: items.length })}</span>
         </div>
       )}
 
-      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {ingestOpen && <QuickIngestModal onClose={() => setIngestOpen(false)} />}
     </div>
   );
 }
@@ -736,6 +898,7 @@ function CardSignalRow({
   onToggleBookmark: () => void;
   onToggleRead: () => void;
 }) {
+  const { locale, t } = useI18n();
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
   const hnPoints = typeof item.metadata?.hn_points === 'number' ? item.metadata.hn_points : null;
   const security = item.analysis?.securityReport;
@@ -745,40 +908,40 @@ function CardSignalRow({
     <article
       ref={setRef}
       onClick={onSelect}
-      className={`relative flex gap-4 p-4 transition-colors sm:p-5 ${
+      className={`relative flex gap-4 rounded-card border bg-surface p-5 transition-colors ${
         item.note.isRead ? 'opacity-75' : ''
       } ${
         selected
-          ? 'bg-teal-500/5 ring-2 ring-inset ring-teal-600/70 dark:ring-teal-400/70'
-          : 'hover:bg-elevated/30'
+          ? 'border-selected ring-1 ring-selected'
+          : 'border-line hover:border-ink/25'
       }`}
     >
-      {/* Unread indicator bar */}
+      {/* Subtle unread indicator bar */}
       {!item.note.isRead && (
         <span
-          className="absolute bottom-4 left-0 top-4 w-0.5 rounded-r bg-teal-600 dark:bg-teal-400"
+          className="absolute bottom-5 left-0 top-5 w-[2px] rounded-r bg-ink"
           aria-hidden="true"
         />
       )}
 
       <ScoreDial score={item.analysis?.score} />
 
-      <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="min-w-0 flex-1 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <VerdictBadge verdict={item.analysis?.verdict} />
           <ContentTypeBadge type={item.contentType} />
           <ProvenanceBadge provenance={item.provenance} />
           <SecurityBadge riskLevel={security?.risk_level} hasSkillMd={security?.has_skill_md} />
           {stars !== null && stars > 0 && (
-            <span className="inline-flex items-center gap-1 font-mono text-xs text-muted">
+            <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted">
               <Star className="h-3.5 w-3.5" />
               {stars.toLocaleString()}
             </span>
           )}
           {hnPoints !== null && hnPoints > 0 && (
-            <span className="inline-flex items-center gap-1 font-mono text-xs text-muted">
+            <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted">
               <Flame className="h-3.5 w-3.5" />
-              {hnPoints} pts
+              {t('feed.hnPoints', { points: hnPoints })}
             </span>
           )}
         </div>
@@ -786,22 +949,22 @@ function CardSignalRow({
         <div>
           <Link
             to={`/items/${item.id}`}
-            className={`text-base leading-snug hover:text-teal-700 dark:hover:text-teal-300 ${
-              item.note.isRead ? 'font-medium text-ink/90' : 'font-semibold text-ink'
+            className={`fathom-link text-base leading-snug tracking-tight ${
+              item.note.isRead ? 'font-medium text-ink/90' : 'font-bold text-ink'
             }`}
           >
             {item.title}
           </Link>
-          <p className="mt-1 text-sm text-muted">
+          <p className="mt-1.5 max-w-[74ch] text-sm leading-relaxed text-muted">
             {item.analysis?.oneLiner || item.rawSummary}
           </p>
         </div>
 
         {highlights.length > 0 && (
-          <ul className="space-y-1 text-xs text-muted">
+          <ul className="max-w-[74ch] space-y-1 text-xs leading-relaxed text-muted">
             {highlights.map((h, i) => (
               <li key={i} className="flex items-start gap-2">
-                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-teal-600 dark:bg-teal-400" />
+                <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-muted" />
                 <span>{h}</span>
               </li>
             ))}
@@ -809,20 +972,18 @@ function CardSignalRow({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span className="font-medium text-ink/80">{item.sourceName}</span>
-            {item.author && item.author !== item.sourceName && (
-              <>
-                <span>·</span>
-                <span>{item.author}</span>
-              </>
-            )}
-            <span>·</span>
-            <time dateTime={item.publishedAt} title={new Date(item.publishedAt).toLocaleString()}>
-              {formatRelativeDate(item.publishedAt) ||
-                new Date(item.publishedAt).toLocaleDateString()}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
+            <span className="font-medium text-ink">{item.sourceName}</span>
+            {item.author && item.author !== item.sourceName && <span>{item.author}</span>}
+            <time
+              dateTime={item.publishedAt}
+              title={formatDateTime(item.publishedAt, locale)}
+              className="font-mono tabular-nums"
+            >
+              {formatRelativeDate(item.publishedAt, locale) ||
+                formatShortDate(item.publishedAt, locale)}
             </time>
-            {item.analysis?.tags?.slice(0, 4).map((tag) => (
+            {item.analysis?.tags?.slice(0, 3).map((tag) => (
               <span
                 key={tag}
                 className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-muted"
@@ -839,15 +1000,19 @@ function CardSignalRow({
                 e.stopPropagation();
                 onToggleBookmark();
               }}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                 item.note.isBookmarked
-                  ? 'border-teal-600/40 bg-teal-500/10 text-teal-800 dark:text-teal-300'
-                  : 'border-line bg-surface text-muted hover:text-ink'
+                  ? 'border-selected bg-selected text-selected-ink'
+                  : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
               }`}
-              title={item.note.isBookmarked ? 'Remove bookmark (b)' : 'Bookmark to library (b)'}
+              title={
+                item.note.isBookmarked
+                  ? t('feed.removeBookmarkTitle')
+                  : t('feed.bookmarkToLibraryTitle')
+              }
             >
               <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
-              <span>{item.note.isBookmarked ? 'Saved' : 'Save'}</span>
+              <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
             </button>
 
             <button
@@ -856,15 +1021,15 @@ function CardSignalRow({
                 e.stopPropagation();
                 onToggleRead();
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-muted hover:text-ink"
-              title={item.note.isRead ? 'Mark unread (m)' : 'Mark read (m)'}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+              title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
             >
               {item.note.isRead ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
               ) : (
                 <Circle className="h-3.5 w-3.5" />
               )}
-              <span>{item.note.isRead ? 'Read' : 'Unread'}</span>
+              <span>{item.note.isRead ? t('feed.read') : t('feed.unread')}</span>
             </button>
 
             <a
@@ -872,8 +1037,8 @@ function CardSignalRow({
               target="_blank"
               rel="noreferrer"
               onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-muted hover:text-ink"
-              title="Open canonical source"
+              className="inline-flex items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition-colors hover:bg-elevated hover:text-ink"
+              title={t('feed.openCanonicalTitle')}
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
@@ -899,66 +1064,64 @@ function CompactSignalRow({
   onToggleBookmark: () => void;
   onToggleRead: () => void;
 }) {
+  const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? item.analysis.score : 0;
   const scoreTone =
     score >= 80
-      ? 'text-teal-800 bg-teal-500/10 border-teal-600/30 dark:text-teal-300'
+      ? 'border-sem-green/30 bg-sem-green/[0.07] text-sem-green'
       : score >= 55
-        ? 'text-amber-800 bg-amber-500/10 border-amber-600/30 dark:text-amber-300'
-        : 'text-red-700 bg-red-500/10 border-red-600/30 dark:text-red-300';
+        ? 'border-sem-amber/30 bg-sem-amber/[0.07] text-sem-amber'
+        : 'border-sem-red/30 bg-sem-red/[0.07] text-sem-red';
 
   return (
     <article
       ref={setRef}
       onClick={onSelect}
-      className={`group flex items-center gap-3 px-3.5 py-2.5 text-sm transition-colors ${
+      className={`group flex items-center gap-3 px-4 py-3 text-sm transition-colors ${
         item.note.isRead ? 'opacity-70' : ''
-      } ${
-        selected
-          ? 'bg-teal-500/5 ring-2 ring-inset ring-teal-600/70 dark:ring-teal-400/70'
-          : 'hover:bg-elevated/40'
-      }`}
+      } ${selected ? 'bg-elevated ring-1 ring-inset ring-selected' : 'hover:bg-elevated/60'}`}
     >
-      {/* Unread Dot */}
+      {/* Unread Indicator */}
       <span
-        className={`h-2 w-2 shrink-0 rounded-full ${
-          item.note.isRead ? 'bg-transparent' : 'bg-teal-600 dark:bg-teal-400'
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          item.note.isRead ? 'bg-transparent' : 'bg-ink'
         }`}
-        title={item.note.isRead ? 'Read' : 'Unread'}
+        title={item.note.isRead ? t('feed.read') : t('feed.unread')}
       />
 
       {/* Compact Score */}
       <span
         className={`w-8 shrink-0 rounded border py-0.5 text-center font-mono text-[11px] font-semibold tabular-nums ${scoreTone}`}
-        title={`Score: ${score}/100`}
+        title={t('feed.compactScoreTitle', { score })}
       >
         {score}
       </span>
 
       {/* Title & One-liner */}
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-baseline gap-2.5">
           <Link
             to={`/items/${item.id}`}
-            className={`truncate hover:text-teal-700 dark:hover:text-teal-300 ${
+            className={`fathom-link truncate ${
               item.note.isRead ? 'font-normal text-ink/85' : 'font-semibold text-ink'
             }`}
           >
             {item.title}
           </Link>
-          <span className="hidden truncate text-xs text-muted xl:inline">
-            — {item.analysis?.oneLiner || item.rawSummary}
+          <span className="hidden truncate text-xs text-muted lg:inline">
+            {item.analysis?.oneLiner || item.rawSummary}
           </span>
         </div>
-        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted sm:hidden">
+        <div className="mt-0.5 flex items-center gap-3 text-[11px] text-muted sm:hidden">
           <span className="truncate">{item.sourceName}</span>
-          <span>·</span>
-          <time dateTime={item.publishedAt}>{formatRelativeDate(item.publishedAt)}</time>
+          <time dateTime={item.publishedAt} className="font-mono tabular-nums">
+            {formatRelativeDate(item.publishedAt, locale)}
+          </time>
         </div>
       </div>
 
       {/* Verdict & Source */}
-      <div className="hidden shrink-0 items-center gap-2 md:flex">
+      <div className="hidden shrink-0 items-center gap-2.5 md:flex">
         <VerdictBadge verdict={item.analysis?.verdict} />
         <span className="max-w-[140px] truncate text-xs text-muted" title={item.sourceName}>
           {item.sourceName}
@@ -968,10 +1131,10 @@ function CompactSignalRow({
       {/* Date */}
       <time
         dateTime={item.publishedAt}
-        title={new Date(item.publishedAt).toLocaleString()}
-        className="hidden w-14 shrink-0 text-right font-mono text-[11px] text-muted sm:block"
+        title={formatDateTime(item.publishedAt, locale)}
+        className="hidden w-16 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted sm:block"
       >
-        {formatRelativeDate(item.publishedAt)}
+        {formatRelativeDate(item.publishedAt, locale)}
       </time>
 
       {/* Quick Actions */}
@@ -982,12 +1145,14 @@ function CompactSignalRow({
             e.stopPropagation();
             onToggleBookmark();
           }}
-          className={`rounded p-1 transition-colors ${
+          className={`rounded-md p-1.5 transition-colors ${
             item.note.isBookmarked
-              ? 'text-teal-700 dark:text-teal-300'
-              : 'text-muted opacity-60 hover:text-ink hover:opacity-100'
+              ? 'text-ink'
+              : 'text-muted opacity-65 hover:bg-elevated hover:text-ink hover:opacity-100'
           }`}
-          title={item.note.isBookmarked ? 'Remove bookmark (b)' : 'Bookmark (b)'}
+          title={
+            item.note.isBookmarked ? t('feed.removeBookmarkTitle') : t('feed.bookmarkShortTitle')
+          }
         >
           <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
         </button>
@@ -998,11 +1163,11 @@ function CompactSignalRow({
             e.stopPropagation();
             onToggleRead();
           }}
-          className="rounded p-1 text-muted opacity-60 transition-colors hover:text-ink hover:opacity-100"
-          title={item.note.isRead ? 'Mark unread (m)' : 'Mark read (m)'}
+          className="rounded-md p-1.5 text-muted opacity-65 transition-colors hover:bg-elevated hover:text-ink hover:opacity-100"
+          title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
         >
           {item.note.isRead ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
           ) : (
             <Circle className="h-3.5 w-3.5" />
           )}
@@ -1013,8 +1178,8 @@ function CompactSignalRow({
           target="_blank"
           rel="noreferrer"
           onClick={(e) => e.stopPropagation()}
-          className="rounded p-1 text-muted opacity-60 transition-colors hover:text-ink hover:opacity-100"
-          title="Open canonical source"
+          className="rounded-md p-1.5 text-muted opacity-65 transition-colors hover:bg-elevated hover:text-ink hover:opacity-100"
+          title={t('feed.openCanonicalTitle')}
         >
           <ExternalLink className="h-3.5 w-3.5" />
         </a>

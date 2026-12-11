@@ -1,34 +1,130 @@
+import type { Locale } from './i18n';
+
 export interface StarterPackMeta {
   code: string;
-  label: string;
-  shortLabel: string;
+  label: Record<Locale, string>;
+  shortLabel: Record<Locale, string>;
+  description: Record<Locale, string>;
 }
 
 export const STARTER_PACKS: StarterPackMeta[] = [
-  { code: 'ai_agent', label: 'AI Agent / Skill / Harness', shortLabel: 'AI Agent & Skills' },
-  { code: 'ai_engineering', label: 'AI Engineering', shortLabel: 'AI Engineering' },
-  { code: 'oss_design', label: 'Show HN & OSS Design', shortLabel: 'Show HN & OSS' },
+  {
+    code: 'ai_agent',
+    label: {
+      'zh-CN': 'AI Agent / Skill',
+      en: 'AI Agent / Skill',
+    },
+    shortLabel: {
+      'zh-CN': 'AI Agent / Skill',
+      en: 'AI Agent / Skill',
+    },
+    description: {
+      'zh-CN': '追踪 Agent 框架、SKILL.md 技能生态与 Harness 工程工具链的官方发布与实践。',
+      en: 'Official releases and practical patterns for AI Agents, SKILL.md ecosystems, and developer harnesses.',
+    },
+  },
+  {
+    code: 'ai_engineering',
+    label: {
+      'zh-CN': 'AI 工程实践',
+      en: 'AI Engineering',
+    },
+    shortLabel: {
+      'zh-CN': 'AI 工程实践',
+      en: 'AI Engineering',
+    },
+    description: {
+      'zh-CN': '一线 AI 工程师博客、模型评测、上下文工程与生产级 LLM 系统架构文章。',
+      en: 'First-hand AI engineering essays, evals, context engineering, and production LLM systems.',
+    },
+  },
+  {
+    code: 'oss_design',
+    label: {
+      'zh-CN': 'Show HN / 开源设计',
+      en: 'Show HN / OSS',
+    },
+    shortLabel: {
+      'zh-CN': 'Show HN / 开源',
+      en: 'Show HN / OSS',
+    },
+    description: {
+      'zh-CN': '精选 Show HN 高热发布、独立开发者工具与优秀开源软件的交互与架构设计。',
+      en: 'Curated Show HN launches, indie developer tools, and standout open-source software design.',
+    },
+  },
 ];
 
-export function getPackLabel(code: string): string {
-  return STARTER_PACKS.find((p) => p.code === code)?.label ?? code;
+export function getPackLabel(code: string, locale: Locale = 'zh-CN', fallback?: string): string {
+  const found = STARTER_PACKS.find((p) => p.code === code);
+  if (found) return found.label[locale];
+  return fallback || code;
 }
 
-export function getPackShortLabel(code: string): string {
-  return STARTER_PACKS.find((p) => p.code === code)?.shortLabel ?? code;
+export function getPackShortLabel(
+  code: string,
+  locale: Locale = 'zh-CN',
+  fallback?: string
+): string {
+  const found = STARTER_PACKS.find((p) => p.code === code);
+  if (found) return found.shortLabel[locale];
+  return fallback || code;
 }
 
-export function formatRelativeDate(iso?: string | null): string {
+export function getPackDescription(
+  code: string,
+  locale: Locale = 'zh-CN',
+  fallback?: string
+): string {
+  const found = STARTER_PACKS.find((p) => p.code === code);
+  if (found) return found.description[locale];
+  return fallback || '';
+}
+
+export function formatRelativeDate(iso?: string | null, locale: Locale = 'zh-CN'): string {
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   const diffMs = Date.now() - date.getTime();
   const diffMin = Math.floor(diffMs / 60_000);
+  if (locale === 'zh-CN') {
+    if (diffMin < 1) return '刚刚';
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr} 小时前`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 7) return `${diffDay} 天前`;
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
   if (diffMin < 1) return 'just now';
   if (diffMin < 60) return `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 7) return `${diffDay}d ago`;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatMonthDay(iso?: string | null, locale: Locale = 'zh-CN'): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  if (locale === 'zh-CN') {
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatDateTime(iso?: string | null, locale: Locale = 'zh-CN'): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US');
+}
+
+export function formatShortDate(iso?: string | null, locale: Locale = 'zh-CN'): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString(locale === 'zh-CN' ? 'zh-CN' : 'en-US');
 }

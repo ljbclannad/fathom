@@ -1,33 +1,36 @@
 import { useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
-
-const SHORTCUT_GROUPS = [
-  {
-    title: 'Feed Navigation',
-    items: [
-      { keys: ['j'], description: 'Move selection down' },
-      { keys: ['k'], description: 'Move selection up' },
-      { keys: ['o', 'Enter'], description: 'Open selected signal in Reader' },
-    ],
-  },
-  {
-    title: 'Quick Triage',
-    items: [
-      { keys: ['m'], description: 'Toggle read / unread on selected signal' },
-      { keys: ['b'], description: 'Toggle bookmark on selected signal' },
-    ],
-  },
-  {
-    title: 'Search & Help',
-    items: [
-      { keys: ['/'], description: 'Focus search input' },
-      { keys: ['?'], description: 'Open or close this shortcuts sheet' },
-      { keys: ['Esc'], description: 'Clear focus or close modal' },
-    ],
-  },
-];
+import { useI18n } from '../lib/i18n';
 
 export function ShortcutsModal({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
+
+  const shortcutGroups = [
+    {
+      title: t('shortcuts.groupNavigation'),
+      items: [
+        { keys: ['j'], description: t('shortcuts.moveDown') },
+        { keys: ['k'], description: t('shortcuts.moveUp') },
+        { keys: ['o', 'Enter'], description: t('shortcuts.openSelected') },
+      ],
+    },
+    {
+      title: t('shortcuts.groupTriage'),
+      items: [
+        { keys: ['m'], description: t('shortcuts.toggleRead') },
+        { keys: ['b'], description: t('shortcuts.toggleBookmark') },
+      ],
+    },
+    {
+      title: t('shortcuts.groupSearchHelp'),
+      items: [
+        { keys: ['/'], description: t('shortcuts.focusSearch') },
+        { keys: ['?'], description: t('shortcuts.toggleModal') },
+        { keys: ['Esc'], description: t('shortcuts.clearFocus') },
+      ],
+    },
+  ];
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -41,49 +44,47 @@ export function ShortcutsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-xl"
+        className="w-full max-w-md rounded-card border border-line bg-surface p-5"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Keyboard shortcuts"
+        aria-label={t('shortcuts.title')}
       >
         <div className="flex items-center justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2">
-            <Keyboard className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-            <h2 className="text-base font-semibold">Keyboard shortcuts</h2>
+            <Keyboard className="h-4 w-4 text-ink" />
+            <h2 className="text-base font-bold tracking-tight text-ink">{t('shortcuts.title')}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-muted hover:bg-elevated hover:text-ink"
-            aria-label="Close shortcuts modal"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
+            aria-label={t('shortcuts.closeAria')}
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="mt-4 space-y-4">
-          {SHORTCUT_GROUPS.map((group) => (
+        <div className="mt-4 space-y-5">
+          {shortcutGroups.map((group) => (
             <div key={group.title}>
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                {group.title}
-              </h3>
+              <h3 className="text-xs font-semibold text-muted">{group.title}</h3>
               <ul className="mt-2 space-y-2">
                 {group.items.map((item) => (
                   <li
                     key={item.description}
-                    className="flex items-center justify-between gap-4 text-xs"
+                    className="flex items-center justify-between gap-4 text-sm"
                   >
                     <span className="text-ink">{item.description}</span>
-                    <span className="flex shrink-0 items-center gap-1">
+                    <span className="flex shrink-0 items-center gap-1.5">
                       {item.keys.map((k, idx) => (
-                        <span key={k} className="inline-flex items-center gap-1">
-                          {idx > 0 && <span className="text-[10px] text-muted">or</span>}
-                          <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink shadow-sm">
+                        <span key={k} className="inline-flex items-center gap-1.5">
+                          {idx > 0 && <span className="text-xs text-muted">{t('common.or')}</span>}
+                          <kbd className="rounded-md border border-line bg-elevated px-2 py-0.5 font-mono text-xs font-medium text-ink">
                             {k}
                           </kbd>
                         </span>
@@ -96,9 +97,8 @@ export function ShortcutsModal({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
-        <p className="mt-4 border-t border-line pt-3 text-[11px] text-muted">
-          Shortcuts are active on the Radar feed whenever no text input is focused. Read and
-          bookmark triage actions require Admin sign-in.
+        <p className="mt-5 border-t border-line pt-3 text-xs leading-relaxed text-muted">
+          {t('shortcuts.footer')}
         </p>
       </div>
     </div>

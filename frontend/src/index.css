@@ -3,45 +3,79 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f7f8fa;
-  --bg-surface: #ffffff;
-  --bg-elevated: #eff2f6;
-  --text-primary: #0f172a;
-  --text-muted: #475569;
-  --border-line: #dce2ea;
-  --accent: #0f766e;
+  --layer-canvas: 255 255 255;
+  --layer-card: 255 255 255;
+  --fill-muted: 245 245 245;
+  --foreground: 23 23 23;
+  --foreground-muted: 115 115 115;
+  --border-line: #e5e5e5;
+  --selected: 31 31 31;
+  --selected-foreground: 250 250 250;
+  --accent-blue: 37 99 235;
+  --semantic-green: 22 163 74;
+  --semantic-amber: 217 119 6;
+  --semantic-red: 220 38 38;
 }
 
 .dark {
-  --bg-canvas: #0b1118;
-  --bg-surface: #111a24;
-  --bg-elevated: #172330;
-  --text-primary: #e6edf5;
-  --text-muted: #8fa3b8;
-  --border-line: #233242;
-  --accent: #2dd4bf;
+  --layer-canvas: 17 17 17;
+  --layer-card: 28 28 28;
+  --fill-muted: 38 38 38;
+  --foreground: 250 250 250;
+  --foreground-muted: 163 163 163;
+  --border-line: rgba(255, 255, 255, 0.1);
+  --selected: 229 229 229;
+  --selected-foreground: 23 23 23;
+  --accent-blue: 59 130 246;
+  --semantic-green: 34 197 94;
+  --semantic-amber: 245 158 11;
+  --semantic-red: 239 68 68;
 }
 
-/* Clean Markdown reader typography */
+@layer base {
+  html {
+    background-color: rgb(var(--layer-canvas));
+    color: rgb(var(--foreground));
+  }
+
+  body {
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+/* Signature dotted editorial link */
+.fathom-link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--border-line);
+  text-underline-offset: 4px;
+  transition: text-decoration-color 150ms ease, color 150ms ease;
+}
+
+.fathom-link:hover {
+  text-decoration-color: rgb(var(--foreground));
+}
+
+/* Clean Markdown reader typography (< 78ch comfortable measure) */
 .fathom-prose {
-  max-width: 74ch;
-  line-height: 1.7;
+  max-width: 72ch;
+  line-height: 1.72;
   font-size: 0.95rem;
 }
 
 .fathom-prose h1 {
-  font-size: 1.5rem;
+  font-size: 1.45rem;
   font-weight: 700;
   letter-spacing: -0.02em;
-  margin-top: 1.25rem;
+  margin-top: 1.4rem;
   margin-bottom: 0.75rem;
 }
 
 .fathom-prose h2 {
-  font-size: 1.2rem;
-  font-weight: 600;
+  font-size: 1.18rem;
+  font-weight: 700;
   letter-spacing: -0.015em;
-  margin-top: 1.5rem;
+  margin-top: 1.6rem;
   margin-bottom: 0.6rem;
   padding-bottom: 0.35rem;
   border-bottom: 1px solid var(--border-line);
@@ -50,18 +84,18 @@
 .fathom-prose h3 {
   font-size: 1.02rem;
   font-weight: 600;
-  margin-top: 1.2rem;
+  margin-top: 1.25rem;
   margin-bottom: 0.4rem;
 }
 
 .fathom-prose p {
-  margin-bottom: 0.9rem;
+  margin-bottom: 0.95rem;
 }
 
 .fathom-prose ul,
 .fathom-prose ol {
   margin-left: 1.35rem;
-  margin-bottom: 0.9rem;
+  margin-bottom: 0.95rem;
 }
 
 .fathom-prose ul {
@@ -73,22 +107,22 @@
 }
 
 .fathom-prose li {
-  margin-bottom: 0.3rem;
+  margin-bottom: 0.35rem;
 }
 
 .fathom-prose code {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.84em;
-  padding: 0.12rem 0.36rem;
+  padding: 0.14rem 0.38rem;
   border-radius: 0.25rem;
-  background-color: var(--bg-elevated);
+  background-color: rgb(var(--fill-muted));
 }
 
 .fathom-prose pre {
-  background-color: #0d1520;
-  color: #e2e8f0;
-  padding: 0.9rem 1rem;
-  border-radius: 0.5rem;
+  background-color: #161616;
+  color: #f5f5f5;
+  padding: 0.95rem 1.05rem;
+  border-radius: 8px;
   overflow-x: auto;
   margin-bottom: 1rem;
   border: 1px solid var(--border-line);
@@ -101,16 +135,22 @@
 }
 
 .fathom-prose blockquote {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.9rem;
-  color: var(--text-muted);
+  border-left: 2px solid rgb(var(--foreground));
+  padding-left: 0.95rem;
+  color: rgb(var(--foreground-muted));
   margin: 1rem 0;
 }
 
 .fathom-prose a {
-  color: var(--accent);
+  color: rgb(var(--foreground));
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-style: dotted;
+  text-decoration-color: rgb(var(--foreground-muted));
+  text-underline-offset: 4px;
+}
+
+.fathom-prose a:hover {
+  text-decoration-color: rgb(var(--foreground));
 }
 
 .fathom-prose table {
@@ -123,13 +163,18 @@
 .fathom-prose th,
 .fathom-prose td {
   border: 1px solid var(--border-line);
-  padding: 0.45rem 0.65rem;
+  padding: 0.5rem 0.7rem;
   text-align: left;
+}
+
+.fathom-prose th {
+  background-color: rgb(var(--fill-muted));
+  font-weight: 600;
 }
 
 /* Compact Markdown styling for AI Q&A answers */
 .fathom-prose-compact {
-  line-height: 1.6;
+  line-height: 1.65;
   font-size: 0.8125rem;
 }
 
@@ -156,22 +201,22 @@
 }
 
 .fathom-prose-compact li {
-  margin-bottom: 0.2rem;
+  margin-bottom: 0.22rem;
 }
 
 .fathom-prose-compact code {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.85em;
-  padding: 0.08rem 0.3rem;
+  padding: 0.1rem 0.32rem;
   border-radius: 0.25rem;
-  background-color: var(--bg-elevated);
+  background-color: rgb(var(--fill-muted));
 }
 
 .fathom-prose-compact pre {
-  background-color: #0d1520;
-  color: #e2e8f0;
-  padding: 0.65rem 0.75rem;
-  border-radius: 0.45rem;
+  background-color: #161616;
+  color: #f5f5f5;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
   overflow-x: auto;
   margin: 0.5rem 0;
   border: 1px solid var(--border-line);
@@ -184,7 +229,17 @@
 }
 
 .fathom-prose-compact a {
-  color: var(--accent);
+  color: rgb(var(--foreground));
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
