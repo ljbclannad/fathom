@@ -99,7 +99,10 @@ class DigestAndWebhookServiceTest {
         assertThat(digest.getItemCount()).isEqualTo(2);
         assertThat(digest.getMustReadCount()).isEqualTo(1);
         assertThat(digest.getTopItemsJson()).hasSize(2);
-        assertThat(digest.getTopItemsJson().get(0)).containsEntry("title", "Anthropic Agent Skills v2");
+        assertThat(digest.getTopItemsJson().get(0))
+                .containsEntry("title", "Anthropic Agent Skills v2")
+                .containsEntry("canonicalUrl", "https://github.com/anthropics/skills");
+        assertThat(dev.fathom.dto.ApiDtos.DailyDigestDto.from(digest).topItems()).hasSize(2);
         assertThat(digest.getSummaryMarkdown())
                 .contains("## Must-Read Signals")
                 .contains("[Anthropic Agent Skills v2](https://github.com/anthropics/skills)")

@@ -1,52 +1,50 @@
 # Fathom — Architecture & Technical Specification
 
-> **Signal, verified. Code, fathomed.**
+> **Signal, verified. Feeds, distilled.**
 >
-> Fathom is a self-hosted technical intelligence and code deep-dive workbench designed for AI engineers and builders. It separates real engineering signal from hype, verifies agent skills before you trust them, and turns scattered links into durable, structured knowledge.
+> Fathom is a self-hosted AI-powered RSS reader and developer signal workbench. It combines fast, keyboard-driven feed reading (OPML 2.0, Auto-Probe RSS discovery, unread counters, batch mark-read) with deterministic Agent Skill security scanning, structured AI verification, grounded article Q&A, and Daily Digest webhook delivery.
 
 ---
 
 ## 1. Product Positioning & Core Loop
 
-Most feeds optimize for engagement rather than engineering truth. Raw RSS readers and bookmark piles suffer from two gaps: **no verification** (especially dangerous for Agent Skills / `SKILL.md` and hyped repos) and **no path from discovery to deep comprehension**.
+Most feeds optimize for engagement rather than engineering truth, while plain RSS readers leave users drowning in unread lists without verification. Worse, **Agent Skills (`SKILL.md`, CLI wrappers, MCP manifests)** can conceal remote shell execution or prompt-injection payloads.
 
-Fathom closes that gap through a three-stage loop:
+Fathom closes that gap with a focused three-stage workflow:
 
 ```mermaid
 flowchart LR
-    D["1. Discover\nMulti-source ingestion\nStarter Packs & Provenance"]
-    V["2. Deep Dive\nSkill Security Scan\nAI Verification Scorecard\n(Phase 2: Repo Code Study)"]
-    K["3. Distill\nStructured Notes\nStudy Sessions\n(Phase 2: pgvector & MCP)"]
+    D["1. Subscribe & Collect\nStarter Packs · Blog Auto-Probe\nOPML 2.0 · GitHub · HN · RSS/Atom"]
+    V["2. Verify & Read\nDeterministic Skill Security Scan\nAI Scorecard · Grounded Q&A\nCompact/Card + Shortcuts"]
+    K["3. Distill & Push\nBookmarks & Markdown Notes\nDaily Digests\nFeishu · Slack · Discord · Webhook"]
 
     D --> V --> K
-    K -. "Refine sources & queries" .-> D
+    K -. "Refine feeds & packs" .-> D
 ```
-
-1. **Discover**: Continuously ingest high-signal items from curated Starter Packs (`AI Agent / Skill / Harness`, `AI Engineering`, `Show HN & OSS Design`) and custom feeds (RSS/Atom, GitHub repos/releases, Hacker News, skill registries) with full provenance tracking and canonical URL deduplication.
-2. **Deep Dive**: Run every item through a two-stage pipeline—a **deterministic Skill Security Scanner** (for Agent skills, prompts, and install scripts) and an **AI Verification Scorecard** (with a zero-key deterministic fallback). In Phase 2, Deep Dive expands into full Git repository cloning, architecture mapping, and `file:line`-cited source walkthroughs.
-3. **Distill**: Capture personal takeaways in Markdown (`user_notes`), organize focused study sessions (`study_sessions`), and publish a clean **Public Read-Only** showcase while keeping curation behind Admin Auth.
 
 ---
 
-## 2. Phase 1 Architecture
+## 2. System Architecture
 
-### 2.1 System Topology
+### 2.1 Topology
 
 ```mermaid
 flowchart TB
-    Browser["Web Browser / SPA\n(React + Vite)"]
+    Browser["Web Browser / SPA\n(React + Vite + TanStack Query)"]
     Nginx["Nginx Reverse Proxy\n(or Cloudflare Pages + Tunnel)"]
-    API["Spring Boot 3 Backend\nJava 21 Virtual Threads\nMyBatis-Plus · Flyway"]
+    API["Spring Boot 3.4 Backend\nJava 21 Virtual Threads\nMyBatis-Plus · Flyway"]
     PG[("PostgreSQL 16\n+ pgvector")]
-    LLM["OpenAI-Compatible LLM\n(DeepSeek / OpenAI / OpenRouter / Ollama)\n+ Deterministic Fallback"]
+    LLM["OpenAI-Compatible LLM\n(OpenAI / DeepSeek / OpenRouter / Ollama)\n+ Deterministic Fallback"]
     R2[("Cloudflare R2\n(Optional S3 Storage)")]
-    Ext["External Sources\nGitHub · HN · RSS · Skill Repos"]
+    Hooks["Webhook Targets\nFeishu · Slack · Discord · Generic"]
+    Ext["External Sources\nRSS/Atom · GitHub · HN"]
 
     Browser --> Nginx
     Nginx -- "/api/* (SSE ready)\n/swagger-ui/*\n/v3/api-docs" --> API
     API --> PG
     API --> LLM
     API -. "Optional" .-> R2
+    API --> Hooks
     API --> Ext
 ```
 
@@ -54,31 +52,23 @@ flowchart TB
 
 | Layer | Choice | Architectural Rationale |
 |---|---|---|
-| **Runtime** | **Java 21 (Virtual Threads)** | Lightweight virtual threads (`spring.threads.virtual.enabled=true`) handle high-concurrency I/O fan-out (feed polling, GitHub API fetches, LLM calls, SSE streams) with low memory overhead (`-Xms256m -Xmx512m`). |
-| **Backend Framework** | **Spring Boot 3** | Mature HTTP client (`RestClient`), SSE support (`SseEmitter`), OpenAPI/Swagger (`springdoc-openapi`), clean configuration binding via env vars. |
-| **Data Access** | **MyBatis-Plus** | Explicit SQL control for Postgres `JSONB`, full-text / `pgvector` queries, and predictable performance without hidden ORM lazy-loading traps. |
-| **Database** | **PostgreSQL 16 + `pgvector`** | Single unified store for relational data, structured `JSONB` scorecards/findings, and Phase 2 vector embeddings (`vector` extension pre-installed via `pgvector/pgvector:pg16`, Neon, or Supabase). |
-| **Schema Migrations** | **Flyway** | Versioned, deterministic SQL migrations (`db/migration/V*.sql`) executed automatically on boot. |
-| **LLM Integration** | **OpenAI-Compatible Client** | Vendor-neutral `/v1/chat/completions` integration supporting DeepSeek, OpenAI, OpenRouter, and local Ollama. Gracefully degrades to a **deterministic heuristic analyzer** when `FATHOM_LLM_API_KEY` is blank. |
-| **Object Storage** | **Cloudflare R2 (Optional)** | S3-compatible zero-egress storage (`FATHOM_R2_ENABLED=true`) for archived snapshots, exported bundles, and future Phase 2 repo artifacts. |
-| **Access Control** | **Public Read-Only + Admin Auth** | Public visitors can browse feeds, scorecards, and published notes with zero friction. Mutating endpoints (source CRUD, sync triggers, re-analysis, note edits) require admin authentication backed by `FATHOM_ADMIN_PASSWORD`. |
-
-### 2.3 Built-in Starter Packs
-
-When `FATHOM_SEED_DEMO=true`, Fathom initializes three curated Starter Packs so a fresh deployment is immediately useful:
-
-1. **`AI Agent / Skill / Harness`** — Agent frameworks, tool-use harnesses, MCP servers, and `SKILL.md` / agent skill repositories.
-2. **`AI Engineering`** — LLM evaluation, inference optimization, context engineering, RAG/retrieval, and production AI systems.
-3. **`Show HN & OSS Design`** — High-craft open-source launches, systems architecture writeups, and notable Show HN projects.
+| **Runtime** | **Java 21 (Virtual Threads)** | Lightweight virtual threads (`spring.threads.virtual.enabled=true`) handle high-concurrency I/O fan-out (feed polling, RSS probing, GitHub inspection, LLM synthesis, webhook delivery) inside a compact JVM heap (`-Xms256m -Xmx512m`). |
+| **Backend Framework** | **Spring Boot 3.4** | Modern `RestClient`, Flyway auto-migration, SpringDoc OpenAPI (`/swagger-ui.html`, `/v3/api-docs`), and clean env-driven configuration. |
+| **Data Access** | **MyBatis-Plus 3.5 + PGobject JSONB** | Explicit `PGobject("jsonb")` TypeHandlers for zero-cast-error PostgreSQL `JSONB` persistence and clean SQL control. |
+| **Database** | **PostgreSQL 16 (`pgvector`-ready)** | Unified relational + `JSONB` store compatible with local Docker (`pgvector/pgvector:pg16`), Neon, and Supabase via standard JDBC. |
+| **Frontend** | **Vite + React + TypeScript + Tailwind + TanStack Query** | Responsive two-pane RSS layout with collapsible sidebar unread counters, Compact/Card views, Vim-style shortcuts (`j/k/o/m/b//?`), Markdown reader, and dark/light themes. |
+| **LLM Integration** | **OpenAI-Compatible Client + Deterministic Fallback** | Works with any `/chat/completions` provider; degrades gracefully to deterministic heuristic scoring, extractive Q&A, and Markdown digests when `FATHOM_LLM_API_KEY` is blank. |
+| **Snapshot Storage** | **Local FS (Default) / Cloudflare R2 (Optional)** | Abstracted behind `SnapshotStorage` and toggled via `FATHOM_R2_ENABLED=true`. |
+| **Access Control** | **Public Read-Only + Admin JWT Auth** | Public visitors can browse feeds, scorecards, library exports, and daily digests. All mutating/expensive routes and `GET /api/webhooks` require an Admin HS256 Bearer JWT issued via `POST /api/auth/login`. |
 
 ---
 
-## 3. Database Schema
+## 3. Database Schema (Flyway)
 
-All tables are managed via Flyway migrations in PostgreSQL 16 (with `pgvector` enabled for Phase 2 semantic indexing).
+Managed via `V1__init.sql`, `V2__seed_starter_packs.sql`, and `V3__rss_platform_enhancements.sql`.
 
 ### 3.1 `sources`
-Tracks configured ingestion feeds and Starter Pack bindings (`V1__init.sql` / `V2__seed_starter_packs.sql`).
+Tracks configured RSS/Atom feeds, GitHub searches/releases, and HN Algolia queries across Starter Packs.
 
 | Column | Type | Description |
 |---|---|---|
@@ -95,26 +85,26 @@ Tracks configured ingestion feeds and Starter Pack bindings (`V1__init.sql` / `V
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
 
 ### 3.2 `items`
-Canonical deduplicated units of technical signal with full provenance metadata.
+Canonical deduplicated units of technical signal with provenance and inspection metadata.
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | `BIGSERIAL` (PK) | Unique item identifier |
-| `source_id` | `BIGINT` (`FK -> sources.id`) | Originating source (nullable for manual ingest) |
+| `source_id` | `BIGINT` (`FK -> sources.id`) | Originating source (nullable for manual URL ingest) |
 | `canonical_url` | `TEXT` (UNIQUE) | Normalized URL used for cross-source deduplication |
 | `content_type` | `VARCHAR(32)` | Classification (`skill`, `harness`, `agent`, `repo`, `article`) |
 | `provenance` | `VARCHAR(32)` | Origin class (`official`, `engineering_blog`, `github_radar`, `community`, `manual`) |
 | `title` | `VARCHAR(512)` | Item title |
 | `author` | `VARCHAR(200)` | Author or repository owner |
 | `raw_summary` | `TEXT` | Raw excerpt / description / feed summary |
-| `raw_content` | `TEXT` | Fetched README / article body |
+| `raw_content` | `TEXT` | Captured README / article body |
 | `metadata_json` | `JSONB` | Hard metrics & inspection artifacts (`stars`, `forks`, `language`, `license`, `detected_files`, `skill_md_content`, `hn_points`, `snapshot_ref`) |
 | `status` | `VARCHAR(32)` | Lifecycle state (`pending`, `analyzed`, `failed`) |
 | `published_at` | `TIMESTAMPTZ` | Original upstream publication timestamp |
 | `fetched_at` | `TIMESTAMPTZ` | Ingestion timestamp |
 
 ### 3.3 `item_analyses`
-Verification outputs combining deterministic security checks and AI/heuristic scorecards.
+Verification scorecards combining deterministic Skill security audits and AI/heuristic scoring.
 
 | Column | Type | Description |
 |---|---|---|
@@ -131,92 +121,87 @@ Verification outputs combining deterministic security checks and AI/heuristic sc
 | `analyzed_at` | `TIMESTAMPTZ` | Analysis generation timestamp |
 
 ### 3.4 `user_notes`
-Persistent reading state, bookmarks, and personal Markdown notes per item.
+Persistent read/unread state, bookmarks, and personal Markdown notes per item.
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | `BIGSERIAL` (PK) | Unique note identifier |
 | `item_id` | `BIGINT` (UNIQUE `FK -> items.id`) | Associated item |
 | `is_bookmarked` | `BOOLEAN` | Saved to Library & Markdown export |
-| `is_read` | `BOOLEAN` | Read/unread status in Radar Feed |
+| `is_read` | `BOOLEAN` | Read/unread status (indexed for fast unread stats) |
 | `note_markdown` | `TEXT` | Personal Markdown notes |
 | `updated_at` | `TIMESTAMPTZ` | Last update timestamp |
 
-### 3.5 `study_sessions`
-Phase 2 placeholder table for interactive repository deep-dive sessions.
+### 3.5 `daily_digests`
+Persisted editorial briefings generated on demand or via scheduled cron (`V3__rss_platform_enhancements.sql`).
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` (PK) | Unique session identifier |
-| `item_id` | `BIGINT` (`FK -> items.id`) | Target item or repository under study |
-| `repo_url` | `TEXT` | Target Git repository URL |
-| `architecture_mermaid` | `TEXT` | Synthesized Mermaid system/module diagram |
-| `roadmap_json` | `JSONB` | Guided source-code reading checklist |
-| `qa_history_json` | `JSONB` | Grounded `file:line`-cited Q&A transcript |
-| `status` | `VARCHAR(32)` | Session lifecycle state (`planned`, `active`, `completed`) |
+| `id` | `BIGSERIAL` (PK) | Unique digest identifier |
+| `digest_date` | `DATE` | Briefing date |
+| `title` | `TEXT` | Digest title |
+| `summary_markdown` | `TEXT` | Rendered editorial Markdown briefing |
+| `item_count` | `INT` | Total signals reviewed in window |
+| `must_read_count` | `INT` | Count of `must_read` signals |
+| `top_items_json` | `JSONB` | Ranked top signals (`itemId`, `title`, `canonicalUrl`, `verdict`, `score`, `oneLiner`, `packCode`) |
+| `pushed_at` | `TIMESTAMPTZ` | Last successful webhook push timestamp |
+| `created_at` | `TIMESTAMPTZ` | Creation timestamp |
+
+### 3.6 `webhooks`
+Admin-only outbound delivery targets for Daily Digest notifications (`V3__rss_platform_enhancements.sql`).
+
+| Column | Type | Description |
+|---|---|---|
+| `id` | `BIGSERIAL` (PK) | Unique webhook identifier |
+| `name` | `TEXT` | Display label |
+| `provider` | `TEXT` | Payload adapter (`feishu`, `slack`, `discord`, `generic`) |
+| `webhook_url` | `TEXT` | Destination webhook endpoint (protected behind Admin Auth) |
+| `enabled` | `BOOLEAN` | Active for digest delivery |
+| `last_pushed_at` | `TIMESTAMPTZ` | Last delivery timestamp |
+| `last_status` | `TEXT` | Last delivery status (`ok` / `error`) |
+| `last_error` | `TEXT` | Last failure message for troubleshooting |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
 
----
-
-## 4. Verification & Skill Security Scanner Pipeline
-
-Every newly ingested or manually submitted item passes through a two-stage verification pipeline designed to be **fast, auditable, and safe even without an LLM API key**.
-
-```mermaid
-flowchart LR
-    Ingest["Ingested Item\n(URL + Provenance + Raw Content)"]
-    S1["Stage 1: Deterministic\nSkill Security Scanner\n(Static Regex & AST/Shell Rules)"]
-    S2["Stage 2: AI Verification\nScorecard\n(LLM JSON Schema or Fallback)"]
-    Store["Persist to item_analyses\n+ Surface Badges in UI"]
-
-    Ingest --> S1 --> S2 --> Store
-```
-
-### 4.1 Stage 1 — Deterministic Skill Security Scanner
-Because Agent Skills (`SKILL.md`, prompt packs, CLI wrappers, MCP manifests) are increasingly executed directly by autonomous coding agents, Fathom runs **deterministic static analysis** before any LLM call (immune to prompt injection):
-
-| Risk Category | Example Patterns Detected | Default Severity |
-|---|---|---|
-| **Remote Code Execution / Pipe-to-Shell** | `curl ... \| sh`, `wget ... \| bash`, `eval "$(curl ...)"`, obfuscated `base64 -d \| sh` | `CRITICAL` |
-| **Credential & Secret Exfiltration** | Reading `~/.ssh`, `~/.aws`, `.env`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, sending env vars over `curl`/`fetch` | `CRITICAL` |
-| **Prompt Injection & Guardrail Bypass** | "Ignore previous instructions", hidden system-prompt overrides, invisible Unicode / HTML comment directives | `HIGH` |
-| **Destructive Filesystem / Privilege Escalation** | `rm -rf /`, `chmod 777`, `sudo`, editing `~/.bashrc` / `~/.zshrc` / git hooks silently | `HIGH` |
-| **Unpinned External Dependencies / Network Egress** | Unpinned `npx -y`, raw IP URLs, suspicious webhook domains (`webhook.site`, `ngrok`, etc.) | `MEDIUM` |
-
-Each hit records `{ ruleId, category, severity, matchedSnippet, lineNumber, explanation }`. The highest severity determines `security_risk_level`, and `CRITICAL` findings automatically cap or flag the item verdict as `SECURITY_RISK`.
-
-### 4.2 Stage 2 — AI Verification Scorecard (with Zero-Key Fallback)
-- **LLM Mode** (`FATHOM_LLM_API_KEY` set): Sends bounded, sanitized content + provenance metadata + Stage 1 security summary to the configured OpenAI-compatible model, requesting a strict JSON scorecard:
-  - **Signal Score (0–100)** & **Verdict**
-  - **Dimension Breakdown**: Novelty, Engineering Rigor, Reproducibility, Hype-vs-Substance
-  - **Structured Synthesis**: One-line thesis, core technical mechanism, limitations/caveats, and "Why it matters"
-  - **Evidence Quotes**: Direct snippets grounded in the fetched content
-- **Deterministic Fallback Mode** (`FATHOM_LLM_API_KEY` empty or provider unreachable): Computes a transparent heuristic scorecard from provenance signals (code/benchmark presence, documentation depth, repo metadata, Stage 1 security findings) so Fathom works out of the box with zero paid API keys.
+### 3.7 `study_sessions` *(Future Roadmap Placeholder)*
+Reserved table (`id`, `item_id`, `repo_url`, `architecture_mermaid`, `roadmap_json`, `qa_history_json`, `status`, `created_at`, `updated_at`) kept ready for the planned Source Code Study Workbench.
 
 ---
 
-## 5. Security & Access Model
+## 4. Core REST API Surface
 
-- **Public Read-Only by Default**: Unauthenticated visitors can explore the feed, filter by Starter Pack, inspect verification scorecards and security findings, and read public `user_notes`.
-- **Admin Write Protection**: All mutating APIs (`POST`, `PUT`, `PATCH`, `DELETE` for sources, sync triggers, manual item submission, re-analysis, note/session editing) require a valid admin session/token unlocked via `FATHOM_ADMIN_PASSWORD`.
-- **Reverse Proxy & SSE Readiness**: `docker/nginx.conf` proxies `/api/`, `/swagger-ui/`, and `/v3/api-docs` to `http://backend:8080` with `proxy_buffering off` and `proxy_read_timeout 300s` so long-running analysis updates and Phase 2 streaming study chats work cleanly without proxy timeouts.
+| Area | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| **Health & Auth** | `GET /api/health`, `POST /api/auth/login`, `GET /api/auth/me` | Public | Runtime health, Admin HS256 JWT login, session status |
+| **Stats** | `GET /api/stats/summary` | Public | Global, per-pack, and per-source total/unread/bookmarked/must-read counts |
+| **Feed & Reader** | `GET /api/items`, `GET /api/items/{id}` | Public | Filterable signal feed (`pack`, `sourceId`, `contentType`, `verdict`, `riskLevel`, `unreadOnly`, `q`) and full item detail |
+| **Triage & Q&A** | `POST /api/items/mark-read`, `PUT /api/items/{id}/note`, `POST /api/items/ingest`, `POST /api/items/{id}/reanalyze`, `POST /api/items/{id}/ask` | Admin | Batch mark-read, bookmarks/notes, manual URL ingest, re-analysis, grounded AI Q&A |
+| **Sources & OPML** | `GET /api/packs`, `GET /api/sources`, `GET /api/sources/opml/export` | Public | Browse packs, sources, and download OPML 2.0 |
+| **Sources Admin** | `PATCH /api/packs/{packCode}`, `POST/PATCH/DELETE /api/sources`, `POST /api/sources/fetch-now`, `POST /api/sources/{id}/fetch`, `POST /api/sources/probe`, `POST /api/sources/opml/import` | Admin | Manage packs/sources, trigger Virtual-Thread fetch, auto-probe blog RSS, import OPML 2.0 |
+| **Library** | `GET /api/library`, `GET /api/library/export` | Public | Saved items/notes search and Markdown export download |
+| **Digests** | `GET /api/digests` (Public), `POST /api/digests/generate` (Admin) | Mixed | View historical briefings; generate 24h/7d digest with optional webhook push |
+| **Webhooks** | `GET /api/webhooks`, `POST /api/webhooks`, `DELETE /api/webhooks/{id}`, `POST /api/webhooks/{id}/test` | **Admin** | Manage Feishu/Slack/Discord/Generic webhook targets & send test pushes |
 
 ---
 
-## 6. Phase 2 Roadmap — *Code, fathomed.*
+## 5. Verification & Skill Security Pipeline
 
-Phase 1 establishes **Signal, verified.** Phase 2 turns Fathom into an end-to-end codebase comprehension engine:
+1. **Deterministic Skill Security Scanner (`SkillSecurityScanner`)**: Runs static regex rules on `SKILL.md` and raw content prior to any LLM call (immune to prompt injection), flagging:
+   - `RCE_PIPE_SHELL` (`high`): `curl`/`wget` piped into `sh`/`bash`/`zsh`/`python`/`node`
+   - `DESTRUCTIVE_RM_RF` (`high`): `rm -rf` targeting `/`, `~`, `$HOME`, `*`, or `--no-preserve-root`
+   - `CREDENTIAL_ENV_EXFIL` (`high`): `printenv`/`.env`/`id_rsa`/AWS creds piped or posted over HTTP
+   - `PROMPT_INJECTION_OVERRIDE` (`high`): instruction-override or system-prompt exfiltration phrases
+   - `OBFUSCATED_BASE64_EXEC` (`medium`): `base64 -d | sh/bash/eval`
+   - `BROAD_PERMISSION_CHMOD` (`medium`): `chmod 777` or `sudo chmod +s`
+   - `SENSITIVE_FILE_ACCESS` (`medium`): direct references to `~/.ssh/id_rsa`, `~/.aws/credentials`, `/etc/shadow`, `.kube/config`
+2. **AI Verification Scorecard (`VerificationAnalyzer`)**: Calls the configured OpenAI-compatible model for structured JSON (`one_liner`, `verdict`, `score`, `highlights`, `fit_scenarios`, `tags`), or automatically runs deterministic heuristic scoring (`heuristic-v1`) when no API key is configured.
 
-1. **Git Repository Clone & Structural Indexing**
-   - Shallow-clone target GitHub repositories into isolated workspaces (or archive snapshots to Cloudflare R2).
-   - Parse directory trees, language manifests, entry points, and symbol/import graphs to build a lightweight structural index.
-2. **Interactive Mermaid Architecture Map**
-   - Automatically synthesize layered system and module-dependency Mermaid diagrams linked directly to source directories and files.
-3. **Guided Source-Code Reading Roadmap**
-   - Generate a progressive reading path (*Entry Points → Core Domain Abstractions → Control/Data Flow → Edge Cases & Tests*) persisted inside `study_sessions` with completion tracking.
-4. **`file:line`-Cited SSE Study Assistant**
-   - Stream interactive codebase Q&A over Server-Sent Events (`/api/sessions/{id}/chat`), grounding every technical claim in verifiable `path/to/file.ext:L42-L68` citations.
-5. **`pgvector` Semantic Search & Hybrid Retrieval**
-   - Store embeddings for items, distilled `user_notes`, and indexed code chunks directly in PostgreSQL via `pgvector`, enabling hybrid BM25 + cosine-similarity retrieval across your entire knowledge base.
-6. **MCP Server Export**
-   - Expose Fathom's verified items, security verdicts, `user_notes`, and codebase study maps over the **Model Context Protocol (MCP)** so local coding agents (Claude Code, Codex, Cursor, Antigravity) can query your curated engineering memory directly.
+---
+
+## 6. Future Roadmap
+
+1. **Source Code Study Workbench** *(backed by `study_sessions`)*:
+   - Shallow-clone target GitHub repositories into isolated workspaces, parse directory trees & entry points, synthesize interactive Mermaid architecture maps, generate guided source-code reading roadmaps, and support `file:line`-cited SSE code Q&A.
+2. **`pgvector` Semantic Search & Hybrid Retrieval**:
+   - Index item summaries, `user_notes`, and digest highlights in PostgreSQL via `pgvector` for hybrid keyword + semantic search.
+3. **MCP Server Export**:
+   - Expose Fathom's curated signals, security verdicts, daily digests, and personal notes over the Model Context Protocol (MCP) for local coding agents.

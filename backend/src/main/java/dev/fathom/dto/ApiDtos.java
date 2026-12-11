@@ -107,7 +107,7 @@ public final class ApiDtos {
             String summaryMarkdown,
             int itemCount,
             int mustReadCount,
-            List<Map<String, Object>> topItemsJson,
+            List<Map<String, Object>> topItems,
             OffsetDateTime pushedAt,
             OffsetDateTime createdAt
     ) {

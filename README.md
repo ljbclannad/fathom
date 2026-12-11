@@ -1,13 +1,13 @@
 # Fathom
 
-**Signal, verified. Code, fathomed.**
+**Signal, verified. Feeds, distilled.**
 
-> A self-hosted technical intelligence & code deep-dive workbench for AI engineers — curate high-signal feeds, statically scan Agent Skills for security risks, verify hype vs. engineering substance, and distill durable study notes.
+> A self-hosted AI-powered RSS reader & developer signal platform — subscribe to engineering blogs, GitHub releases, Agent Skills, and Show HN via Auto-Probe or OPML 2.0; triage fast with unread counters and keyboard shortcuts; statically audit `SKILL.md` security risks; ask grounded AI questions; and deliver Daily Digests to Feishu, Slack, Discord, or custom webhooks.
 >
-> **中文简介**：Fathom 是一款面向 AI 工程师的自托管技术情报与代码深潜工作台。通过「发现（Discover）→ 深潜（Deep Dive）→ 沉淀（Distill）」闭环，聚合高质量开源与 AI 工程情报，对 Agent Skill 执行确定性安全扫描与 AI 信号评分，并支持公开只读展示 + 管理员鉴权模式及低成本混合云部署。
+> **中文简介**：Fathom 是一款面向 AI 与软件工程师的自托管 AI RSS 阅读器与技术情报工作台。支持博客地址自动探测 RSS/Atom、OPML 2.0 导入导出、未读统计与批量已读、紧凑/卡片双视图及键盘快捷键（`j/k/o/m/b//?`）、Agent Skill（`SKILL.md`）确定性安全扫描、文章 AI 问答、每日简报生成与飞书/Slack/Discord/Webhook 推送，并内置公开只读 + 管理员鉴权与低成本混合云部署方案。
 
 [![Java 21](https://img.shields.io/badge/Java-21%20Virtual%20Threads-orange?logo=openjdk)](https://openjdk.org/projects/jdk/21/)
-[![Spring Boot 3](https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?logo=springboot)](https://spring.io/projects/spring-boot)
+[![Spring Boot 3](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot)](https://spring.io/projects/spring-boot)
 [![PostgreSQL 16 + pgvector](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql)](https://github.com/pgvector/pgvector)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose%20Ready-2496ED?logo=docker)](./docker-compose.yml)
 [![Architecture Spec](https://img.shields.io/badge/Docs-SPEC.md-blue)](./SPEC.md)
@@ -16,34 +16,36 @@
 
 ## Why Fathom?
 
-Keeping up with AI agents, open-source tooling, and systems engineering has two painful failure modes:
-
-1. **High noise, zero verification**: Social feeds amplify hype demos and copy-pasted wrappers. Worse, **Agent Skills (`SKILL.md`, CLI hooks, MCP servers)** can carry hidden shell exfiltration or prompt-injection payloads.
-2. **Bookmarks without depth**: Saving links doesn't build engineering mastery. You need a calm workbench to track where a signal came from, scrutinize its technical merit, and distill lasting notes.
-
-Fathom solves this with a focused **Discover → Deep Dive → Distill** workflow—and ships ready to run locally with zero API keys or deploy publicly in minutes.
-
----
-
-## Built-in Starter Packs
-
-Out of the box (`FATHOM_SEED_DEMO=true`), Fathom seeds three opinionated Starter Packs:
-
-| Starter Pack | Focus |
-|---|---|
-| **AI Agent / Skill / Harness** | Autonomous coding agents, skill specs (`SKILL.md`), tool harnesses, MCP ecosystems, and agent orchestration patterns. |
-| **AI Engineering** | Context engineering, evals, structured outputs, inference optimization, retrieval architectures, and production LLM systems. |
-| **Show HN & OSS Design** | High-craft open-source launches, systems architecture deep dives, and notable Show HN engineering builds. |
+Traditional RSS readers drown you in unread counts with zero verification, while social feeds amplify hype demos and unvetted **Agent Skills (`SKILL.md`)**. Fathom combines the calm speed of a classic power-user RSS reader with deterministic security auditing and structured AI synthesis—and runs out of the box with **zero LLM API keys required**.
 
 ---
 
 ## Key Features
 
-- **Provenance Tracking & Deduplication**: Every ingested item records its origin feed, canonical URL, upstream metadata, and fetch timestamps so you always know *where* a signal came from.
-- **Deterministic Skill Security Scanner**: Static, prompt-injection-proof rule engine that inspects `SKILL.md` and code snippets for pipe-to-shell execution (`curl | sh`), secret/env exfiltration, prompt-injection directives, and destructive filesystem commands before you ever run a skill.
-- **AI Verification Scorecard (+ Zero-Key Fallback)**: Connects to any OpenAI-compatible endpoint (**DeepSeek, OpenAI, OpenRouter, or local Ollama**) to score novelty, engineering rigor, reproducibility, and hype-vs-substance. If `FATHOM_LLM_API_KEY` is left empty, Fathom automatically uses its built-in deterministic fallback analyzer.
-- **Public Read-Only + Admin Mode**: Share your curated Fathom instance publicly as a fast read-only portfolio/knowledge feed; unlock source management, manual sync, re-analysis, and note editing with `FATHOM_ADMIN_PASSWORD`.
-- **Phase 2 Ready**: Built on `pgvector`-enabled PostgreSQL 16 and SSE-ready Nginx proxying for upcoming Git repo indexing, interactive Mermaid architecture maps, `file:line`-cited study assistants, and MCP server export. See [SPEC.md](./SPEC.md) for the full technical design.
+### RSS Reader & Feed Management
+- **Smart Blog URL Auto-Probe**: Paste any blog homepage or feed URL (e.g., `https://simonwillison.net`); Fathom parses `<link rel="alternate">` tags and common feed paths, previews the latest entries, and subscribes in one click (`POST /api/sources/probe`).
+- **OPML 2.0 Import & Export**: Migrate effortlessly from Feedly, Inoreader, or NetNewsWire with automatic duplicate skipping (`POST /api/sources/opml/import`) and one-click OPML backup (`GET /api/sources/opml/export`).
+- **Sidebar Unread Stats & Batch Mark-Read**: Real-time unread counters across all signals, Starter Packs, and individual feeds (`GET /api/stats/summary`), plus scoped batch mark-read (`POST /api/items/mark-read`) and optional auto-mark-read on open.
+- **Compact & Card Views + Keyboard Shortcuts**: Switch seamlessly between high-density RSS rows and rich signal cards; triage hands-free with `j` / `k` (next/prev), `o` / `Enter` (open), `m` (toggle read), `b` (bookmark), `/` (search), and `?` (shortcuts help).
+
+### AI Verification, Skill Security & Digests
+- **Deterministic Skill & Security Scanner**: Prompt-injection-proof static rule engine inspecting `SKILL.md` and raw content for pipe-to-shell RCE (`curl | sh`, `wget | bash`), credential/env exfiltration, destructive `rm -rf`, obfuscated Base64 execution, and prompt-injection overrides.
+- **AI Verification Scorecard (+ Zero-Key Fallback)**: Connects to any OpenAI-compatible `/chat/completions` endpoint (**OpenAI, DeepSeek, OpenRouter, Gemini OpenAI endpoint, or local Ollama**) for structured `must_read` / `skim` / `skip` verdicts and 0–100 scores—falling back seamlessly to a deterministic heuristic analyzer when `FATHOM_LLM_API_KEY` is blank.
+- **Grounded Article & Repo Q&A**: Ask follow-up questions inside any item's reader panel (`POST /api/items/{id}/ask`), grounded in captured content, metadata, and `SKILL.md` (with deterministic extractive fallback when no LLM key is configured).
+- **Daily Digest & Multi-Channel Webhook Push**: Synthesize 24h or 7d editorial briefings (`GET /api/digests`, `POST /api/digests/generate`, plus optional cron scheduling) and push to **Feishu, Slack, Discord, or Generic JSON webhooks** with one-click test delivery (`/api/webhooks`).
+- **Public Read-Only + Admin Auth**: Visitors can browse feeds, scorecards, library notes, and daily digests freely; write operations, AI Q&A, source management, and webhook endpoints (`GET/POST/DELETE /api/webhooks`) require Admin Bearer JWT authentication via `POST /api/auth/login`.
+
+---
+
+## Built-in Starter Packs
+
+Out of the box (`FATHOM_SEED_DEMO=true`), Fathom seeds three curated Starter Packs and realistic sample signals + a sample Daily Digest:
+
+| Starter Pack (`pack_code`) | Focus |
+|---|---|
+| **AI Agent / Skill / Harness** (`ai_agent`) | Coding agents, portable `SKILL.md` modules, MCP servers, and official releases (`claude-code`, `skills`, `OpenHands`, `codex`, `cline`, `langgraph`). |
+| **AI Engineering** (`ai_engineering`) | Curated engineering blogs (Simon Willison, Lil'Log, Hamel Husain, Eugene Yan, Chip Huyen, Latent Space) and high-signal Hacker News threads. |
+| **Show HN & OSS Design** (`oss_design`) | Show HN developer launches and fast-growing open-source developer tools. |
 
 ---
 
@@ -67,28 +69,24 @@ docker compose up -d --build
 Once running:
 - **Web UI**: [http://localhost:3000](http://localhost:3000) (change via `FATHOM_PORT` in `.env`)
 - **Backend API**: [http://localhost:8080/api](http://localhost:8080/api)
-- **Swagger / OpenAPI**: [http://localhost:3000/swagger-ui/index.html](http://localhost:3000/swagger-ui/index.html)
-- **Default Admin Password**: `fathom-admin` (set `FATHOM_ADMIN_PASSWORD` in `.env` before exposing publicly)
+- **Swagger / OpenAPI**: [http://localhost:3000/swagger-ui.html](http://localhost:3000/swagger-ui.html)
+- **Default Admin Password**: `fathom-admin` (set `FATHOM_ADMIN_PASSWORD` and `FATHOM_AUTH_JWT_SECRET` in `.env` before exposing publicly)
 
 ---
 
 ### Option B: Local Development (Backend + Frontend)
 
-Prerequisites: **Java 21**, **Maven 3.9+**, **Node.js 22+**, and **PostgreSQL 16 (with `pgvector`)**.
+Prerequisites: **Java 21**, **Maven 3.6.3+ / 3.9+**, **Node.js 22+**, and **PostgreSQL 16 (with `pgvector`)**.
 
-1. **Start PostgreSQL only** (or point to your own Postgres / Neon / Supabase instance):
+1. **Start PostgreSQL only** (or point `SPRING_DATASOURCE_*` at Neon / Supabase):
    ```bash
    docker compose up -d postgres
    ```
 
-2. **Start the Spring Boot Backend**:
+2. **Start the Spring Boot Backend** (ensure JDK 21 is active):
    ```bash
    cd backend
-   # Load variables from root .env if desired, or export directly:
-   export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/fathom
-   export SPRING_DATASOURCE_USERNAME=fathom
-   export SPRING_DATASOURCE_PASSWORD=fathom
-   export FATHOM_ADMIN_PASSWORD=fathom-admin
+   # macOS with multiple JDKs: export JAVA_HOME=$(/usr/libexec/java_home -v 21)
    mvn spring-boot:run
    ```
 
@@ -98,12 +96,13 @@ Prerequisites: **Java 21**, **Maven 3.9+**, **Node.js 22+**, and **PostgreSQL 16
    npm install
    npm run dev
    ```
+   Open [http://localhost:5173](http://localhost:5173) (Vite automatically proxies `/api` to `http://localhost:8080`).
 
 ---
 
-### Option C: Hybrid Cloud Deployment (Near-Zero Cost Production)
+### Option C: Hybrid Cloud Deployment (Neon / Supabase + Cloudflare Pages + R2)
 
-Run Fathom as a fast public read-only site with minimal operational overhead using **Managed Postgres + Cloudflare's Free Tier**:
+Run Fathom as a fast public read-only showcase with near-zero cost:
 
 ```text
 [Visitor Browser]
@@ -117,75 +116,46 @@ Run Fathom as a fast public read-only site with minimal operational overhead usi
                                                                               └──▶ [Cloudflare R2 (Optional Snapshots)]
 ```
 
-1. **Database — Neon or Supabase (Free Tier, `pgvector` included)**:
-   - Create a Postgres database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and enable the `vector` extension (`CREATE EXTENSION IF NOT EXISTS vector;`).
-   - Copy the SSL JDBC connection string into `.env` (examples are pre-documented in [.env.example](./.env.example)):
-     ```dotenv
-     SPRING_DATASOURCE_URL=jdbc:postgresql://<host>/<db>?sslmode=require
-     SPRING_DATASOURCE_USERNAME=<user>
-     SPRING_DATASOURCE_PASSWORD=<password>
-     ```
-
+1. **Database — Neon or Supabase**:
+   - Create a PostgreSQL 16 database and set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD` in `.env` (SSL examples in [.env.example](./.env.example)).
 2. **Optional Object Storage — Cloudflare R2**:
-   - Create an R2 bucket (e.g., `fathom-snapshots`) and an R2 API token.
-   - Set `FATHOM_R2_ENABLED=true` along with `FATHOM_R2_ENDPOINT`, `FATHOM_R2_BUCKET`, `FATHOM_R2_ACCESS_KEY`, and `FATHOM_R2_SECRET_KEY` in `.env`.
-
+   - Set `FATHOM_R2_ENABLED=true` along with `FATHOM_R2_ENDPOINT`, `FATHOM_R2_BUCKET`, `FATHOM_R2_ACCESS_KEY`, and `FATHOM_R2_SECRET_KEY`.
 3. **Backend + Cloudflare Tunnel**:
-   - Set a strong `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET`, and include your Pages origin in `FATHOM_CORS_ALLOWED_ORIGINS` (e.g. `https://fathom.pages.dev`).
-   - Run the backend container on any lightweight VPS, homelab, or mini-PC (`JAVA_OPTS=-Xms256m -Xmx512m` fits comfortably in 768 MB RAM):
+   - Set a strong `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET`, and include your Pages URL in `FATHOM_CORS_ALLOWED_ORIGINS` (e.g. `https://fathom.pages.dev`).
+   - Run the backend container (`JAVA_OPTS=-Xms256m -Xmx512m` fits cleanly in 768 MB RAM):
      ```bash
      docker compose up -d --build --no-deps backend
      ```
-   - Expose port `8080` securely without opening firewall ports using `cloudflared` pointing `https://api.yourdomain.com` → `http://localhost:8080`.
-
+   - Point `cloudflared` from `https://api.yourdomain.com` → `http://localhost:8080`.
 4. **Frontend — Cloudflare Pages**:
-   - Connect your GitHub repository in **Cloudflare Pages**.
-   - **Root directory**: `frontend`
-   - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
+   - **Root directory**: `frontend` | **Build command**: `npm run build` | **Output directory**: `dist`
    - **Environment variable**: `VITE_API_BASE_URL=https://api.yourdomain.com/api`
-
----
-
-## Project Structure
-
-```text
-fathom/
-├── backend/                # Java 21 + Spring Boot 3 + MyBatis-Plus + Flyway API
-│   └── Dockerfile          # Multi-stage Maven -> Temurin 21 JRE image
-├── frontend/               # React + Vite SPA
-│   └── Dockerfile          # Multi-stage Node 22 -> Nginx 1.27 image
-├── docker/
-│   └── nginx.conf          # SPA routing, gzip, API & SSE-ready reverse proxy
-├── docker-compose.yml      # Full-stack self-host orchestration (pgvector + backend + frontend)
-├── .env.example            # Documented configuration template (Local / Neon / Supabase / LLM / R2)
-├── SPEC.md                 # Architecture specification, schema & Phase 2 roadmap
-└── README.md
-```
 
 ---
 
 ## Configuration Reference
 
-All runtime settings are documented with provider presets in [`.env.example`](./.env.example):
+All runtime variables and provider presets are documented in [`.env.example`](./.env.example):
 
 | Variable | Default | Description |
 |---|---|---|
 | `FATHOM_PORT` | `3000` | Host port mapped to Nginx frontend (`:80`) |
-| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/fathom` | JDBC URL (override for Neon / Supabase with SSL) |
-| `FATHOM_ADMIN_PASSWORD` | `fathom-admin` | Password unlocking admin mutations & curation (`POST /api/auth/login`) |
-| `FATHOM_AUTH_JWT_SECRET` | *(dev default)* | Secret key signing Admin HS256 JWT tokens (set a strong value in prod) |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/fathom` | PostgreSQL JDBC URL (works with local Docker, Neon, or Supabase) |
+| `FATHOM_ADMIN_PASSWORD` | `fathom-admin` | Password unlocking admin mutations (`POST /api/auth/login`) |
+| `FATHOM_AUTH_JWT_SECRET` | *(dev default)* | Secret signing Admin HS256 JWT tokens (set a 32+ char value in prod) |
 | `FATHOM_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` | Comma-separated allowed browser origins (add Cloudflare Pages domain) |
-| `FATHOM_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (DeepSeek / OpenAI / OpenRouter / Ollama) |
-| `FATHOM_LLM_API_KEY` | *(empty)* | API key; leave empty to use deterministic fallback analyzer |
+| `FATHOM_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (OpenAI / DeepSeek / OpenRouter / Ollama) |
+| `FATHOM_LLM_API_KEY` | *(empty)* | API key; leave empty for built-in deterministic fallback analyzer & Q&A |
 | `FATHOM_LLM_MODEL` | `gpt-4o-mini` | Target model ID |
 | `FATHOM_GITHUB_TOKEN` | *(empty)* | Optional GitHub PAT for higher API rate limits |
-| `FATHOM_SEED_DEMO` | `true` | Seed the 3 Starter Packs & sample items on first boot |
-| `FATHOM_R2_ENABLED` | `false` | Enable optional Cloudflare R2 object storage |
+| `FATHOM_SEED_DEMO` | `true` | Seed Starter Packs, sample items, and a sample Daily Digest on first boot |
+| `FATHOM_SCHEDULER_ENABLED` | `true` | Enable scheduled background feed collection (`FATHOM_SCHEDULER_CRON`) |
+| `FATHOM_DIGEST_ENABLED` | `false` | Enable scheduled daily digest generation (`FATHOM_DIGEST_CRON`, `FATHOM_DIGEST_HOURS`, `FATHOM_DIGEST_AUTO_PUSH`) |
+| `FATHOM_R2_ENABLED` | `false` | Enable optional Cloudflare R2 object storage for snapshots & exports |
 | `VITE_API_BASE_URL` | `/api` | Frontend API base URL (override for Cloudflare Pages) |
 
 ---
 
-## Documentation & Roadmap
+## Documentation & Future Roadmap
 
-- **[SPEC.md](./SPEC.md)** — Full Phase 1 architecture, database schema (`sources`, `items`, `item_analyses`, `user_notes`, `study_sessions`), deterministic skill security scanner rules, and the **Phase 2 Roadmap** (Git repo indexing, interactive Mermaid architecture maps, guided reading roadmaps, `file:line`-cited SSE study assistant, `pgvector` semantic search, and MCP server export).
+- **[SPEC.md](./SPEC.md)** — Complete architecture specification, Flyway database schema (`sources`, `items`, `item_analyses`, `user_notes`, `daily_digests`, `webhooks`, plus future `study_sessions`), API contract, deterministic security scanner rules, and **Future Roadmap** (interactive Source Code Study Workbench, `pgvector` semantic search, and MCP server export).

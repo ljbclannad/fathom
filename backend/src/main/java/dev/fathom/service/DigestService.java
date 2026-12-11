@@ -347,6 +347,7 @@ public class DigestService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("itemId", c.item().getId());
         map.put("title", c.item().getTitle());
+        map.put("canonicalUrl", c.item().getCanonicalUrl());
         map.put("url", c.item().getCanonicalUrl());
         map.put("packCode", c.packCode());
         map.put("sourceName", c.source() != null ? c.source().getName() : "Manual Ingest");
