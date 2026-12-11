@@ -25,6 +25,8 @@ export interface ItemListFilter {
   q?: string | null;
   bookmarkedOnly?: boolean;
   unreadOnly?: boolean;
+  days?: number | null;
+  excludeSkip?: boolean;
   sort?: string | null;
   limit?: number;
 }
@@ -192,6 +194,18 @@ export async function queryItemCards(
   if (verdict && verdict.toLowerCase() !== 'all') {
     const p = nextParam(verdict.toLowerCase());
     conditions.push(`a.id IS NOT NULL AND LOWER(a.verdict) = ${p}`);
+  }
+
+  if (filter.excludeSkip) {
+    conditions.push(`(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')`);
+  }
+
+  if (typeof filter.days === 'number' && Number.isSafeInteger(filter.days) && filter.days > 0) {
+    const safeDays = Math.min(filter.days, 36500);
+    const p = nextParam(safeDays);
+    conditions.push(
+      `COALESCE(i.published_at, i.fetched_at) >= NOW() - (${p}::int * INTERVAL '1 day')`
+    );
   }
 
   const riskLevel = filter.riskLevel?.trim();
@@ -376,7 +390,7 @@ function parseBoolParam(val: string | undefined): boolean {
   return val?.trim().toLowerCase() === 'true';
 }
 
-function parsePositiveInt(raw: string | undefined): number | null {
+export function parsePositiveInt(raw: string | undefined): number | null {
   if (!raw || !/^\d+$/.test(raw.trim())) {
     return null;
   }
@@ -392,6 +406,8 @@ itemRoutes.get('/', async (c) => {
 
   const sourceIdRaw = c.req.query('sourceId');
   const sourceId = sourceIdRaw ? parsePositiveInt(sourceIdRaw) : null;
+  const daysRaw = c.req.query('days');
+  const days = daysRaw ? parsePositiveInt(daysRaw) : null;
   const limitRaw = c.req.query('limit');
   const limit = limitRaw ? Number(limitRaw) : 100;
 
@@ -399,6 +415,7 @@ itemRoutes.get('/', async (c) => {
     parseBoolParam(c.req.query('bookmarked')) || parseBoolParam(c.req.query('bookmarkedOnly'));
   const unreadOnly =
     parseBoolParam(c.req.query('unread')) || parseBoolParam(c.req.query('unreadOnly'));
+  const excludeSkip = parseBoolParam(c.req.query('excludeSkip'));
 
   const cards = await queryItemCards(
     sql,
@@ -411,6 +428,8 @@ itemRoutes.get('/', async (c) => {
       q: c.req.query('q'),
       bookmarkedOnly,
       unreadOnly,
+      days,
+      excludeSkip,
       sort: c.req.query('sort'),
       limit: Number.isFinite(limit) ? limit : 100,
     },

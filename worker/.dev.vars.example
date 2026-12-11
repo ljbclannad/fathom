@@ -17,6 +17,7 @@ FATHOM_AUTH_JWT_SECRET=change-me-at-least-32-bytes-random-jwt-secret
 FATHOM_LLM_BASE_URL=https://api.deepseek.com/v1
 FATHOM_LLM_API_KEY=
 FATHOM_LLM_MODEL=deepseek-chat
+FATHOM_ANALYSIS_LANGUAGE=zh-CN
 
 # GitHub Personal Access Token (optional, raises GitHub API rate limits for collectors)
 FATHOM_GITHUB_TOKEN=

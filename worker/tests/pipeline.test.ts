@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   discoverFeedLinks,
   exportOpml,
@@ -11,9 +11,20 @@ import {
 import { parseDailyPapersResponse } from '../src/collectors/hfPapers';
 import { parseWebIndexHtml } from '../src/collectors/webIndex';
 import { parseAlgoliaResponse } from '../src/collectors/hn';
-import { canonicalizeUrl, extractRepoRef } from '../src/collectors/github';
+import {
+  canonicalizeUrl,
+  extractRepoRef,
+  isNoisyPrerelease,
+  parseGitHubReleases,
+} from '../src/collectors/github';
 import { scanSkillSecurity } from '../src/analyzer/securityScanner';
-import { analyzeItem, analyzeItemHeuristically } from '../src/analyzer/verifier';
+import {
+  analyzeItem,
+  analyzeItemHeuristically,
+  buildSystemPrompt,
+  normalizeAnalysisLanguage,
+} from '../src/analyzer/verifier';
+import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
 
 describe('RSS 2.0 & Atom 1.0 XML parsing', () => {
   it('parses RSS 2.0 feeds with CDATA, HTML stripping, dc:creator, and content:encoded', () => {
@@ -409,5 +420,199 @@ describe('Heuristic Verification Analyzer', () => {
     expect(fallbackResult.modelName).toBe('heuristic-v1');
     expect(fallbackResult.securityReport.risk_level).toBe('high');
     expect(fallbackResult.verdict).toBe('skip');
+  });
+
+  it('builds zh-CN system prompts by default and supports en override with identical JSON schema keys', async () => {
+    expect(normalizeAnalysisLanguage(undefined)).toBe('zh-CN');
+    expect(normalizeAnalysisLanguage('  ')).toBe('zh-CN');
+    expect(normalizeAnalysisLanguage('en')).toBe('en');
+
+    const zhPrompt = buildSystemPrompt();
+    expect(zhPrompt).toContain('Simplified Chinese');
+    expect(zhPrompt).toContain('简体中文');
+    expect(zhPrompt).toContain('SKILL.md');
+    expect(zhPrompt).toContain('MCP');
+    expect(zhPrompt).toContain('Worktree');
+    expect(zhPrompt).toContain('FlashMLA');
+    expect(zhPrompt).toContain('oneLiner');
+    expect(zhPrompt).toContain('highlights');
+    expect(zhPrompt).toContain('fitScenarios');
+    expect(zhPrompt).toContain('securitySummary');
+
+    const enPrompt = buildSystemPrompt('en');
+    expect(enPrompt).toContain('concise, natural technical English');
+    expect(enPrompt).not.toContain('简体中文');
+    expect(enPrompt).toContain('oneLiner');
+    expect(enPrompt).toContain('highlights');
+    expect(enPrompt).toContain('fitScenarios');
+
+    const zhDigestPrompt = buildDigestSystemPrompt();
+    expect(zhDigestPrompt).toContain('Simplified Chinese');
+    expect(zhDigestPrompt).toContain('简体中文');
+    expect(zhDigestPrompt).toContain('SKILL.md');
+    expect(zhDigestPrompt).toContain('FlashMLA');
+
+    const enDigestPrompt = buildDigestSystemPrompt('en');
+    expect(enDigestPrompt).toContain('concise technical English');
+    expect(enDigestPrompt).not.toContain('简体中文');
+
+    // Verify analyzeItem sends the zh-CN system prompt to the LLM endpoint by default
+    const capturedBodies: Array<{ messages?: Array<{ role: string; content: string }> }> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  oneLiner: '用于 Worktree 并行编码的 MCP 执行框架。',
+                  verdict: 'must_read',
+                  score: 88,
+                  highlights: ['原生支持 SKILL.md 权限隔离', 'FlashMLA 加速推理评测'],
+                  fitScenarios: '适合构建多 Agent 工程工具链的研发团队。',
+                  tags: ['mcp', 'agent-skills', 'harness'],
+                  securitySummary: '未发现高危命令或注入规则命中。',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    try {
+      const llmResult = await analyzeItem(
+        {
+          canonicalUrl: 'https://github.com/acme/mcp-worktree',
+          contentType: 'harness',
+          provenance: 'official',
+          title: 'MCP Worktree Harness',
+          author: 'acme',
+          rawSummary: 'Sandboxed MCP harness.',
+          rawContent: 'Detailed architecture notes.',
+          metadata: {},
+        },
+        scanSkillSecurity(null, '', false),
+        {
+          FATHOM_LLM_API_KEY: 'test-key',
+          FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
+          FATHOM_LLM_MODEL: 'deepseek-chat',
+        }
+      );
+
+      expect(llmResult.modelName).toBe('deepseek-chat');
+      expect(llmResult.oneLiner).toContain('MCP');
+      expect(capturedBodies).toHaveLength(1);
+      expect(capturedBodies[0].messages?.[0]?.content).toContain('简体中文');
+      expect(capturedBodies[0].messages?.[0]?.content).toContain('SKILL.md');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('GitHub Releases prerelease noise filtering', () => {
+  it('skips canary, nightly, alpha, snapshot, dev-N, short-body, and automated prereleases while keeping real releases', () => {
+    const ref = extractRepoRef('acme/agent-cli')!;
+    const substantiveNotes =
+      'Adds sandboxed MCP tool execution, Worktree parallel sessions, and 35% lower token overhead in long coding loops.';
+
+    expect(isNoisyPrerelease(false, 'v1.0.0-canary', 'Canary', '')).toBe(false);
+    expect(isNoisyPrerelease(true, 'v2.0.0-rc.1', 'RC 1', substantiveNotes)).toBe(false);
+    expect(isNoisyPrerelease(true, 'v2.0.0-canary.1', 'Release', substantiveNotes)).toBe(true);
+    expect(isNoisyPrerelease(true, 'v2.0.0-rc.1', 'Nightly Build', substantiveNotes)).toBe(true);
+    expect(isNoisyPrerelease(true, 'v2.0.0-alpha.2', 'Alpha', substantiveNotes)).toBe(true);
+    expect(isNoisyPrerelease(true, 'v2.0.0-snapshot', 'Snapshot', substantiveNotes)).toBe(true);
+    expect(isNoisyPrerelease(true, 'v2.0.0-dev-42', 'Dev', substantiveNotes)).toBe(true);
+    expect(isNoisyPrerelease(true, 'v2.0.0-rc.1', 'RC 1', 'Too short')).toBe(true);
+    expect(
+      isNoisyPrerelease(
+        true,
+        'v2.0.0-rc.1',
+        'RC 1',
+        'This is an automated canary package generated continuously from main branch commits.'
+      )
+    ).toBe(true);
+    expect(
+      isNoisyPrerelease(
+        true,
+        'v2.0.0-beta.1',
+        'Beta 1',
+        'Internal testing build pushed by release workflow for staging verification only.'
+      )
+    ).toBe(true);
+
+    const parsed = parseGitHubReleases(
+      [
+        {
+          draft: true,
+          prerelease: false,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-draft',
+          tag_name: 'v2.0.0-draft',
+          name: 'Draft',
+          body: substantiveNotes,
+        },
+        {
+          draft: false,
+          prerelease: true,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-canary.9',
+          tag_name: 'v2.0.0-canary.9',
+          name: 'Canary 9',
+          body: substantiveNotes,
+        },
+        {
+          draft: false,
+          prerelease: true,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-dev-123',
+          tag_name: 'v2.0.0-dev-123',
+          name: 'v2.0.0-dev-123',
+          body: substantiveNotes,
+        },
+        {
+          draft: false,
+          prerelease: true,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-rc.1',
+          tag_name: 'v2.0.0-rc.1',
+          name: 'v2.0.0-rc.1',
+          body: 'Short rc notes.',
+        },
+        {
+          draft: false,
+          prerelease: true,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-rc.2',
+          tag_name: 'v2.0.0-rc.2',
+          name: 'v2.0.0-rc.2',
+          body: 'This release is an Automated Canary build created by CI for internal validation.',
+        },
+        {
+          draft: false,
+          prerelease: true,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v2.0.0-rc.3',
+          tag_name: 'v2.0.0-rc.3',
+          name: 'v2.0.0 Release Candidate 3',
+          body: substantiveNotes,
+          author: { login: 'maintainer' },
+          published_at: '2026-12-11T03:00:00Z',
+        },
+        {
+          draft: false,
+          prerelease: false,
+          html_url: 'https://github.com/acme/agent-cli/releases/tag/v1.8.0',
+          tag_name: 'v1.8.0',
+          name: 'v1.8.0',
+          body: 'Stable minor release.',
+          author: { login: 'maintainer' },
+          published_at: '2026-12-10T12:00:00Z',
+        },
+      ],
+      ref
+    );
+
+    expect(parsed).toHaveLength(2);
+    expect(parsed.map((s) => s.metadata.release_tag)).toEqual(['v2.0.0-rc.3', 'v1.8.0']);
+    expect(parsed[0].metadata.prerelease).toBe(true);
+    expect(parsed[1].metadata.prerelease).toBe(false);
   });
 });

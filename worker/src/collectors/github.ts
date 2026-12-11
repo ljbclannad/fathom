@@ -31,6 +31,8 @@ export interface GitHubInspectionResult {
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'Fathom-Worker';
+const NOISY_PRERELEASE_PATTERN = /canary|nightly|alpha|snapshot|dev-\d+/i;
+const MIN_PRERELEASE_BODY_LENGTH = 60;
 
 const NON_REPO_ROOTS = new Set([
   'topics',
@@ -287,7 +289,7 @@ interface GitHubRepoApi {
   pushed_at?: string | null;
 }
 
-interface GitHubReleaseApi {
+export interface GitHubReleaseApi {
   draft?: boolean;
   prerelease?: boolean;
   html_url?: string;
@@ -296,6 +298,77 @@ interface GitHubReleaseApi {
   body?: string | null;
   author?: { login?: string } | null;
   published_at?: string | null;
+}
+
+export function isNoisyPrerelease(
+  prerelease: boolean,
+  tag: string | null | undefined,
+  title: string | null | undefined,
+  body: string | null | undefined
+): boolean {
+  if (!prerelease) {
+    return false;
+  }
+  const safeTag = tag ?? '';
+  const safeTitle = title ?? '';
+  if (NOISY_PRERELEASE_PATTERN.test(safeTag) || NOISY_PRERELEASE_PATTERN.test(safeTitle)) {
+    return true;
+  }
+  const trimmedBody = (body ?? '').trim();
+  if (trimmedBody.length < MIN_PRERELEASE_BODY_LENGTH) {
+    return true;
+  }
+  const lowerBody = trimmedBody.toLowerCase();
+  return lowerBody.includes('automated canary') || lowerBody.includes('internal testing build');
+}
+
+export function parseGitHubReleases(
+  releases: GitHubReleaseApi[] | null | undefined,
+  ref: RepoRef,
+  defaultContentType = 'harness',
+  provenance = 'official'
+): CollectedSignal[] {
+  if (!Array.isArray(releases)) {
+    return [];
+  }
+
+  const results: CollectedSignal[] = [];
+  for (const rel of releases) {
+    if (rel.draft) continue;
+    const htmlUrl = rel.html_url?.trim() ?? '';
+    if (!htmlUrl) continue;
+
+    const tag = rel.tag_name?.trim() ?? '';
+    const name = rel.name?.trim() ?? '';
+    const body = rel.body ?? '';
+    const prerelease = Boolean(rel.prerelease);
+    if (isNoisyPrerelease(prerelease, tag, name, body)) {
+      continue;
+    }
+
+    const author = rel.author?.login?.trim() || ref.owner;
+    const title = `${ref.fullName} ${name || tag}`.trim();
+
+    const metadata: Record<string, unknown> = {
+      repo_full_name: ref.fullName,
+      release_tag: tag,
+      prerelease,
+    };
+
+    results.push({
+      canonicalUrl: canonicalizeUrl(htmlUrl),
+      contentType: defaultContentType,
+      provenance,
+      title,
+      author,
+      rawSummary: firstParagraph(body),
+      rawContent: body,
+      metadata,
+      publishedAt: parseIsoOrNow(rel.published_at),
+    });
+  }
+
+  return results;
 }
 
 interface GitHubContentEntry {
@@ -391,42 +464,7 @@ export async function collectGitHubRelease(
     ref.repo
   )}/releases?per_page=${perPage}`;
   const releases = await fetchGitHubJsonStrict<GitHubReleaseApi[]>(url, env);
-  if (!Array.isArray(releases)) {
-    return [];
-  }
-
-  const results: CollectedSignal[] = [];
-  for (const rel of releases) {
-    if (rel.draft) continue;
-    const htmlUrl = rel.html_url?.trim() ?? '';
-    if (!htmlUrl) continue;
-
-    const tag = rel.tag_name?.trim() ?? '';
-    const name = rel.name?.trim() ?? '';
-    const body = rel.body ?? '';
-    const author = rel.author?.login?.trim() || ref.owner;
-    const title = `${ref.fullName} ${name || tag}`.trim();
-
-    const metadata: Record<string, unknown> = {
-      repo_full_name: ref.fullName,
-      release_tag: tag,
-      prerelease: Boolean(rel.prerelease),
-    };
-
-    results.push({
-      canonicalUrl: canonicalizeUrl(htmlUrl),
-      contentType: defaultContentType,
-      provenance,
-      title,
-      author,
-      rawSummary: firstParagraph(body),
-      rawContent: body,
-      metadata,
-      publishedAt: parseIsoOrNow(rel.published_at),
-    });
-  }
-
-  return results;
+  return parseGitHubReleases(releases, ref, defaultContentType, provenance);
 }
 
 async function findSkillMdInSkillsDir(

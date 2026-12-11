@@ -549,6 +549,36 @@ export function buildDeterministicDigestMarkdown(
   return `${lines.join('\n')}\n`;
 }
 
+export function buildDigestSystemPrompt(analysisLanguage?: string | null): string {
+  const normalizedLang = analysisLanguage?.trim() || 'zh-CN';
+  const lower = normalizedLang.toLowerCase();
+  if (lower.startsWith('zh')) {
+    return (
+      'You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest ' +
+      'in natural technical Simplified Chinese (简体中文) for staff engineers covering the provided signals. ' +
+      'Preserve original English technical nouns, identifiers, and proper names verbatim ' +
+      '(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). ' +
+      'Group into 必读精选 (Must-Read Highlights), 值得速览 (Notable Signals), and 关键趋势 (Key Themes). ' +
+      "Include markdown links to each item's URL and keep every bullet concrete."
+    );
+  }
+  if (lower.startsWith('en')) {
+    return (
+      'You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest ' +
+      'in concise technical English for staff engineers covering the provided signals. ' +
+      'Group into Must-Read Highlights, Notable Signals, and Key Themes. ' +
+      "Include markdown links to each item's URL and keep every bullet concrete."
+    );
+  }
+  return (
+    'You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest ' +
+    `in natural technical ${normalizedLang} for staff engineers covering the provided signals, ` +
+    'preserving original English technical nouns and framework/model names. ' +
+    'Group into Must-Read Highlights, Notable Signals, and Key Themes. ' +
+    "Include markdown links to each item's URL and keep every bullet concrete."
+  );
+}
+
 async function generateDigestMarkdownWithLlm(
   env: WorkerEnv,
   digestDate: string,
@@ -587,10 +617,7 @@ async function generateDigestMarkdownWithLlm(
       messages: [
         {
           role: 'system',
-          content:
-            'You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest ' +
-            'for staff engineers covering the provided signals. Group into Must-Read Highlights, Notable Signals, ' +
-            "and Key Themes. Include markdown links to each item's URL and keep every bullet concrete.",
+          content: buildDigestSystemPrompt(env.FATHOM_ANALYSIS_LANGUAGE),
         },
         {
           role: 'user',

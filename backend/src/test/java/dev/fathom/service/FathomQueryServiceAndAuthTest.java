@@ -309,6 +309,101 @@ class FathomQueryServiceAndAuthTest {
     }
 
     @Test
+    void filtersByTimeWindowDaysAndExcludeSkipHarmoniouslyWithExistingFilters() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity srcAgent = new SourceEntity();
+        srcAgent.setId(1L);
+        srcAgent.setPackCode("ai_agent");
+        srcAgent.setName("Agent Radar");
+
+        SourceEntity srcEng = new SourceEntity();
+        srcEng.setId(2L);
+        srcEng.setPackCode("ai_engineering");
+        srcEng.setName("AI Engineering");
+
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ItemEntity recentMustRead = new ItemEntity();
+        recentMustRead.setId(201L);
+        recentMustRead.setSourceId(1L);
+        recentMustRead.setContentType("skill");
+        recentMustRead.setTitle("Recent MCP Skill");
+        recentMustRead.setPublishedAt(now.minusHours(12));
+        recentMustRead.setFetchedAt(now.minusHours(11));
+
+        ItemEntity recentSkip = new ItemEntity();
+        recentSkip.setId(202L);
+        recentSkip.setSourceId(1L);
+        recentSkip.setContentType("article");
+        recentSkip.setTitle("Recent Corporate PR Fluff");
+        recentSkip.setPublishedAt(now.minusDays(1));
+        recentSkip.setFetchedAt(now.minusDays(1));
+
+        ItemEntity recentUnanalyzedFetchedFallback = new ItemEntity();
+        recentUnanalyzedFetchedFallback.setId(203L);
+        recentUnanalyzedFetchedFallback.setSourceId(2L);
+        recentUnanalyzedFetchedFallback.setContentType("article");
+        recentUnanalyzedFetchedFallback.setTitle("Fresh Unanalyzed Item");
+        recentUnanalyzedFetchedFallback.setPublishedAt(null);
+        recentUnanalyzedFetchedFallback.setFetchedAt(now.minusDays(2));
+
+        ItemEntity oldMustRead = new ItemEntity();
+        oldMustRead.setId(204L);
+        oldMustRead.setSourceId(1L);
+        oldMustRead.setContentType("harness");
+        oldMustRead.setTitle("Old Harness Deep Dive");
+        oldMustRead.setPublishedAt(now.minusDays(10));
+        oldMustRead.setFetchedAt(now.minusDays(10));
+
+        ItemAnalysisEntity aMustRead = new ItemAnalysisEntity();
+        aMustRead.setItemId(201L);
+        aMustRead.setVerdict("must_read");
+        aMustRead.setScore(91);
+
+        ItemAnalysisEntity aSkip = new ItemAnalysisEntity();
+        aSkip.setItemId(202L);
+        aSkip.setVerdict("skip");
+        aSkip.setScore(25);
+
+        ItemAnalysisEntity aOld = new ItemAnalysisEntity();
+        aOld.setItemId(204L);
+        aOld.setVerdict("must_read");
+        aOld.setScore(95);
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(srcAgent, srcEng));
+        when(itemMapper.selectList(any())).thenReturn(List.of(
+                recentMustRead,
+                recentSkip,
+                recentUnanalyzedFetchedFallback,
+                oldMustRead
+        ));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(aMustRead, aSkip, aOld));
+
+        // 1. Default (days=null, excludeSkip=false) returns all 4 items sorted by score
+        List<ItemCardDto> allItems = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "score", null, false);
+        assertThat(allItems).extracting(ItemCardDto::id).containsExactly(204L, 201L, 202L, 203L);
+
+        // 2. days=3 keeps items published or fetched within 3 days, excluding 10-day-old item
+        List<ItemCardDto> last3Days = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "score", 3, false);
+        assertThat(last3Days).extracting(ItemCardDto::id).containsExactly(201L, 202L, 203L);
+
+        // 3. Non-positive days (0, -7) are ignored gracefully
+        List<ItemCardDto> zeroDays = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "score", 0, false);
+        assertThat(zeroDays).hasSize(4);
+        List<ItemCardDto> negativeDays = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "score", -7, false);
+        assertThat(negativeDays).hasSize(4);
+
+        // 4. excludeSkip=true drops only verdict='skip', preserving must_read and unanalyzed items
+        List<ItemCardDto> noSkip = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "score", null, true);
+        assertThat(noSkip).extracting(ItemCardDto::id).containsExactly(204L, 201L, 203L);
+
+        // 5. Combined: pack=ai_agent + days=3 + excludeSkip=true + sort=latest
+        List<ItemCardDto> combined = service.listFeed("ai_agent", null, null, null, null, null, null, null, 50, null, "latest", 3, true);
+        assertThat(combined).extracting(ItemCardDto::id).containsExactly(201L);
+    }
+
+    @Test
     void enforcesRoleAuthorizationMatrixAcrossAnonymousUserAndAdmin() throws Exception {
         FathomProperties props = new FathomProperties();
         AdminTokenService tokenService = new AdminTokenService(props, new ObjectMapper());

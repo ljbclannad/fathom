@@ -43,13 +43,37 @@ public class ItemController {
             @RequestParam(required = false) Boolean bookmarkedOnly,
             @RequestParam(required = false) Boolean unread,
             @RequestParam(required = false) Boolean unreadOnly,
+            @RequestParam(required = false) String days,
+            @RequestParam(required = false) Boolean excludeSkip,
             @RequestParam(required = false, defaultValue = "score") String sort,
             @RequestParam(defaultValue = "100") int limit,
             HttpServletRequest request) {
         Boolean effectiveBookmarkedOnly = Boolean.TRUE.equals(bookmarkedOnly) || Boolean.TRUE.equals(bookmarked) ? Boolean.TRUE : null;
         Boolean effectiveUnreadOnly = Boolean.TRUE.equals(unreadOnly) || Boolean.TRUE.equals(unread) ? Boolean.TRUE : null;
+        Integer effectiveDays = parsePositiveInt(days);
+        Boolean effectiveExcludeSkip = Boolean.TRUE.equals(excludeSkip) ? Boolean.TRUE : null;
         Long userId = AuthContext.getUserId(request);
-        return queryService.listFeed(pack, sourceId, contentType, verdict, riskLevel, q, effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId, sort);
+        return queryService.listFeed(
+                pack, sourceId, contentType, verdict, riskLevel, q,
+                effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId, sort,
+                effectiveDays, effectiveExcludeSkip
+        );
+    }
+
+    static Integer parsePositiveInt(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.matches("\\d+")) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(trimmed);
+            return parsed > 0 ? parsed : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @PostMapping("/mark-read")

@@ -12,6 +12,7 @@ import java.util.Set;
 public class FathomProperties {
 
     private boolean seedDemo = true;
+    private String analysisLanguage = "zh-CN";
     private Auth auth = new Auth();
     private Llm llm = new Llm();
     private Github github = new Github();
@@ -27,6 +28,22 @@ public class FathomProperties {
 
     public void setSeedDemo(boolean seedDemo) {
         this.seedDemo = seedDemo;
+    }
+
+    public String getAnalysisLanguage() {
+        return (analysisLanguage == null || analysisLanguage.isBlank()) ? "zh-CN" : analysisLanguage.trim();
+    }
+
+    public void setAnalysisLanguage(String analysisLanguage) {
+        this.analysisLanguage = (analysisLanguage == null || analysisLanguage.isBlank()) ? "zh-CN" : analysisLanguage.trim();
+    }
+
+    public boolean isChineseAnalysisLanguage() {
+        return getAnalysisLanguage().toLowerCase(Locale.ROOT).startsWith("zh");
+    }
+
+    public boolean isEnglishAnalysisLanguage() {
+        return getAnalysisLanguage().toLowerCase(Locale.ROOT).startsWith("en");
     }
 
     public Auth getAuth() {

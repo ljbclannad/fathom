@@ -373,16 +373,42 @@ export function analyzeItemHeuristically(
   };
 }
 
-function buildSystemPrompt(): string {
+export const DEFAULT_ANALYSIS_LANGUAGE = 'zh-CN';
+
+export function normalizeAnalysisLanguage(raw?: string | null): string {
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : DEFAULT_ANALYSIS_LANGUAGE;
+}
+
+export function buildSystemPrompt(analysisLanguage?: string | null): string {
+  const normalizedLang = normalizeAnalysisLanguage(analysisLanguage);
+  const lower = normalizedLang.toLowerCase();
+  let languageInstruction: string;
+  if (lower.startsWith('zh')) {
+    languageInstruction =
+      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in crisp, natural technical ' +
+      'Simplified Chinese (简体中文) tailored for staff engineers. Preserve original English technical nouns, ' +
+      'identifiers, and proper names verbatim (e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). ' +
+      "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
+  } else if (lower.startsWith('en')) {
+    languageInstruction =
+      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in concise, natural technical English. ';
+  } else {
+    languageInstruction =
+      `Output language: Write \`oneLiner\`, \`highlights\`, \`fitScenarios\`, and \`securitySummary\` in crisp, natural technical ${normalizedLang} ` +
+      'while preserving original English technical nouns and framework/model names. ';
+  }
+
   return (
     'You are Fathom, a rigorous staff-engineer signal verification analyst. ' +
     'Evaluate technical depth, real-world engineering leverage, and security hygiene. ' +
-    "Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, " +
+    'Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, ' +
     "funding/office press releases, or event-only recaps from AI lab blogs LOW (verdict 'skip', score < 45) " +
     'when they lack concrete engineering substance. ' +
     'Boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, ' +
-    "Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers " +
+    'Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers ' +
     "(verdict 'must_read', score >= 80). " +
+    languageInstruction +
     "Return ONLY valid JSON with keys: oneLiner (string), verdict ('must_read'|'skim'|'skip'), " +
     'score (int 0-100), highlights (array of 3-4 concise strings), fitScenarios (string), ' +
     'tags (array of 3-5 lowercase tags), securitySummary (string).'
@@ -432,6 +458,7 @@ export async function analyzeItem(
 
   const baseUrl = (env?.FATHOM_LLM_BASE_URL?.trim() || DEFAULT_LLM_BASE_URL).replace(/\/+$/, '');
   const model = env?.FATHOM_LLM_MODEL?.trim() || DEFAULT_LLM_MODEL;
+  const analysisLanguage = normalizeAnalysisLanguage(env?.FATHOM_ANALYSIS_LANGUAGE);
 
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
@@ -445,7 +472,7 @@ export async function analyzeItem(
         temperature: 0.2,
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: buildSystemPrompt() },
+          { role: 'system', content: buildSystemPrompt(analysisLanguage) },
           { role: 'user', content: buildUserPrompt(item, securityReport) },
         ],
       }),
@@ -488,10 +515,11 @@ export async function analyzeItem(
     }
 
     const rawFit = parsed.fitScenarios ?? parsed.fit_scenarios;
+    const defaultFitScenarios = analysisLanguage.toLowerCase().startsWith('en')
+      ? 'Useful for engineers evaluating tooling and patterns in this domain.'
+      : '适合评估该领域工程工具与架构实践的研发工程师参考。';
     const fitScenarios =
-      typeof rawFit === 'string' && rawFit.trim()
-        ? rawFit.trim()
-        : 'Useful for engineers evaluating tooling and patterns in this domain.';
+      typeof rawFit === 'string' && rawFit.trim() ? rawFit.trim() : defaultFitScenarios;
 
     const tags = Array.isArray(parsed.tags)
       ? parsed.tags

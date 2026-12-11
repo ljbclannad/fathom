@@ -52,6 +52,7 @@ fathom:
       callback-url: ${FATHOM_GITHUB_OAUTH_CALLBACK_URL:http://localhost:3000/api/auth/github/callback}
       admin-logins: ${FATHOM_ADMIN_GITHUB_LOGINS:}
   seed-demo: ${FATHOM_SEED_DEMO:true}
+  analysis-language: ${FATHOM_ANALYSIS_LANGUAGE:zh-CN}
   llm:
     base-url: ${FATHOM_LLM_BASE_URL:https://api.openai.com/v1}
     api-key: ${FATHOM_LLM_API_KEY:}

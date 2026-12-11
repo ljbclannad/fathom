@@ -162,4 +162,46 @@ class FallbackVerificationAnalyzerTest {
                 .containsIgnoringCase("System Cards")
                 .containsIgnoringCase("must_read");
     }
+
+    @Test
+    void llmSystemPromptDefaultsToSimplifiedChineseAndSupportsEnglishOverrideWithIdenticalSchemaKeys() {
+        FathomProperties defaultProps = new FathomProperties();
+        assertThat(defaultProps.getAnalysisLanguage()).isEqualTo("zh-CN");
+
+        VerificationAnalyzer zhAnalyzer = new VerificationAnalyzer(
+                defaultProps, RestClient.builder().build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        String zhPrompt = zhAnalyzer.buildSystemPrompt();
+
+        assertThat(zhPrompt)
+                .contains("Simplified Chinese")
+                .contains("简体中文")
+                .contains("SKILL.md")
+                .contains("MCP")
+                .contains("Worktree")
+                .contains("FlashMLA")
+                .contains("one_liner")
+                .contains("highlights")
+                .contains("fit_scenarios")
+                .contains("verdict")
+                .contains("score")
+                .contains("tags");
+
+        FathomProperties enProps = new FathomProperties();
+        enProps.setAnalysisLanguage("en");
+        VerificationAnalyzer enAnalyzer = new VerificationAnalyzer(
+                enProps, RestClient.builder().build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        String enPrompt = enAnalyzer.buildSystemPrompt();
+
+        assertThat(enPrompt)
+                .containsIgnoringCase("concise, natural technical English")
+                .doesNotContain("简体中文")
+                .contains("one_liner")
+                .contains("highlights")
+                .contains("fit_scenarios")
+                .contains("verdict")
+                .contains("score")
+                .contains("tags");
+    }
 }

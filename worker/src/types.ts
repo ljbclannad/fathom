@@ -7,6 +7,7 @@ export interface WorkerEnv {
   FATHOM_LLM_BASE_URL?: string;
   FATHOM_LLM_API_KEY?: string;
   FATHOM_LLM_MODEL?: string;
+  FATHOM_ANALYSIS_LANGUAGE?: string;
   FATHOM_DIGEST_HOURS?: string;
   FATHOM_CRON_BATCH_SIZE?: string;
   FATHOM_GITHUB_TOKEN?: string;

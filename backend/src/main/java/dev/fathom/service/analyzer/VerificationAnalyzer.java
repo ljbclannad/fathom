@@ -225,7 +225,11 @@ public class VerificationAnalyzer {
             highlights.add(analysis.getOneLiner());
         }
         analysis.setHighlightsJson(highlights);
-        analysis.setFitScenarios(parsed.path("fit_scenarios").asText("Useful for engineers evaluating tooling and patterns in this domain."));
+        String defaultFitScenarios = isEnglishLanguage(properties.getAnalysisLanguage())
+                ? "Useful for engineers evaluating tooling and patterns in this domain."
+                : "适合评估该领域工程工具与架构实践的研发工程师参考。";
+        String fitScenarios = parsed.path("fit_scenarios").asText("");
+        analysis.setFitScenarios(fitScenarios.isBlank() ? defaultFitScenarios : fitScenarios);
 
         List<String> tags = new ArrayList<>();
         if (parsed.path("tags").isArray()) {
@@ -241,6 +245,26 @@ public class VerificationAnalyzer {
     }
 
     String buildSystemPrompt() {
+        return buildSystemPrompt(properties.getAnalysisLanguage());
+    }
+
+    String buildSystemPrompt(String analysisLanguage) {
+        String normalizedLang = normalizeAnalysisLanguage(analysisLanguage);
+        String languageInstruction;
+        if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("zh")) {
+            languageInstruction =
+                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
+                    "Simplified Chinese (简体中文) tailored for staff engineers. Preserve original English technical nouns, " +
+                    "identifiers, and proper names verbatim (e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). " +
+                    "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
+        } else if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("en")) {
+            languageInstruction =
+                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in concise, natural technical English. ";
+        } else {
+            languageInstruction =
+                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
+                    normalizedLang + " while preserving original English technical nouns and framework/model names. ";
+        }
         return "You are Fathom, a rigorous staff-engineer signal verification analyst. " +
                 "Evaluate technical depth, real-world engineering leverage, and security hygiene. " +
                 "Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, " +
@@ -249,8 +273,17 @@ public class VerificationAnalyzer {
                 "Boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, " +
                 "Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers " +
                 "(verdict 'must_read', score >= 80). " +
+                languageInstruction +
                 "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
                 "score (int 0-100), highlights (array of 3-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+    }
+
+    private static String normalizeAnalysisLanguage(String language) {
+        return (language == null || language.isBlank()) ? "zh-CN" : language.trim();
+    }
+
+    private static boolean isEnglishLanguage(String language) {
+        return normalizeAnalysisLanguage(language).toLowerCase(Locale.ROOT).startsWith("en");
     }
 
     String buildPrompt(ItemEntity item, SecurityReport securityReport) {

@@ -324,10 +324,7 @@ public class DigestService {
         body.put("model", properties.getLlm().getModel());
         body.put("temperature", 0.3);
         body.put("messages", List.of(
-                Map.of("role", "system", "content",
-                        "You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest " +
-                        "for staff engineers covering the provided signals. Group into Must-Read Highlights, Notable Signals, " +
-                        "and Key Themes. Include markdown links to each item's URL and keep every bullet concrete."),
+                Map.of("role", "system", "content", buildDigestSystemPrompt()),
                 Map.of("role", "user", "content", context.toString())
         ));
 
@@ -341,6 +338,35 @@ public class DigestService {
 
         String content = response != null ? response.path("choices").path(0).path("message").path("content").asText("") : "";
         return content.trim();
+    }
+
+    String buildDigestSystemPrompt() {
+        return buildDigestSystemPrompt(properties.getAnalysisLanguage());
+    }
+
+    String buildDigestSystemPrompt(String analysisLanguage) {
+        String normalizedLang = (analysisLanguage == null || analysisLanguage.isBlank())
+                ? "zh-CN"
+                : analysisLanguage.trim();
+        if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("zh")) {
+            return "You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest " +
+                    "in natural technical Simplified Chinese (简体中文) for staff engineers covering the provided signals. " +
+                    "Preserve original English technical nouns, identifiers, and proper names verbatim " +
+                    "(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). " +
+                    "Group into 必读精选 (Must-Read Highlights), 值得速览 (Notable Signals), and 关键趋势 (Key Themes). " +
+                    "Include markdown links to each item's URL and keep every bullet concrete.";
+        }
+        if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("en")) {
+            return "You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest " +
+                    "in concise technical English for staff engineers covering the provided signals. " +
+                    "Group into Must-Read Highlights, Notable Signals, and Key Themes. " +
+                    "Include markdown links to each item's URL and keep every bullet concrete.";
+        }
+        return "You are Fathom, an engineering signal curator. Write a crisp, scannable Markdown daily digest " +
+                "in natural technical " + normalizedLang + " for staff engineers covering the provided signals, " +
+                "preserving original English technical nouns and framework/model names. " +
+                "Group into Must-Read Highlights, Notable Signals, and Key Themes. " +
+                "Include markdown links to each item's URL and keep every bullet concrete.";
     }
 
     private Map<String, Object> toTopItemMap(DigestCandidate c) {

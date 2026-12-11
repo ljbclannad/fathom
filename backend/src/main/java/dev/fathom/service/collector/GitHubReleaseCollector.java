@@ -10,9 +10,14 @@ import org.springframework.web.client.RestClient;
 
 import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @Component
 public class GitHubReleaseCollector implements SignalCollector {
+
+    private static final Pattern NOISY_PRERELEASE_PATTERN =
+            Pattern.compile("canary|nightly|alpha|snapshot|dev-\\d+", Pattern.CASE_INSENSITIVE);
+    private static final int MIN_PRERELEASE_BODY_LENGTH = 60;
 
     private final RestClient restClient;
     private final FathomProperties properties;
@@ -52,6 +57,13 @@ public class GitHubReleaseCollector implements SignalCollector {
         }
 
         JsonNode releases = req.retrieve().body(JsonNode.class);
+        return parseReleases(releases, ref, defaultContentType, provenance);
+    }
+
+    List<CollectedSignal> parseReleases(JsonNode releases,
+                                        GitHubUrlCanonicalizer.RepoRef ref,
+                                        String defaultContentType,
+                                        String provenance) {
         if (releases == null || !releases.isArray()) {
             return List.of();
         }
@@ -68,13 +80,17 @@ public class GitHubReleaseCollector implements SignalCollector {
             String tag = rel.path("tag_name").asText("");
             String name = rel.path("name").asText("");
             String body = rel.path("body").asText("");
+            boolean prerelease = rel.path("prerelease").asBoolean(false);
+            if (isNoisyPrerelease(prerelease, tag, name, body)) {
+                continue;
+            }
             String author = rel.path("author").path("login").asText(ref.owner());
             String title = ref.fullName() + " " + (name.isBlank() ? tag : name);
 
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("repo_full_name", ref.fullName());
             meta.put("release_tag", tag);
-            meta.put("prerelease", rel.path("prerelease").asBoolean(false));
+            meta.put("prerelease", prerelease);
 
             OffsetDateTime publishedAt = parseTime(rel.path("published_at").asText(""));
 
@@ -91,6 +107,24 @@ public class GitHubReleaseCollector implements SignalCollector {
             ));
         }
         return results;
+    }
+
+    static boolean isNoisyPrerelease(boolean prerelease, String tag, String title, String body) {
+        if (!prerelease) {
+            return false;
+        }
+        String safeTag = tag == null ? "" : tag;
+        String safeTitle = title == null ? "" : title;
+        if (NOISY_PRERELEASE_PATTERN.matcher(safeTag).find()
+                || NOISY_PRERELEASE_PATTERN.matcher(safeTitle).find()) {
+            return true;
+        }
+        String trimmedBody = body == null ? "" : body.trim();
+        if (trimmedBody.length() < MIN_PRERELEASE_BODY_LENGTH) {
+            return true;
+        }
+        String lowerBody = trimmedBody.toLowerCase(Locale.ROOT);
+        return lowerBody.contains("automated canary") || lowerBody.contains("internal testing build");
     }
 
     private String firstParagraph(String body) {

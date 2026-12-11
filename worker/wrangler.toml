@@ -15,5 +15,6 @@ crons = ["*/30 * * * *"]
 [vars]
 FATHOM_LLM_BASE_URL = "https://api.deepseek.com/v1"
 FATHOM_LLM_MODEL = "deepseek-chat"
+FATHOM_ANALYSIS_LANGUAGE = "zh-CN"
 FATHOM_DIGEST_HOURS = "24"
 FATHOM_CRON_BATCH_SIZE = "6"

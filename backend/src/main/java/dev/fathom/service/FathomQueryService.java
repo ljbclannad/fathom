@@ -91,6 +91,22 @@ public class FathomQueryService {
                                       int limit,
                                       Long userId,
                                       String sort) {
+        return listFeed(packCode, sourceId, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit, userId, sort, null, null);
+    }
+
+    public List<ItemCardDto> listFeed(String packCode,
+                                      Long sourceId,
+                                      String contentType,
+                                      String verdict,
+                                      String riskLevel,
+                                      String query,
+                                      Boolean bookmarkedOnly,
+                                      Boolean unreadOnly,
+                                      int limit,
+                                      Long userId,
+                                      String sort,
+                                      Integer days,
+                                      Boolean excludeSkip) {
         if (userId == null && Boolean.TRUE.equals(bookmarkedOnly)) {
             return List.of();
         }
@@ -111,6 +127,10 @@ public class FathomQueryService {
 
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         int max = limit <= 0 ? 100 : Math.min(limit, 300);
+        OffsetDateTime cutoff = (days != null && days > 0)
+                ? OffsetDateTime.now().minusDays(Math.min(days, 36500))
+                : null;
+        boolean hideSkip = Boolean.TRUE.equals(excludeSkip);
 
         List<ItemCardDto> result = new ArrayList<>();
         for (ItemEntity item : items) {
@@ -122,6 +142,12 @@ public class FathomQueryService {
                     ? source.getPackCode()
                     : String.valueOf(item.getMetadataJson().getOrDefault("pack_code", "ai_agent"));
 
+            if (cutoff != null) {
+                OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+                if (effectiveTime == null || effectiveTime.isBefore(cutoff)) {
+                    continue;
+                }
+            }
             if (packCode != null && !packCode.isBlank() && !"all".equalsIgnoreCase(packCode)
                     && !packCode.equalsIgnoreCase(itemPack)) {
                 continue;
@@ -137,6 +163,9 @@ public class FathomQueryService {
                 if (analysis == null || !verdict.equalsIgnoreCase(analysis.getVerdict())) {
                     continue;
                 }
+            }
+            if (hideSkip && analysis != null && "skip".equalsIgnoreCase(analysis.getVerdict())) {
+                continue;
             }
             if (riskLevel != null && !riskLevel.isBlank() && !"all".equalsIgnoreCase(riskLevel)) {
                 SecurityReport sr = analysis != null ? analysis.getSecurityReportJson() : null;

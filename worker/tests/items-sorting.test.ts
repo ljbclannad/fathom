@@ -3,6 +3,7 @@ import type { SqlClient } from '../src/db';
 import {
   buildItemOrderByClause,
   normalizeItemSort,
+  parsePositiveInt,
   queryItemCards,
 } from '../src/routes/items';
 
@@ -74,17 +75,36 @@ function makeRow(overrides: Partial<MockRow> & { id: number; title: string }): M
 function createSortingMockSql(dataset: MockRow[]): {
   sql: SqlClient;
   capturedQueries: string[];
+  capturedParams: unknown[][];
 } {
   const capturedQueries: string[] = [];
+  const capturedParams: unknown[][] = [];
 
-  const query = vi.fn(async (queryText: string) => {
+  const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
     capturedQueries.push(queryText);
-    const rows = [...dataset];
+    capturedParams.push(params);
+    let rows = [...dataset];
 
     const effectiveTs = (row: MockRow) =>
       new Date(row.published_at ?? row.fetched_at).getTime();
     const effectiveScore = (row: MockRow) =>
       row.analysis_id === null || row.score === null ? 0 : row.score;
+
+    if (queryText.includes("LOWER(a.verdict) <> 'skip'")) {
+      rows = rows.filter(
+        (row) => row.analysis_id === null || row.verdict === null || row.verdict.toLowerCase() !== 'skip'
+      );
+    }
+
+    const daysMatch = queryText.match(
+      /COALESCE\(i\.published_at, i\.fetched_at\) >= NOW\(\) - \(\$(\d+)::int \* INTERVAL '1 day'\)/
+    );
+    if (daysMatch) {
+      const paramIdx = Number(daysMatch[1]) - 1;
+      const days = Number(params[paramIdx]);
+      const cutoff = Date.now() - days * 86_400_000;
+      rows = rows.filter((row) => effectiveTs(row) >= cutoff);
+    }
 
     if (
       queryText.includes(
@@ -116,7 +136,7 @@ function createSortingMockSql(dataset: MockRow[]): {
   });
 
   const sql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-  return { sql, capturedQueries };
+  return { sql, capturedQueries, capturedParams };
 }
 
 describe('worker feed sorting (score default vs latest)', () => {
@@ -233,5 +253,113 @@ describe('worker feed sorting (score default vs latest)', () => {
     expect(capturedQueries[0]).toContain(
       'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
     );
+  });
+});
+
+describe('worker feed filtering (days time-window & excludeSkip)', () => {
+  it('parses valid positive days and ignores invalid or non-positive values', () => {
+    expect(parsePositiveInt('1')).toBe(1);
+    expect(parsePositiveInt(' 7 ')).toBe(7);
+    expect(parsePositiveInt('30')).toBe(30);
+    expect(parsePositiveInt('0')).toBeNull();
+    expect(parsePositiveInt('-5')).toBeNull();
+    expect(parsePositiveInt('abc')).toBeNull();
+    expect(parsePositiveInt('3.5')).toBeNull();
+    expect(parsePositiveInt('')).toBeNull();
+    expect(parsePositiveInt(undefined)).toBeNull();
+  });
+
+  it('filters by days window and excludeSkip while preserving unanalyzed items and backward compatibility', async () => {
+    const now = Date.now();
+    const isoAgo = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+
+    const dataset: MockRow[] = [
+      makeRow({
+        id: 10,
+        title: 'Recent must-read',
+        verdict: 'must_read',
+        score: 92,
+        published_at: isoAgo(12),
+        fetched_at: isoAgo(11),
+      }),
+      makeRow({
+        id: 11,
+        title: 'Recent skip PR noise',
+        verdict: 'skip',
+        score: 25,
+        published_at: isoAgo(24),
+        fetched_at: isoAgo(24),
+      }),
+      makeRow({
+        id: 12,
+        title: 'Recent unanalyzed fallback to fetched_at',
+        analysis_id: null,
+        verdict: null,
+        score: null,
+        published_at: null,
+        fetched_at: isoAgo(36),
+      }),
+      makeRow({
+        id: 13,
+        title: 'Old must-read outside 3d window',
+        verdict: 'must_read',
+        score: 96,
+        published_at: isoAgo(10 * 24),
+        fetched_at: isoAgo(10 * 24),
+      }),
+    ];
+
+    const { sql, capturedQueries, capturedParams } = createSortingMockSql(dataset);
+
+    // 1. Default omits days and excludeSkip (full backward compatibility)
+    const allCards = await queryItemCards(sql, {}, null);
+    expect(allCards.map((c) => c.id)).toEqual([13, 10, 11, 12]);
+    expect(capturedQueries[0]).not.toContain('INTERVAL');
+    expect(capturedQueries[0]).not.toContain("<> 'skip'");
+
+    // 2. days=3 filters using COALESCE(published_at, fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')
+    const recentCards = await queryItemCards(sql, { days: 3 }, null);
+    expect(recentCards.map((c) => c.id)).toEqual([10, 11, 12]);
+    expect(capturedQueries[1]).toContain(
+      "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')"
+    );
+    expect(capturedParams[1]).toEqual([3, 100]);
+
+    // 3. Invalid/non-positive days values are ignored gracefully
+    const invalidDaysCards = await queryItemCards(sql, { days: 0 }, null);
+    expect(invalidDaysCards).toHaveLength(4);
+    expect(capturedQueries[2]).not.toContain('INTERVAL');
+
+    const negativeDaysCards = await queryItemCards(sql, { days: -7 }, null);
+    expect(negativeDaysCards).toHaveLength(4);
+    expect(capturedQueries[3]).not.toContain('INTERVAL');
+
+    // 4. excludeSkip=true excludes only verdict='skip' while keeping must_read and unanalyzed items
+    const noSkipCards = await queryItemCards(sql, { excludeSkip: true }, null);
+    expect(noSkipCards.map((c) => c.id)).toEqual([13, 10, 12]);
+    expect(capturedQueries[4]).toContain(
+      "(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')"
+    );
+
+    // 5. Combined days=3 + excludeSkip=true + pack + sort=latest works harmoniously
+    const combinedCards = await queryItemCards(
+      sql,
+      { pack: 'ai_engineering', days: 3, excludeSkip: true, sort: 'latest' },
+      null
+    );
+    expect(combinedCards.map((c) => c.id)).toEqual([10, 12]);
+    expect(capturedQueries[5]).toContain(
+      "LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = $1"
+    );
+    expect(capturedQueries[5]).toContain(
+      "(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')"
+    );
+    expect(capturedQueries[5]).toContain(
+      "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($2::int * INTERVAL '1 day')"
+    );
+    expect(capturedQueries[5]).toContain(
+      'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
+    );
+    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 100]);
   });
 });

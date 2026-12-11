@@ -173,4 +173,30 @@ class DigestAndWebhookServiceTest {
         assertThat(webhook.getLastPushedAt()).isNotNull();
         verify(webhookMapper).updateById(webhook);
     }
+
+    @Test
+    void digestSystemPromptRespectsAnalysisLanguageDefaultZhCnAndEnglishOverride() {
+        FathomProperties props = new FathomProperties();
+        WebhookService webhookService = new WebhookService(webhookMapper, new ObjectMapper(),
+                (uri, json) -> new WebhookService.HttpPostResult(true, 200, "ok"));
+        DigestService digestService = new DigestService(
+                props, dailyDigestMapper, itemMapper, analysisMapper, sourceMapper, webhookService, RestClient.builder().build()
+        );
+
+        String zhPrompt = digestService.buildDigestSystemPrompt();
+        assertThat(zhPrompt)
+                .contains("Simplified Chinese")
+                .contains("简体中文")
+                .contains("SKILL.md")
+                .contains("MCP")
+                .contains("Worktree")
+                .contains("FlashMLA");
+
+        props.setAnalysisLanguage("en");
+        String enPrompt = digestService.buildDigestSystemPrompt();
+        assertThat(enPrompt)
+                .containsIgnoringCase("concise technical English")
+                .doesNotContain("简体中文")
+                .contains("Must-Read Highlights");
+    }
 }
