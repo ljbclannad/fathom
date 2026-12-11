@@ -62,6 +62,18 @@ public class FathomQueryService {
                                       Boolean bookmarkedOnly,
                                       Boolean unreadOnly,
                                       int limit) {
+        return listFeed(packCode, null, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit);
+    }
+
+    public List<ItemCardDto> listFeed(String packCode,
+                                      Long sourceId,
+                                      String contentType,
+                                      String verdict,
+                                      String riskLevel,
+                                      String query,
+                                      Boolean bookmarkedOnly,
+                                      Boolean unreadOnly,
+                                      int limit) {
         List<ItemEntity> items = itemMapper.selectList(
                 new LambdaQueryWrapper<ItemEntity>()
                         .orderByDesc(ItemEntity::getPublishedAt)
@@ -93,6 +105,9 @@ public class FathomQueryService {
 
             if (packCode != null && !packCode.isBlank() && !"all".equalsIgnoreCase(packCode)
                     && !packCode.equalsIgnoreCase(itemPack)) {
+                continue;
+            }
+            if (sourceId != null && !sourceId.equals(item.getSourceId())) {
                 continue;
             }
             if (contentType != null && !contentType.isBlank() && !"all".equalsIgnoreCase(contentType)
@@ -173,6 +188,172 @@ public class FathomQueryService {
             noteMapper.updateById(existing);
             return NoteDto.from(existing);
         }
+    }
+
+    public StatsSummaryDto getStatsSummary() {
+        List<SourceEntity> sources = sourceMapper.selectList(
+                new LambdaQueryWrapper<SourceEntity>()
+                        .orderByAsc(SourceEntity::getPackCode)
+                        .orderByAsc(SourceEntity::getId)
+        );
+        List<ItemEntity> items = itemMapper.selectList(null);
+        Map<Long, SourceEntity> sourcesById = sources.stream()
+                .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
+        Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
+                .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = noteMapper.selectList(null).stream()
+                .collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
+
+        OffsetDateTime todayCutoff = OffsetDateTime.now().minusHours(24);
+
+        long totalItems = items.size();
+        long unreadItems = 0;
+        long bookmarkedItems = 0;
+        long todayItems = 0;
+        long mustReadUnread = 0;
+
+        Map<String, long[]> packCounters = new LinkedHashMap<>();
+        for (String pack : PACK_CATALOG.keySet()) {
+            packCounters.put(pack, new long[]{0L, 0L});
+        }
+        for (SourceEntity source : sources) {
+            if (source.getPackCode() != null && !source.getPackCode().isBlank()) {
+                packCounters.putIfAbsent(source.getPackCode(), new long[]{0L, 0L});
+            }
+        }
+
+        Map<Long, long[]> sourceCounters = new LinkedHashMap<>();
+        for (SourceEntity source : sources) {
+            sourceCounters.put(source.getId(), new long[]{0L, 0L});
+        }
+
+        for (ItemEntity item : items) {
+            SourceEntity source = item.getSourceId() != null ? sourcesById.get(item.getSourceId()) : null;
+            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+            UserNoteEntity note = notesByItemId.get(item.getId());
+
+            boolean isRead = note != null && Boolean.TRUE.equals(note.getIsRead());
+            boolean isUnread = !isRead;
+            if (isUnread) {
+                unreadItems++;
+                if (analysis != null && "must_read".equalsIgnoreCase(analysis.getVerdict())) {
+                    mustReadUnread++;
+                }
+            }
+            if (note != null && Boolean.TRUE.equals(note.getIsBookmarked())) {
+                bookmarkedItems++;
+            }
+            OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+            if (effectiveTime != null && !effectiveTime.isBefore(todayCutoff)) {
+                todayItems++;
+            }
+
+            String itemPack = resolveItemPack(item, source);
+            long[] pCounts = packCounters.computeIfAbsent(itemPack, k -> new long[]{0L, 0L});
+            pCounts[0]++;
+            if (isUnread) {
+                pCounts[1]++;
+            }
+
+            if (item.getSourceId() != null) {
+                long[] sCounts = sourceCounters.computeIfAbsent(item.getSourceId(), k -> new long[]{0L, 0L});
+                sCounts[0]++;
+                if (isUnread) {
+                    sCounts[1]++;
+                }
+            }
+        }
+
+        List<PackStatsDto> byPack = packCounters.entrySet().stream()
+                .map(e -> new PackStatsDto(e.getKey(), e.getValue()[0], e.getValue()[1]))
+                .toList();
+
+        List<SourceStatsDto> bySource = sources.stream()
+                .map(s -> {
+                    long[] counts = sourceCounters.getOrDefault(s.getId(), new long[]{0L, 0L});
+                    return new SourceStatsDto(s.getId(), s.getName(), s.getPackCode(), counts[0], counts[1]);
+                })
+                .toList();
+
+        return new StatsSummaryDto(
+                totalItems,
+                unreadItems,
+                bookmarkedItems,
+                todayItems,
+                mustReadUnread,
+                byPack,
+                bySource
+        );
+    }
+
+    public MarkReadResponse markItemsRead(MarkReadRequest request) {
+        boolean targetRead = request == null || request.read() == null || request.read();
+        String packFilter = request != null && request.packCode() != null && !request.packCode().isBlank()
+                && !"all".equalsIgnoreCase(request.packCode())
+                ? request.packCode().trim()
+                : null;
+        Long sourceFilter = request != null ? request.sourceId() : null;
+        Set<Long> itemIdFilter = (request != null && request.itemIds() != null && !request.itemIds().isEmpty())
+                ? new HashSet<>(request.itemIds())
+                : null;
+
+        List<ItemEntity> items = itemMapper.selectList(null);
+        if (items.isEmpty()) {
+            return new MarkReadResponse(0);
+        }
+
+        Map<Long, SourceEntity> sourcesById = sourceMapper.selectList(null).stream()
+                .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = noteMapper.selectList(null).stream()
+                .collect(Collectors.toMap(UserNoteEntity::getItemId, Function.identity(), (a, b) -> a));
+
+        OffsetDateTime now = OffsetDateTime.now();
+        int updatedCount = 0;
+
+        for (ItemEntity item : items) {
+            if (itemIdFilter != null && !itemIdFilter.contains(item.getId())) {
+                continue;
+            }
+            if (sourceFilter != null && !sourceFilter.equals(item.getSourceId())) {
+                continue;
+            }
+            if (packFilter != null) {
+                SourceEntity source = item.getSourceId() != null ? sourcesById.get(item.getSourceId()) : null;
+                String itemPack = resolveItemPack(item, source);
+                if (!packFilter.equalsIgnoreCase(itemPack)) {
+                    continue;
+                }
+            }
+
+            UserNoteEntity existing = notesByItemId.get(item.getId());
+            if (existing == null) {
+                if (targetRead) {
+                    UserNoteEntity created = new UserNoteEntity();
+                    created.setItemId(item.getId());
+                    created.setIsBookmarked(false);
+                    created.setIsRead(true);
+                    created.setNoteMarkdown("");
+                    created.setUpdatedAt(now);
+                    noteMapper.insert(created);
+                    updatedCount++;
+                }
+            } else if (!Objects.equals(Boolean.TRUE.equals(existing.getIsRead()), targetRead)) {
+                existing.setIsRead(targetRead);
+                existing.setUpdatedAt(now);
+                noteMapper.updateById(existing);
+                updatedCount++;
+            }
+        }
+
+        return new MarkReadResponse(updatedCount);
+    }
+
+    private String resolveItemPack(ItemEntity item, SourceEntity source) {
+        if (source != null && source.getPackCode() != null && !source.getPackCode().isBlank()) {
+            return source.getPackCode();
+        }
+        Object metaPack = item.getMetadataJson() != null ? item.getMetadataJson().get("pack_code") : null;
+        return metaPack != null && !String.valueOf(metaPack).isBlank() ? String.valueOf(metaPack) : "ai_agent";
     }
 
     public List<PackSummary> listPacks() {

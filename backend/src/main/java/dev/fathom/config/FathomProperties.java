@@ -13,6 +13,7 @@ public class FathomProperties {
     private Llm llm = new Llm();
     private Github github = new Github();
     private Scheduler scheduler = new Scheduler();
+    private Digest digest = new Digest();
     private Storage storage = new Storage();
     private R2 r2 = new R2();
     private Cors cors = new Cors();
@@ -55,6 +56,14 @@ public class FathomProperties {
 
     public void setScheduler(Scheduler scheduler) {
         this.scheduler = scheduler;
+    }
+
+    public Digest getDigest() {
+        return digest;
+    }
+
+    public void setDigest(Digest digest) {
+        this.digest = digest;
     }
 
     public Storage getStorage() {
@@ -193,6 +202,45 @@ public class FathomProperties {
 
         public void setCron(String cron) {
             this.cron = cron;
+        }
+    }
+
+    public static class Digest {
+        private boolean enabled = false;
+        private String cron = "0 0 8 * * *";
+        private int hours = 24;
+        private boolean autoPush = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getCron() {
+            return cron;
+        }
+
+        public void setCron(String cron) {
+            this.cron = cron;
+        }
+
+        public int getHours() {
+            return hours;
+        }
+
+        public void setHours(int hours) {
+            this.hours = hours;
+        }
+
+        public boolean isAutoPush() {
+            return autoPush;
+        }
+
+        public void setAutoPush(boolean autoPush) {
+            this.autoPush = autoPush;
         }
     }
 

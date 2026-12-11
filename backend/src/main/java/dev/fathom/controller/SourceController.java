@@ -6,12 +6,18 @@ import dev.fathom.dto.ApiDtos.*;
 import dev.fathom.entity.SourceEntity;
 import dev.fathom.mapper.SourceMapper;
 import dev.fathom.service.FathomQueryService;
+import dev.fathom.service.OpmlService;
 import dev.fathom.service.PipelineOrchestrator;
+import dev.fathom.service.RssProbeService;
 import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,13 +29,19 @@ public class SourceController {
     private final SourceMapper sourceMapper;
     private final FathomQueryService queryService;
     private final PipelineOrchestrator orchestrator;
+    private final RssProbeService rssProbeService;
+    private final OpmlService opmlService;
 
     public SourceController(SourceMapper sourceMapper,
                             FathomQueryService queryService,
-                            PipelineOrchestrator orchestrator) {
+                            PipelineOrchestrator orchestrator,
+                            RssProbeService rssProbeService,
+                            OpmlService opmlService) {
         this.sourceMapper = sourceMapper;
         this.queryService = queryService;
         this.orchestrator = orchestrator;
+        this.rssProbeService = rssProbeService;
+        this.opmlService = opmlService;
     }
 
     @GetMapping("/packs")
@@ -103,5 +115,26 @@ public class SourceController {
     @PostMapping("/sources/{id}/fetch")
     public FetchRunSummary fetchSource(@PathVariable Long id) {
         return orchestrator.fetchSingleSource(id);
+    }
+
+    @PostMapping("/sources/probe")
+    public ProbeSourceResponse probeSource(@Valid @RequestBody ProbeSourceRequest request) {
+        return rssProbeService.probe(request.url());
+    }
+
+    @GetMapping(value = "/sources/opml/export", produces = "application/xml; charset=UTF-8")
+    public ResponseEntity<byte[]> exportOpml(@RequestParam(defaultValue = "false") boolean enabledOnly) {
+        String xml = opmlService.exportOpml(enabledOnly);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(new MediaType("application", "xml", StandardCharsets.UTF_8));
+        headers.setContentDisposition(ContentDisposition.attachment().filename("fathom-feeds.opml").build());
+        return ResponseEntity.ok()
+                .headers(headers)
+                .body(xml.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @PostMapping("/sources/opml/import")
+    public OpmlImportResponse importOpml(@Valid @RequestBody OpmlImportRequest request) {
+        return opmlService.importOpml(request.opmlXml(), request.defaultPackCode());
     }
 }

@@ -57,6 +57,11 @@ fathom:
   scheduler:
     enabled: ${FATHOM_SCHEDULER_ENABLED:true}
     cron: ${FATHOM_SCHEDULER_CRON:0 */30 * * * *}
+  digest:
+    enabled: ${FATHOM_DIGEST_ENABLED:false}
+    cron: ${FATHOM_DIGEST_CRON:0 0 8 * * *}
+    hours: ${FATHOM_DIGEST_HOURS:24}
+    auto-push: ${FATHOM_DIGEST_AUTO_PUSH:true}
   storage:
     local-dir: ${FATHOM_STORAGE_LOCAL_DIR:./data/snapshots}
   r2:

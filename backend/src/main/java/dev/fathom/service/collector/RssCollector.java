@@ -50,6 +50,48 @@ public class RssCollector implements SignalCollector {
         return parseFeedXml(xml, source.getName(), defaultContentType, provenance, maxItems);
     }
 
+    public record ParsedFeed(String title, String feedType, List<CollectedSignal> items) {}
+
+    public Optional<ParsedFeed> parseFeedMetadataAndItems(String xml,
+                                                          String defaultAuthor,
+                                                          String defaultContentType,
+                                                          String provenance,
+                                                          int maxItems) {
+        if (xml == null || xml.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            DocumentBuilderFactory factory = createSafeDocumentBuilderFactory();
+            String trimmed = stripBom(xml).trim();
+            if (!trimmed.startsWith("<")) {
+                return Optional.empty();
+            }
+            Document doc = factory.newDocumentBuilder()
+                    .parse(new ByteArrayInputStream(trimmed.getBytes(StandardCharsets.UTF_8)));
+            Element root = doc.getDocumentElement();
+            if (root == null) {
+                return Optional.empty();
+            }
+
+            String rootName = localName(root);
+            if ("feed".equalsIgnoreCase(rootName)) {
+                String feedTitle = childText(root, "title");
+                String effectiveAuthor = !feedTitle.isBlank() ? feedTitle : defaultAuthor;
+                List<CollectedSignal> items = parseAtom(root, effectiveAuthor, defaultContentType, provenance, maxItems);
+                return Optional.of(new ParsedFeed(feedTitle, "atom", items));
+            }
+            if ("rss".equalsIgnoreCase(rootName) || "rdf".equalsIgnoreCase(rootName)) {
+                String feedTitle = rssChannelTitle(root);
+                String effectiveAuthor = !feedTitle.isBlank() ? feedTitle : defaultAuthor;
+                List<CollectedSignal> items = parseRss(root, effectiveAuthor, defaultContentType, provenance, maxItems);
+                return Optional.of(new ParsedFeed(feedTitle, "rss", items));
+            }
+            return Optional.empty();
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
     public List<CollectedSignal> parseFeedXml(String xml,
                                               String defaultAuthor,
                                               String defaultContentType,
@@ -59,14 +101,10 @@ public class RssCollector implements SignalCollector {
             return List.of();
         }
         try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setNamespaceAware(true);
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
-            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            DocumentBuilderFactory factory = createSafeDocumentBuilderFactory();
 
             Document doc = factory.newDocumentBuilder()
-                    .parse(new ByteArrayInputStream(xml.trim().getBytes(StandardCharsets.UTF_8)));
+                    .parse(new ByteArrayInputStream(stripBom(xml).trim().getBytes(StandardCharsets.UTF_8)));
             Element root = doc.getDocumentElement();
             if (root == null) {
                 return List.of();
@@ -80,6 +118,36 @@ public class RssCollector implements SignalCollector {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to parse RSS/Atom XML feed", e);
         }
+    }
+
+    private DocumentBuilderFactory createSafeDocumentBuilderFactory() throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        return factory;
+    }
+
+    private String rssChannelTitle(Element root) {
+        NodeList children = root.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node n = children.item(i);
+            if (n instanceof Element el && "channel".equalsIgnoreCase(localName(el))) {
+                String title = childText(el, "title");
+                if (!title.isBlank()) {
+                    return title;
+                }
+            }
+        }
+        return childText(root, "title");
+    }
+
+    private String stripBom(String text) {
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
     }
 
     private List<CollectedSignal> parseRss(Element root,

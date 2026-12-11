@@ -1,5 +1,6 @@
 package dev.fathom.dto;
 
+import dev.fathom.entity.DailyDigestEntity;
 import dev.fathom.entity.ItemAnalysisEntity;
 import dev.fathom.entity.ItemEntity;
 import dev.fathom.entity.SourceEntity;
@@ -7,6 +8,7 @@ import dev.fathom.entity.UserNoteEntity;
 import dev.fathom.model.SecurityReport;
 import jakarta.validation.constraints.NotBlank;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +33,118 @@ public final class ApiDtos {
             Boolean isBookmarked,
             Boolean isRead,
             String noteMarkdown
+    ) {}
+
+    public record MarkReadRequest(
+            String packCode,
+            Long sourceId,
+            List<Long> itemIds,
+            Boolean read
+    ) {}
+
+    public record MarkReadResponse(int updatedCount) {}
+
+    public record PackStatsDto(
+            String packCode,
+            long total,
+            long unread
+    ) {}
+
+    public record SourceStatsDto(
+            Long sourceId,
+            String sourceName,
+            String packCode,
+            long total,
+            long unread
+    ) {}
+
+    public record StatsSummaryDto(
+            long totalItems,
+            long unreadItems,
+            long bookmarkedItems,
+            long todayItems,
+            long mustReadUnread,
+            List<PackStatsDto> byPack,
+            List<SourceStatsDto> bySource
+    ) {}
+
+    public record ProbeSourceRequest(@NotBlank String url) {}
+
+    public record ProbePreviewItem(
+            String title,
+            String url,
+            OffsetDateTime publishedAt
+    ) {}
+
+    public record ProbeSourceResponse(
+            String inputUrl,
+            String feedUrl,
+            String title,
+            String feedType,
+            List<ProbePreviewItem> previewItems
+    ) {}
+
+    public record OpmlImportRequest(
+            @NotBlank String opmlXml,
+            String defaultPackCode
+    ) {}
+
+    public record OpmlImportResponse(
+            int importedCount,
+            int skippedCount,
+            List<SourceEntity> sources
+    ) {}
+
+    public record GenerateDigestRequest(
+            Integer hours,
+            Boolean push
+    ) {}
+
+    public record DailyDigestDto(
+            Long id,
+            LocalDate digestDate,
+            String title,
+            String summaryMarkdown,
+            int itemCount,
+            int mustReadCount,
+            List<Map<String, Object>> topItemsJson,
+            OffsetDateTime pushedAt,
+            OffsetDateTime createdAt
+    ) {
+        public static DailyDigestDto from(DailyDigestEntity entity) {
+            return new DailyDigestDto(
+                    entity.getId(),
+                    entity.getDigestDate(),
+                    entity.getTitle(),
+                    entity.getSummaryMarkdown(),
+                    entity.getItemCount() != null ? entity.getItemCount() : 0,
+                    entity.getMustReadCount() != null ? entity.getMustReadCount() : 0,
+                    entity.getTopItemsJson() != null ? entity.getTopItemsJson() : List.of(),
+                    entity.getPushedAt(),
+                    entity.getCreatedAt()
+            );
+        }
+    }
+
+    public record UpsertWebhookRequest(
+            Long id,
+            @NotBlank String name,
+            @NotBlank String provider,
+            @NotBlank String webhookUrl,
+            Boolean enabled
+    ) {}
+
+    public record WebhookTestResponse(
+            boolean ok,
+            int statusCode,
+            String message
+    ) {}
+
+    public record AskItemRequest(@NotBlank String question) {}
+
+    public record AskItemResponse(
+            String answer,
+            String modelName
     ) {}
 
     public record CreateSourceRequest(

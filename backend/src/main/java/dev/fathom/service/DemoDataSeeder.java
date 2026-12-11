@@ -36,19 +36,22 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final ItemAnalysisMapper analysisMapper;
     private final UserNoteMapper userNoteMapper;
     private final SkillSecurityScanner securityScanner;
+    private final DigestService digestService;
 
     public DemoDataSeeder(FathomProperties properties,
                           SourceMapper sourceMapper,
                           ItemMapper itemMapper,
                           ItemAnalysisMapper analysisMapper,
                           UserNoteMapper userNoteMapper,
-                          SkillSecurityScanner securityScanner) {
+                          SkillSecurityScanner securityScanner,
+                          DigestService digestService) {
         this.properties = properties;
         this.sourceMapper = sourceMapper;
         this.itemMapper = itemMapper;
         this.analysisMapper = analysisMapper;
         this.userNoteMapper = userNoteMapper;
         this.securityScanner = securityScanner;
+        this.digestService = digestService;
     }
 
     @Override
@@ -58,6 +61,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
         Long existingCount = itemMapper.selectCount(null);
         if (existingCount != null && existingCount > 0) {
+            digestService.seedSampleDigestIfEmpty();
             return;
         }
 
@@ -384,6 +388,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         );
 
         log.info("Demo dataset seeded successfully (8 verified items).");
+        digestService.seedSampleDigestIfEmpty();
     }
 
     private void seedItem(SourceEntity source,

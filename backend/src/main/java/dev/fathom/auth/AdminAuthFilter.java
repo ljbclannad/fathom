@@ -52,7 +52,12 @@ public class AdminAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if ("OPTIONS".equalsIgnoreCase(method) || "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+        boolean isProtectedGet = "GET".equalsIgnoreCase(method)
+                && ("/api/webhooks".equals(path) || path.startsWith("/api/webhooks/"));
+
+        if ("OPTIONS".equalsIgnoreCase(method)
+                || "HEAD".equalsIgnoreCase(method)
+                || ("GET".equalsIgnoreCase(method) && !isProtectedGet)) {
             filterChain.doFilter(request, response);
             return;
         }
