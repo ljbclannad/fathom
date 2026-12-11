@@ -6,6 +6,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
+import { getCardSummary } from '../lib/signals';
 import {
   ContentTypeBadge,
   ScoreDial,
@@ -195,8 +196,8 @@ export function LibraryPage() {
                     </a>
                   </div>
 
-                  <p className="max-w-[74ch] text-sm leading-relaxed text-muted">
-                    {item.analysis?.oneLiner || item.rawSummary}
+                  <p className="max-w-[74ch] text-sm leading-relaxed text-ink/80">
+                    {getCardSummary(item, 280)}
                   </p>
 
                   {item.note.noteMarkdown && (
