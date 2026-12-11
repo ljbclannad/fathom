@@ -7,12 +7,15 @@ import {
   ArrowLeft,
   ArrowUp,
   Bookmark,
+  Check,
   CheckCircle2,
   Circle,
   Code2,
+  Copy,
   ExternalLink,
   FileCode2,
   GitFork,
+  Link2,
   Loader2,
   Lock,
   LogIn,
@@ -28,6 +31,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
 import {
@@ -57,6 +61,8 @@ export function ItemDetailPage() {
   const [activeTab, setActiveTab] = useState<'reader' | 'skill'>('reader');
   const [noteDraft, setNoteDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [autoMarkRead, setAutoMarkRead] = useState<boolean>(() => {
     const saved = localStorage.getItem(AUTO_READ_STORAGE_KEY);
     return saved !== 'false';
@@ -87,8 +93,21 @@ export function ItemDetailPage() {
     setQuestion('');
     setQaHistory([]);
     setQaError(null);
+    setCopiedKind(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     autoMarkedIdRef.current = null;
   }, [id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (item) {
@@ -172,6 +191,21 @@ export function ItemDetailPage() {
       setQaError(null);
       askMutation.mutate(trimmed);
     });
+  };
+
+  const handleCopy = async (kind: 'link' | 'md') => {
+    if (!item) return;
+    const text = kind === 'link' ? item.canonicalUrl : formatMarkdownCitation(item);
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedKind(kind);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKind(null);
+      copyTimerRef.current = null;
+    }, 1500);
   };
 
   const handleAskSubmit = (e: React.FormEvent) => {
@@ -288,6 +322,42 @@ export function ItemDetailPage() {
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={() => void handleCopy('link')}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              copiedKind === 'link'
+                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+            title={t('detail.copyLinkTitle')}
+          >
+            {copiedKind === 'link' ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Link2 className="h-3.5 w-3.5 text-muted" />
+            )}
+            <span>{copiedKind === 'link' ? t('common.copied') : t('detail.copyLink')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopy('md')}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              copiedKind === 'md'
+                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+            title={t('detail.copyMarkdownTitle')}
+          >
+            {copiedKind === 'md' ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 text-muted" />
+            )}
+            <span>{copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}</span>
+          </button>
 
           <a
             href={item.canonicalUrl}

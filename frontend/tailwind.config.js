@@ -14,7 +14,15 @@ export default {
           'system-ui',
           'sans-serif',
         ],
-        mono: ['"Geist Mono"', 'ui-monospace', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
+        mono: [
+          '"SF Mono"',
+          '"JetBrains Mono"',
+          'ui-monospace',
+          'Menlo',
+          'Monaco',
+          'Consolas',
+          'monospace',
+        ],
       },
       colors: {
         canvas: 'rgb(var(--layer-canvas) / <alpha-value>)',

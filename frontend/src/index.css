@@ -133,7 +133,7 @@
 }
 
 .fathom-prose code {
-  font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Monaco, Consolas, monospace;
   font-size: 0.84em;
   padding: 0.14rem 0.38rem;
   border-radius: 0.25rem;
@@ -227,7 +227,7 @@
 }
 
 .fathom-prose-compact code {
-  font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Monaco, Consolas, monospace;
   font-size: 0.85em;
   padding: 0.1rem 0.32rem;
   border-radius: 0.25rem;

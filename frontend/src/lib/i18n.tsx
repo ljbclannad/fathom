@@ -25,6 +25,7 @@ const zhCN = {
   'common.unknown': '未知',
   'common.never': '从未',
   'common.or': '或',
+  'common.copied': '已复制',
 
   // Theme & Language Switcher
   'theme.switchToLight': '切换到浅色模式',
@@ -176,6 +177,14 @@ const zhCN = {
   'feed.sortAria': '排序方式',
   'feed.sortScore': '按评分从高到低',
   'feed.sortLatest': '按最新发布',
+  'feed.timeWindowAria': '按时间范围筛选',
+  'feed.time24h': '近 24h',
+  'feed.time3d': '近 3 天',
+  'feed.time7d': '近 7 天',
+  'feed.timeAll': '全部时间',
+  'feed.hideSkip': '隐藏跳过',
+  'feed.hideSkipTitle': '隐藏低分「跳过」噪音条目',
+  'feed.hideSkipBypassedTitle': '当前正在查看「跳过」分类，点击可恢复隐藏跳过条目',
   'feed.clearFilters': '清空筛选',
   'feed.loadError': '无法获取信号列表，请确认后端 API 服务已启动。',
   'feed.emptyTitle': '暂无匹配信号',
@@ -243,6 +252,10 @@ const zhCN = {
   'detail.bookmarked': '已收藏',
   'detail.bookmark': '收藏',
   'detail.originalLink': '查看原文',
+  'detail.copyLink': '复制链接',
+  'detail.copyLinkTitle': '复制原文链接',
+  'detail.copyMarkdown': '复制 MD',
+  'detail.copyMarkdownTitle': '复制 Markdown 引用（可粘贴至 Obsidian / 飞书）',
   'detail.author': '作者：{author}',
   'detail.source': '来源：{source}',
   'detail.stars': '{count} stars',
@@ -419,6 +432,13 @@ const zhCN = {
   'library.emptyDesc': '在雷达列表点击收藏，或在详情页写下个人笔记，内容会自动归档在这里。',
   'library.browseRadar': '前往信号雷达',
   'library.personalNote': '个人笔记',
+
+  // Error Boundary
+  'errorBoundary.title': '页面渲染出现异常',
+  'errorBoundary.description':
+    'Fathom 遇到了未预期的运行时错误。你可以点击下方按钮重新加载页面，已保存的数据不会丢失。',
+  'errorBoundary.reload': '重新加载',
+  'errorBoundary.goHome': '返回首页',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;
@@ -444,6 +464,7 @@ const en: Record<TranslationKey, string> = {
   'common.unknown': 'Unknown',
   'common.never': 'Never',
   'common.or': 'or',
+  'common.copied': 'Copied',
 
   // Theme & Language Switcher
   'theme.switchToLight': 'Switch to light mode',
@@ -596,6 +617,14 @@ const en: Record<TranslationKey, string> = {
   'feed.sortAria': 'Sort signals',
   'feed.sortScore': 'Highest score',
   'feed.sortLatest': 'Latest',
+  'feed.timeWindowAria': 'Filter by time window',
+  'feed.time24h': '24h',
+  'feed.time3d': '3d',
+  'feed.time7d': '7d',
+  'feed.timeAll': 'All time',
+  'feed.hideSkip': 'Hide skip',
+  'feed.hideSkipTitle': 'Hide low-score "Skip" noise items',
+  'feed.hideSkipBypassedTitle': 'Viewing "Skip" items; click to hide skipped items again',
   'feed.clearFilters': 'Clear filters',
   'feed.loadError': 'Could not load signals. Check that the backend API is running.',
   'feed.emptyTitle': 'No matching signals',
@@ -665,6 +694,10 @@ const en: Record<TranslationKey, string> = {
   'detail.bookmarked': 'Bookmarked',
   'detail.bookmark': 'Bookmark',
   'detail.originalLink': 'Original source',
+  'detail.copyLink': 'Copy link',
+  'detail.copyLinkTitle': 'Copy canonical link',
+  'detail.copyMarkdown': 'Copy MD',
+  'detail.copyMarkdownTitle': 'Copy Markdown citation (ready for Obsidian / Feishu / notes)',
   'detail.author': 'Author: {author}',
   'detail.source': 'Source: {source}',
   'detail.stars': '{count} stars',
@@ -859,6 +892,13 @@ const en: Record<TranslationKey, string> = {
     'Bookmark signals from Radar or add personal notes in the reader to archive them here.',
   'library.browseRadar': 'Browse Radar',
   'library.personalNote': 'Personal note',
+
+  // Error Boundary
+  'errorBoundary.title': 'Something went wrong',
+  'errorBoundary.description':
+    'Fathom encountered an unexpected runtime error. Reload the page to recover — your saved data is safe.',
+  'errorBoundary.reload': 'Reload',
+  'errorBoundary.goHome': 'Back to home',
 };
 
 const DICTIONARIES: Record<Locale, Record<TranslationKey, string>> = {
@@ -874,7 +914,7 @@ export interface I18nContextValue {
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-function resolveInitialLocale(): Locale {
+export function resolveInitialLocale(): Locale {
   try {
     const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
     if (saved === 'zh-CN' || saved === 'en') {
@@ -884,6 +924,10 @@ function resolveInitialLocale(): Locale {
     // ignore storage access errors
   }
   return 'zh-CN';
+}
+
+export function translateForLocale(locale: Locale, key: TranslationKey): string {
+  return DICTIONARIES[locale][key] ?? DICTIONARIES['zh-CN'][key] ?? key;
 }
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {

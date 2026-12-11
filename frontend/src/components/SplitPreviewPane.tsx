@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
@@ -6,11 +6,14 @@ import remarkGfm from 'remark-gfm';
 import {
   ArrowUp,
   Bookmark,
+  Check,
   CheckCircle2,
   Circle,
+  Copy,
   ExternalLink,
   FileCode2,
   Flame,
+  Link2,
   Loader2,
   Lock,
   Maximize2,
@@ -22,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
 import type { ItemCard } from '../types';
@@ -56,14 +60,29 @@ export function SplitPreviewPane({
   const [question, setQuestion] = useState('');
   const [qaMessages, setQaMessages] = useState<QuickQaMessage[]>([]);
   const [qaError, setQaError] = useState<string | null>(null);
+  const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
-  // Reset local tab & Q&A state when switching selected item
+  // Reset local tab, Q&A & copy feedback state when switching selected item
   useEffect(() => {
     setContentTab('reader');
     setQuestion('');
     setQaMessages([]);
     setQaError(null);
+    setCopiedKind(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, [item?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Uses the same query key ['item', String(id)] as ItemDetailPage for instant warm navigation
   const { data: detail, isFetching: detailLoading } = useQuery({
@@ -136,6 +155,20 @@ export function SplitPreviewPane({
       security.risk_level === 'medium' ||
       security.findings.length > 0);
 
+  const handleCopy = async (kind: 'link' | 'md') => {
+    const text = kind === 'link' ? active.canonicalUrl : formatMarkdownCitation(active);
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedKind(kind);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKind(null);
+      copyTimerRef.current = null;
+    }, 1500);
+  };
+
   const handleAskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = question.trim();
@@ -150,7 +183,7 @@ export function SplitPreviewPane({
     <div className="flex h-full flex-col bg-canvas">
       {/* Sticky Preview Toolbar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-canvas px-5 py-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {isAuthenticated && (
             <>
               <button
@@ -203,6 +236,42 @@ export function SplitPreviewPane({
             <span>{t('detail.originalLink')}</span>
             <ExternalLink className="h-3 w-3" />
           </a>
+
+          <button
+            type="button"
+            onClick={() => void handleCopy('link')}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+              copiedKind === 'link'
+                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
+                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+            }`}
+            title={t('detail.copyLinkTitle')}
+          >
+            {copiedKind === 'link' ? (
+              <Check className="h-3 w-3" />
+            ) : (
+              <Link2 className="h-3 w-3" />
+            )}
+            <span>{copiedKind === 'link' ? t('common.copied') : t('detail.copyLink')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopy('md')}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+              copiedKind === 'md'
+                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
+                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+            }`}
+            title={t('detail.copyMarkdownTitle')}
+          >
+            {copiedKind === 'md' ? (
+              <Check className="h-3 w-3" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
+            <span>{copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}</span>
+          </button>
         </div>
 
         <Link
