@@ -1,5 +1,6 @@
 import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
 import type {
+  CleanupItemsResponse,
   FetchRunSummary,
   ItemDetail,
   ReanalyzeBatchRequest,
@@ -31,6 +32,9 @@ const REANALYZE_BATCH_CONCURRENCY = 3;
 export const DEFAULT_REANALYZE_BATCH_LIMIT = 8;
 export const MAX_REANALYZE_BATCH_LIMIT = 25;
 export const DEFAULT_REANALYZE_MIN_SCORE = 50;
+export const DEFAULT_CLEANUP_OLDER_THAN_DAYS = 30;
+export const MIN_CLEANUP_OLDER_THAN_DAYS = 7;
+export const MAX_CLEANUP_OLDER_THAN_DAYS = 365;
 export const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 export function containsChinese(text: string | null | undefined): boolean {
@@ -713,5 +717,65 @@ export async function reanalyzeBatch(
     updated,
     remaining,
     errors,
+  };
+}
+
+export function normalizeCleanupOlderThanDays(raw: number | string | null | undefined): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_CLEANUP_OLDER_THAN_DAYS;
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return DEFAULT_CLEANUP_OLDER_THAN_DAYS;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_CLEANUP_OLDER_THAN_DAYS;
+  }
+  return Math.max(
+    MIN_CLEANUP_OLDER_THAN_DAYS,
+    Math.min(Math.trunc(parsed), MAX_CLEANUP_OLDER_THAN_DAYS)
+  );
+}
+
+/**
+ * Safely deletes old low-signal ('skip') items that are NOT bookmarked or annotated by any user.
+ * Cascading foreign keys clean up associated item_analyses and read-only user_notes rows.
+ */
+export async function cleanupOldSkipNoise(
+  env: WorkerEnv,
+  olderThanDays?: number | string | null,
+  sqlOverride?: SqlClient
+): Promise<CleanupItemsResponse> {
+  const effectiveDays = normalizeCleanupOlderThanDays(olderThanDays);
+  const sql = sqlOverride ?? getSql(env);
+
+  const rows = (await sql.query(
+    `
+      WITH deleted AS (
+        DELETE FROM items i
+        WHERE COALESCE(i.published_at, i.fetched_at) < NOW() - ($1::int * INTERVAL '1 day')
+          AND EXISTS (
+            SELECT 1
+            FROM item_analyses ia
+            WHERE ia.item_id = i.id
+              AND LOWER(ia.verdict) = 'skip'
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM user_notes un
+            WHERE un.item_id = i.id
+              AND (un.is_bookmarked = TRUE OR COALESCE(TRIM(un.note_markdown), '') <> '')
+          )
+        RETURNING i.id
+      )
+      SELECT COUNT(*)::int AS deleted_items FROM deleted
+    `,
+    [effectiveDays]
+  )) as DbRow[];
+
+  const deletedItems = rows.length > 0 ? Math.max(0, Number(rows[0].deleted_items ?? 0)) : 0;
+  return {
+    deletedItems,
+    olderThanDays: effectiveDays,
   };
 }

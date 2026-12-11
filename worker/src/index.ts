@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { attachUser, authRoutes } from './auth';
-import { runFetchCycle } from './collectors/pipeline';
+import { cleanupOldSkipNoise, runFetchCycle } from './collectors/pipeline';
+import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
 import { itemRoutes } from './routes/items';
 import { libraryRoutes } from './routes/library';
@@ -103,6 +104,7 @@ app.onError((err, c) => {
 // Mount API routes
 app.route('/api/health', healthRoutes);
 app.route('/api/auth', authRoutes);
+app.route('/api/feed.xml', feedRoutes);
 app.route('/api/stats', statsRoutes);
 app.route('/api/packs', packsRoutes);
 app.route('/api/sources', sourcesRoutes);
@@ -142,16 +144,36 @@ app.all('*', async (c) => {
   );
 });
 
+export function shouldRunScheduledCleanup(scheduledTimeMs: number): boolean {
+  const date = new Date(scheduledTimeMs);
+  if (Number.isNaN(date.getTime())) {
+    return false;
+  }
+  return date.getUTCHours() === 3 && date.getUTCMinutes() === 0;
+}
+
 export default {
   fetch: app.fetch,
   async scheduled(
-    _controller: ScheduledController,
+    controller: ScheduledController,
     env: WorkerEnv,
     ctx: ExecutionContext
   ): Promise<void> {
     const parsedBatch = Number(env.FATHOM_CRON_BATCH_SIZE || 6);
     const batchSize =
       Number.isFinite(parsedBatch) && parsedBatch > 0 ? Math.trunc(parsedBatch) : 6;
-    ctx.waitUntil(runFetchCycle(env, { batchSize }));
+    const scheduledTime = controller?.scheduledTime ?? Date.now();
+    ctx.waitUntil(
+      (async () => {
+        await runFetchCycle(env, { batchSize });
+        if (shouldRunScheduledCleanup(scheduledTime)) {
+          try {
+            await cleanupOldSkipNoise(env);
+          } catch (err) {
+            console.warn('[fathom-worker] Scheduled noise cleanup failed (best-effort):', err);
+          }
+        }
+      })()
+    );
   },
 };

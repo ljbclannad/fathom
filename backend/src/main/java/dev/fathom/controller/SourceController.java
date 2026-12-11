@@ -112,6 +112,12 @@ public class SourceController {
         return orchestrator.fetchAllEnabledSources();
     }
 
+    @PostMapping("/sources/cleanup")
+    public CleanupItemsResponse cleanupOldNoise(@RequestBody(required = false) CleanupItemsRequest request) {
+        Integer olderThanDays = request != null ? request.olderThanDays() : null;
+        return orchestrator.cleanupOldSkipNoise(olderThanDays);
+    }
+
     @PostMapping("/sources/{id}/fetch")
     public FetchRunSummary fetchSource(@PathVariable Long id) {
         return orchestrator.fetchSingleSource(id);

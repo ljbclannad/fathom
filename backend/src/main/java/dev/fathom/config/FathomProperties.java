@@ -289,6 +289,7 @@ public class FathomProperties {
     public static class Scheduler {
         private boolean enabled = true;
         private String cron = "0 */30 * * * *";
+        private String cleanupCron = "0 0 3 * * *";
 
         public boolean isEnabled() {
             return enabled;
@@ -304,6 +305,14 @@ public class FathomProperties {
 
         public void setCron(String cron) {
             this.cron = cron;
+        }
+
+        public String getCleanupCron() {
+            return cleanupCron;
+        }
+
+        public void setCleanupCron(String cleanupCron) {
+            this.cleanupCron = cleanupCron;
         }
     }
 

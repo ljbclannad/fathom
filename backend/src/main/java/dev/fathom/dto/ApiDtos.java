@@ -106,6 +106,15 @@ public final class ApiDtos {
             List<String> errors
     ) {}
 
+    public record CleanupItemsRequest(
+            Integer olderThanDays
+    ) {}
+
+    public record CleanupItemsResponse(
+            int deletedItems,
+            int olderThanDays
+    ) {}
+
     public record ProbeSourceRequest(@NotBlank String url) {}
 
     public record ProbePreviewItem(

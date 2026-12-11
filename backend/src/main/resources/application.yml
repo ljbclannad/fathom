@@ -64,6 +64,7 @@ fathom:
   scheduler:
     enabled: ${FATHOM_SCHEDULER_ENABLED:true}
     cron: ${FATHOM_SCHEDULER_CRON:0 */30 * * * *}
+    cleanup-cron: ${FATHOM_SCHEDULER_CLEANUP_CRON:0 0 3 * * *}
   digest:
     enabled: ${FATHOM_DIGEST_ENABLED:false}
     cron: ${FATHOM_DIGEST_CRON:0 0 8 * * *}

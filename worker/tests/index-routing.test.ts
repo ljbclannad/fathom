@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
+import * as db from '../src/db';
+import type { SqlClient } from '../src/db';
 import { app } from '../src/index';
 import type { WorkerEnv } from '../src/types';
 
@@ -187,5 +189,103 @@ describe('worker entrypoint routing & middleware', () => {
     );
     expect(mascotRes.status).toBe(200);
     expect(await mascotRes.text()).toBe('asset:/mascot/fathom-avatar.svg');
+  });
+
+  it('routes public GET /api/feed.xml and admin-protected POST /api/sources/cleanup cleanly', async () => {
+    const env = createTestEnv({ FATHOM_FRONTEND_BASE_URL: 'https://fathom.example.workers.dev' });
+
+    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
+      if (sqlText.includes('DELETE FROM items')) {
+        return [{ deleted_items: 7 }];
+      }
+      if (sqlText.includes('FROM items i')) {
+        return [
+          {
+            id: 42,
+            canonical_url: 'https://example.com/signal?x=1&y=2',
+            title: 'Agent & Eval <Guide>',
+            metadata_json: { pack_code: 'ai_agent' },
+            published_at: '2026-05-05T10:00:00Z',
+            fetched_at: '2026-05-05T10:05:00Z',
+            source_pack_code: 'ai_agent',
+            one_liner: 'High-signal eval guide.',
+            verdict: 'must_read',
+            score: 92,
+            highlights_json: ['Deterministic replay'],
+            tags_json: ['evals'],
+            security_report_json: { has_skill_md: false, risk_level: 'low' },
+          },
+        ];
+      }
+      return [{ params }];
+    });
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+    try {
+      // 1. Public GET /api/feed.xml works without Authorization header
+      const feedRes = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/feed.xml?pack=ai_agent&minScore=80&limit=10'),
+        env
+      );
+      expect(feedRes.status).toBe(200);
+      expect(feedRes.headers.get('Content-Type')).toBe('application/rss+xml; charset=UTF-8');
+      expect(feedRes.headers.get('Cache-Control')).toBe('public, max-age=300');
+      const xml = await feedRes.text();
+      expect(xml).toContain('<rss version="2.0"');
+      expect(xml).toContain('[92/100] Agent &amp; Eval &lt;Guide&gt;');
+      expect(xml).toContain('https://fathom.example.workers.dev/items/42');
+
+      // 2. POST /api/sources/cleanup rejects anonymous (401) and USER (403)
+      const anonCleanup = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/sources/cleanup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ olderThanDays: 30 }),
+        }),
+        env
+      );
+      expect(anonCleanup.status).toBe(401);
+      expect(((await anonCleanup.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
+
+      const userJwt = await signJwt(
+        { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+        env.FATHOM_AUTH_JWT_SECRET!
+      );
+      const userCleanup = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/sources/cleanup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${userJwt.token}`,
+          },
+          body: JSON.stringify({ olderThanDays: 30 }),
+        }),
+        env
+      );
+      expect(userCleanup.status).toBe(403);
+      expect(((await userCleanup.json()) as { error: string }).error).toBe('FORBIDDEN');
+
+      // 3. POST /api/sources/cleanup succeeds for ADMIN and clamps olderThanDays
+      const adminJwt = await signJwt(
+        { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+        env.FATHOM_AUTH_JWT_SECRET!
+      );
+      const adminCleanup = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/sources/cleanup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminJwt.token}`,
+          },
+          body: JSON.stringify({ olderThanDays: 2 }),
+        }),
+        env
+      );
+      expect(adminCleanup.status).toBe(200);
+      expect(await adminCleanup.json()).toEqual({ deletedItems: 7, olderThanDays: 7 });
+    } finally {
+      sqlSpy.mockRestore();
+    }
   });
 });

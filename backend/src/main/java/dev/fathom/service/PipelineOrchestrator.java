@@ -2,6 +2,7 @@ package dev.fathom.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import dev.fathom.config.FathomProperties;
+import dev.fathom.dto.ApiDtos.CleanupItemsResponse;
 import dev.fathom.dto.ApiDtos.FetchRunSummary;
 import dev.fathom.dto.ApiDtos.ReanalyzeBatchResponse;
 import dev.fathom.entity.ItemAnalysisEntity;
@@ -43,6 +44,9 @@ public class PipelineOrchestrator {
     public static final int DEFAULT_REANALYZE_BATCH_LIMIT = 8;
     public static final int MAX_REANALYZE_BATCH_LIMIT = 25;
     public static final int DEFAULT_REANALYZE_MIN_SCORE = 50;
+    public static final int DEFAULT_CLEANUP_OLDER_THAN_DAYS = 30;
+    public static final int MIN_CLEANUP_OLDER_THAN_DAYS = 7;
+    public static final int MAX_CLEANUP_OLDER_THAN_DAYS = 365;
     private static final Pattern CJK_PATTERN = Pattern.compile("[\\u4e00-\\u9fff]");
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -86,6 +90,33 @@ public class PipelineOrchestrator {
         FetchRunSummary summary = fetchAllEnabledSources();
         log.info("Scheduled cycle complete: sources={}, discovered={}, analyzed={}, errors={}",
                 summary.sourcesProcessed(), summary.itemsDiscovered(), summary.itemsAnalyzed(), summary.errors().size());
+    }
+
+    @Scheduled(cron = "${fathom.scheduler.cleanup-cron:0 0 3 * * *}", zone = "UTC")
+    public void scheduledNoiseCleanup() {
+        if (!properties.getScheduler().isEnabled()) {
+            return;
+        }
+        try {
+            CleanupItemsResponse result = cleanupOldSkipNoise(DEFAULT_CLEANUP_OLDER_THAN_DAYS);
+            log.info("Scheduled old-noise cleanup complete: deletedItems={}, olderThanDays={}",
+                    result.deletedItems(), result.olderThanDays());
+        } catch (Exception e) {
+            log.warn("Scheduled old-noise cleanup failed (best-effort): {}", e.getMessage());
+        }
+    }
+
+    public static int normalizeCleanupOlderThanDays(Integer olderThanDays) {
+        if (olderThanDays == null) {
+            return DEFAULT_CLEANUP_OLDER_THAN_DAYS;
+        }
+        return Math.max(MIN_CLEANUP_OLDER_THAN_DAYS, Math.min(olderThanDays, MAX_CLEANUP_OLDER_THAN_DAYS));
+    }
+
+    public CleanupItemsResponse cleanupOldSkipNoise(Integer olderThanDays) {
+        int effectiveDays = normalizeCleanupOlderThanDays(olderThanDays);
+        int deleted = itemMapper.deleteOldSkipNoiseItems(effectiveDays);
+        return new CleanupItemsResponse(Math.max(0, deleted), effectiveDays);
     }
 
     public boolean isRunning() {

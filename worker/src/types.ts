@@ -224,6 +224,15 @@ export interface ReanalyzeBatchResponse {
   errors: string[];
 }
 
+export interface CleanupItemsRequest {
+  olderThanDays?: number;
+}
+
+export interface CleanupItemsResponse {
+  deletedItems: number;
+  olderThanDays: number;
+}
+
 export interface UpdateNoteRequest {
   isBookmarked?: boolean;
   isRead?: boolean;
