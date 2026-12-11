@@ -43,12 +43,13 @@ public class ItemController {
             @RequestParam(required = false) Boolean bookmarkedOnly,
             @RequestParam(required = false) Boolean unread,
             @RequestParam(required = false) Boolean unreadOnly,
+            @RequestParam(required = false, defaultValue = "score") String sort,
             @RequestParam(defaultValue = "100") int limit,
             HttpServletRequest request) {
         Boolean effectiveBookmarkedOnly = Boolean.TRUE.equals(bookmarkedOnly) || Boolean.TRUE.equals(bookmarked) ? Boolean.TRUE : null;
         Boolean effectiveUnreadOnly = Boolean.TRUE.equals(unreadOnly) || Boolean.TRUE.equals(unread) ? Boolean.TRUE : null;
         Long userId = AuthContext.getUserId(request);
-        return queryService.listFeed(pack, sourceId, contentType, verdict, riskLevel, q, effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId);
+        return queryService.listFeed(pack, sourceId, contentType, verdict, riskLevel, q, effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId, sort);
     }
 
     @PostMapping("/mark-read")

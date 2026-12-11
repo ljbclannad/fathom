@@ -216,6 +216,99 @@ class FathomQueryServiceAndAuthTest {
     }
 
     @Test
+    void sortsFeedByScoreDescendingByDefaultAndSupportsLatestSort() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity src = new SourceEntity();
+        src.setId(1L);
+        src.setPackCode("ai_engineering");
+        src.setName("AI Engineering");
+
+        OffsetDateTime base = OffsetDateTime.parse("2026-04-16T12:00:00Z");
+
+        ItemEntity lowScoreRecent = new ItemEntity();
+        lowScoreRecent.setId(101L);
+        lowScoreRecent.setSourceId(1L);
+        lowScoreRecent.setTitle("Low score recent");
+        lowScoreRecent.setPublishedAt(base.minusHours(1));
+        lowScoreRecent.setFetchedAt(base.minusHours(1));
+
+        ItemEntity highScore80Older = new ItemEntity();
+        highScore80Older.setId(102L);
+        highScore80Older.setSourceId(1L);
+        highScore80Older.setTitle("Score 80 older");
+        highScore80Older.setPublishedAt(base.minusDays(2));
+        highScore80Older.setFetchedAt(base.minusDays(2));
+
+        ItemEntity highScore80Newer = new ItemEntity();
+        highScore80Newer.setId(103L);
+        highScore80Newer.setSourceId(1L);
+        highScore80Newer.setTitle("Score 80 newer");
+        highScore80Newer.setPublishedAt(base.minusHours(5));
+        highScore80Newer.setFetchedAt(base.minusHours(5));
+
+        ItemEntity topScore90Oldest = new ItemEntity();
+        topScore90Oldest.setId(104L);
+        topScore90Oldest.setSourceId(1L);
+        topScore90Oldest.setTitle("Score 90 oldest");
+        topScore90Oldest.setPublishedAt(base.minusDays(4));
+        topScore90Oldest.setFetchedAt(base.minusDays(4));
+
+        ItemEntity unanalyzedNewest = new ItemEntity();
+        unanalyzedNewest.setId(105L);
+        unanalyzedNewest.setSourceId(1L);
+        unanalyzedNewest.setTitle("Unanalyzed newest");
+        unanalyzedNewest.setPublishedAt(null);
+        unanalyzedNewest.setFetchedAt(base);
+
+        ItemAnalysisEntity aLow = new ItemAnalysisEntity();
+        aLow.setItemId(101L);
+        aLow.setVerdict("skip");
+        aLow.setScore(20);
+
+        ItemAnalysisEntity a80Older = new ItemAnalysisEntity();
+        a80Older.setItemId(102L);
+        a80Older.setVerdict("must_read");
+        a80Older.setScore(80);
+
+        ItemAnalysisEntity a80Newer = new ItemAnalysisEntity();
+        a80Newer.setItemId(103L);
+        a80Newer.setVerdict("must_read");
+        a80Newer.setScore(80);
+
+        ItemAnalysisEntity a90 = new ItemAnalysisEntity();
+        a90.setItemId(104L);
+        a90.setVerdict("must_read");
+        a90.setScore(90);
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(src));
+        // Return in chronological order from DB to verify sorting happens before applying limit
+        when(itemMapper.selectList(any())).thenReturn(List.of(
+                unanalyzedNewest,
+                lowScoreRecent,
+                highScore80Newer,
+                highScore80Older,
+                topScore90Oldest
+        ));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(aLow, a80Older, a80Newer, a90));
+
+        // 1. Default sort (null / omitted): 90 -> 80 (newer) -> 80 (older) -> 20 -> unanalyzed (0)
+        List<ItemCardDto> defaultFeed = service.listFeed(null, null, null, null, null, null, null, null, 50, null);
+        assertThat(defaultFeed).extracting(ItemCardDto::id)
+                .containsExactly(104L, 103L, 102L, 101L, 105L);
+
+        // 2. Explicit sort=score with tight limit=2 still returns top two highest scores (90, 80)
+        List<ItemCardDto> topTwoByScore = service.listFeed(null, null, null, null, null, null, null, null, 2, null, "score");
+        assertThat(topTwoByScore).extracting(ItemCardDto::id)
+                .containsExactly(104L, 103L);
+
+        // 3. sort=latest orders newest effective timestamp first (fetchedAt fallback when publishedAt is null)
+        List<ItemCardDto> latestFeed = service.listFeed(null, null, null, null, null, null, null, null, 50, null, "latest");
+        assertThat(latestFeed).extracting(ItemCardDto::id)
+                .containsExactly(105L, 101L, 103L, 102L, 104L);
+    }
+
+    @Test
     void enforcesRoleAuthorizationMatrixAcrossAnonymousUserAndAdmin() throws Exception {
         FathomProperties props = new FathomProperties();
         AdminTokenService tokenService = new AdminTokenService(props, new ObjectMapper());

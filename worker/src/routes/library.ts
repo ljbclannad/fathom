@@ -66,6 +66,7 @@ libraryRoutes.get('/', async (c) => {
       pack: c.req.query('pack'),
       q: c.req.query('q'),
       bookmarkedOnly: true,
+      sort: c.req.query('sort') ?? 'score',
       limit: 200,
     },
     user.id

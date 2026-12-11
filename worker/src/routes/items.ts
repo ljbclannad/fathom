@@ -14,6 +14,8 @@ import type {
   UpdateNoteRequest,
 } from '../types';
 
+export type ItemSortMode = 'score' | 'latest';
+
 export interface ItemListFilter {
   pack?: string | null;
   sourceId?: number | null;
@@ -23,7 +25,20 @@ export interface ItemListFilter {
   q?: string | null;
   bookmarkedOnly?: boolean;
   unreadOnly?: boolean;
+  sort?: string | null;
   limit?: number;
+}
+
+export function normalizeItemSort(raw: string | null | undefined): ItemSortMode {
+  return raw?.trim().toLowerCase() === 'latest' ? 'latest' : 'score';
+}
+
+export function buildItemOrderByClause(sort?: string | null): string {
+  const mode = normalizeItemSort(sort);
+  if (mode === 'latest') {
+    return 'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC';
+  }
+  return 'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC';
 }
 
 function normalizeSecurityReport(raw: unknown): SecurityReport {
@@ -218,6 +233,7 @@ export async function queryItemCards(
   const limitParam = nextParam(max);
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const orderBySql = buildItemOrderByClause(filter.sort);
   const queryText = `
     SELECT
       i.id,
@@ -250,7 +266,7 @@ export async function queryItemCards(
     LEFT JOIN item_analyses a ON a.item_id = i.id
     ${noteJoin}
     ${whereSql}
-    ORDER BY i.published_at DESC NULLS LAST, i.fetched_at DESC NULLS LAST, i.id DESC
+    ${orderBySql}
     LIMIT ${limitParam}
   `;
 
@@ -395,6 +411,7 @@ itemRoutes.get('/', async (c) => {
       q: c.req.query('q'),
       bookmarkedOnly,
       unreadOnly,
+      sort: c.req.query('sort'),
       limit: Number.isFinite(limit) ? limit : 100,
     },
     user?.id ?? null

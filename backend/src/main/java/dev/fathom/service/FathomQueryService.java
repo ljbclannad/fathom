@@ -64,7 +64,7 @@ public class FathomQueryService {
                                       Boolean unreadOnly,
                                       int limit,
                                       Long userId) {
-        return listFeed(packCode, null, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit, userId);
+        return listFeed(packCode, null, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit, userId, "score");
     }
 
     public List<ItemCardDto> listFeed(String packCode,
@@ -77,6 +77,20 @@ public class FathomQueryService {
                                       Boolean unreadOnly,
                                       int limit,
                                       Long userId) {
+        return listFeed(packCode, sourceId, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly, limit, userId, "score");
+    }
+
+    public List<ItemCardDto> listFeed(String packCode,
+                                      Long sourceId,
+                                      String contentType,
+                                      String verdict,
+                                      String riskLevel,
+                                      String query,
+                                      Boolean bookmarkedOnly,
+                                      Boolean unreadOnly,
+                                      int limit,
+                                      Long userId,
+                                      String sort) {
         if (userId == null && Boolean.TRUE.equals(bookmarkedOnly)) {
             return List.of();
         }
@@ -146,11 +160,39 @@ public class FathomQueryService {
             }
 
             result.add(ApiDtos.toCard(item, source, analysis, note));
-            if (result.size() >= max) {
-                break;
-            }
+        }
+
+        result.sort(feedComparator(sort));
+        if (result.size() > max) {
+            return new ArrayList<>(result.subList(0, max));
         }
         return result;
+    }
+
+    private static Comparator<ItemCardDto> feedComparator(String sort) {
+        Comparator<ItemCardDto> byScoreDesc = Comparator.comparingInt(FathomQueryService::effectiveScore).reversed();
+        Comparator<ItemCardDto> byPublishedAtDesc = Comparator.comparing(
+                FathomQueryService::effectivePublishedAt,
+                Comparator.nullsLast(Comparator.reverseOrder())
+        );
+        Comparator<ItemCardDto> byIdDesc = Comparator.comparing(
+                ItemCardDto::id,
+                Comparator.nullsLast(Comparator.reverseOrder())
+        );
+
+        boolean latest = sort != null && "latest".equalsIgnoreCase(sort.trim());
+        if (latest) {
+            return byPublishedAtDesc.thenComparing(byScoreDesc).thenComparing(byIdDesc);
+        }
+        return byScoreDesc.thenComparing(byPublishedAtDesc).thenComparing(byIdDesc);
+    }
+
+    private static int effectiveScore(ItemCardDto card) {
+        return card.analysis() != null && card.analysis().score() != null ? card.analysis().score() : 0;
+    }
+
+    private static OffsetDateTime effectivePublishedAt(ItemCardDto card) {
+        return card.publishedAt() != null ? card.publishedAt() : card.fetchedAt();
     }
 
     public Optional<ItemDetailDto> getItemDetail(Long id, Long userId) {

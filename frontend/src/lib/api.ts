@@ -192,6 +192,7 @@ export const api = {
     q?: string;
     bookmarked?: boolean;
     unreadOnly?: boolean;
+    sort?: 'score' | 'latest';
   }) => {
     const search = new URLSearchParams();
     if (params.pack && params.pack !== 'all') search.set('pack', params.pack);
@@ -204,6 +205,7 @@ export const api = {
     if (params.q && params.q.trim()) search.set('q', params.q.trim());
     if (params.bookmarked) search.set('bookmarked', 'true');
     if (params.unreadOnly) search.set('unreadOnly', 'true');
+    search.set('sort', params.sort ?? 'score');
     const qs = search.toString();
     return request<ItemCard[]>(`/items${qs ? `?${qs}` : ''}`);
   },

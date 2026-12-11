@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowDownWideNarrow,
   ArrowUp,
   Bookmark,
   CheckCircle2,
@@ -75,6 +76,7 @@ export function RadarFeedPage() {
   const sourceId = parsedSourceId !== null && !Number.isNaN(parsedSourceId) ? parsedSourceId : null;
   const pack = sourceId !== null ? 'all' : packParam;
   const verdict = searchParams.get('verdict') || 'all';
+  const sort: 'score' | 'latest' = searchParams.get('sort') === 'latest' ? 'latest' : 'score';
 
   const [contentType, setContentType] = useState('all');
   const [riskLevel, setRiskLevel] = useState('all');
@@ -117,7 +119,7 @@ export function RadarFeedPage() {
     isLoading,
     error,
   } = useQuery({
-    queryKey: ['items', { pack, sourceId, contentType, verdict, riskLevel, unreadOnly, search }],
+    queryKey: ['items', { pack, sourceId, contentType, verdict, riskLevel, unreadOnly, search, sort }],
     queryFn: () =>
       api.listItems({
         pack,
@@ -127,6 +129,7 @@ export function RadarFeedPage() {
         riskLevel,
         unreadOnly,
         q: search,
+        sort,
       }),
   });
 
@@ -145,12 +148,12 @@ export function RadarFeedPage() {
       if (prev >= items.length) return items.length - 1;
       return prev;
     });
-  }, [items.length, viewMode, pack, sourceId, unreadOnly, contentType, verdict, riskLevel, search]);
+  }, [items.length, viewMode, pack, sourceId, unreadOnly, contentType, verdict, riskLevel, search, sort]);
 
   // Reset to first item when switching scope so split preview reflects the new feed immediately
   useEffect(() => {
     setSelectedIndex(viewMode === 'split' ? 0 : -1);
-  }, [pack, sourceId, verdict, viewMode]);
+  }, [pack, sourceId, verdict, sort, viewMode]);
 
   // Keep keyboard-selected row scrolled into view
   useEffect(() => {
@@ -290,6 +293,16 @@ export function RadarFeedPage() {
       params.delete('verdict');
     } else {
       params.set('verdict', next);
+    }
+    setSearchParams(params);
+  };
+
+  const setSortOrder = (next: 'score' | 'latest') => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'score') {
+      params.delete('sort');
+    } else {
+      params.set('sort', next);
     }
     setSearchParams(params);
   };
@@ -577,9 +590,24 @@ export function RadarFeedPage() {
           )}
         </div>
 
-        <span className="font-mono text-xs tabular-nums text-muted">
-          {t('feed.shownCount', { count: items.length })}
-        </span>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex items-center gap-1.5">
+            <ArrowDownWideNarrow className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            <select
+              value={sort}
+              onChange={(e) => setSortOrder(e.target.value === 'latest' ? 'latest' : 'score')}
+              aria-label={t('feed.sortAria')}
+              className="h-[26px] rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink outline-none transition-colors hover:bg-elevated focus:border-ink"
+            >
+              <option value="score">{t('feed.sortScore')}</option>
+              <option value="latest">{t('feed.sortLatest')}</option>
+            </select>
+          </div>
+
+          <span className="font-mono text-xs tabular-nums text-muted">
+            {t('feed.shownCount', { count: items.length })}
+          </span>
+        </div>
       </div>
     </div>
   );
