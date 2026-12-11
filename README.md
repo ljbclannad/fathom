@@ -1,6 +1,10 @@
-# Fathom
+<p align="center">
+  <img src="./frontend/public/mascot/fathom-radar.png" alt="Fathom Mascot" width="144" />
+</p>
 
-**Signal, verified. Feeds, distilled.**
+<h1 align="center">Fathom</h1>
+
+<p align="center"><strong>Signal, verified. Feeds, distilled.</strong></p>
 
 > A self-hosted AI-powered RSS reader & developer signal platform — subscribe to engineering blogs, GitHub releases, Agent Skills, and Show HN via Auto-Probe or OPML 2.0; triage fast with unread counters and keyboard shortcuts; statically audit `SKILL.md` security risks; ask grounded AI questions; and deliver Daily Digests to Feishu, Slack, Discord, or custom webhooks.
 >

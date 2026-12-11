@@ -32,6 +32,7 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from './Badges';
+import { FathomMascot } from './FathomMascot';
 
 interface QuickQaMessage {
   id: string;
@@ -95,9 +96,22 @@ export function SplitPreviewPane({
   if (!item) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-canvas px-8 text-center">
-        <div className="max-w-xs space-y-2">
-          <p className="text-sm font-semibold text-ink">{t('preview.emptyTitle')}</p>
-          <p className="text-xs leading-relaxed text-muted">{t('preview.emptyDesc')}</p>
+        <div className="flex max-w-xs flex-col items-center">
+          <FathomMascot variant="radar" size="lg" />
+          <p className="mt-4 text-sm font-semibold tracking-tight text-ink">
+            {t('preview.emptyTitle')}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted">{t('preview.emptyDesc')}</p>
+          <div className="mt-4 inline-flex items-center gap-1.5 text-[11px] text-muted">
+            <kbd className="rounded border border-line bg-rail px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink">
+              j
+            </kbd>
+            <span>/</span>
+            <kbd className="rounded border border-line bg-rail px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink">
+              k
+            </kbd>
+            <span>{t('feed.keyHintNavigate')}</span>
+          </div>
         </div>
       </div>
     );

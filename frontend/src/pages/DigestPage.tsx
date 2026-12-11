@@ -11,7 +11,6 @@ import {
   ExternalLink,
   Loader2,
   Lock,
-  Newspaper,
   Plus,
   Send,
   Sparkles,
@@ -24,6 +23,7 @@ import { useI18n } from '../lib/i18n';
 import { formatDateTime, formatRelativeDate } from '../lib/packs';
 import type { DigestItem, WebhookItem, WebhookProvider, WebhookTestResult } from '../types';
 import { ScoreDial, VerdictBadge } from '../components/Badges';
+import { FathomMascot } from '../components/FathomMascot';
 
 const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
   feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
@@ -288,8 +288,8 @@ export function DigestPage() {
             </div>
           ) : digests.length === 0 ? (
             <div className="rounded-card border border-line bg-surface p-10 text-center">
-              <Newspaper className="mx-auto h-7 w-7 text-muted" />
-              <h2 className="mt-3 text-base font-bold tracking-tight text-ink">
+              <FathomMascot variant="reading" size="md" className="mx-auto" />
+              <h2 className="mt-4 text-base font-bold tracking-tight text-ink">
                 {t('digest.emptyTitle')}
               </h2>
               <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted">

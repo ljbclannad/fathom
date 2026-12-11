@@ -34,6 +34,7 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
+import { FathomMascot } from '../components/FathomMascot';
 import { SplitPreviewPane } from '../components/SplitPreviewPane';
 
 const PULSE_COLLAPSED_KEY = 'fathom_pulse_collapsed';
@@ -599,20 +600,31 @@ export function RadarFeedPage() {
 
     if (items.length === 0) {
       return (
-        <div className="m-4 rounded-card border border-line bg-surface p-10 text-center">
-          <p className="text-sm font-semibold text-ink">{t('feed.emptyTitle')}</p>
-          <p className="mt-1.5 text-xs text-muted">
-            {unreadOnly ? t('feed.emptyUnreadHint') : t('feed.emptyDefaultHint')}
-          </p>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="mt-4 rounded-md border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
-            >
-              {unreadOnly ? t('feed.showAllSignals') : t('feed.resetFilters')}
-            </button>
-          )}
+        <div
+          className={
+            isSplitMode
+              ? 'flex min-h-[360px] flex-1 items-center justify-center p-6'
+              : 'rounded-card border border-line bg-surface p-10 text-center'
+          }
+        >
+          <div className="mx-auto flex max-w-sm flex-col items-center text-center">
+            <FathomMascot variant="reading" size="lg" />
+            <p className="mt-4 text-sm font-semibold tracking-tight text-ink">
+              {unreadOnly ? t('feed.emptyUnreadTitle') : t('feed.emptyTitle')}
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted">
+              {unreadOnly ? t('feed.emptyUnreadHint') : t('feed.emptyDefaultHint')}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-4 rounded-md border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+              >
+                {unreadOnly ? t('feed.showAllSignals') : t('feed.resetFilters')}
+              </button>
+            )}
+          </div>
         </div>
       );
     }
@@ -632,7 +644,7 @@ export function RadarFeedPage() {
         {filterStrip}
 
         {statusView ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">{statusView}</div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{statusView}</div>
         ) : (
           <div className="flex min-h-0 flex-1">
             {/* Left Feed List (~42% on xl, full width below xl) */}

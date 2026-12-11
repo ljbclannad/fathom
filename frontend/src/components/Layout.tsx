@@ -35,6 +35,7 @@ import { useTheme } from '../lib/theme';
 import { useWorkbench, type ViewMode } from '../lib/workbench';
 import type { SourceStat } from '../types';
 import { FathomMark } from './FathomMark';
+import { FathomMascot } from './FathomMascot';
 import { QuickIngestModal } from './QuickIngestModal';
 import { ShortcutsModal } from './ShortcutsModal';
 
@@ -612,6 +613,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <Lock className="h-3 w-3 shrink-0 opacity-70" />
               )}
             </button>
+
+            {!isMobile && (
+              <div className="flex items-center gap-2.5 border-t border-line/70 px-1.5 pt-2">
+                <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
+                <div className="min-w-0">
+                  <div className="truncate text-[11px] font-semibold tracking-tight text-ink">
+                    Fathom
+                  </div>
+                  <div className="truncate text-[10px] text-muted">{t('nav.tagline')}</div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1048,18 +1061,21 @@ function AdminLoginModal({
         aria-modal="true"
         aria-label={t('auth.modalTitle')}
       >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold tracking-tight text-ink">{t('auth.modalTitle')}</h2>
+        <div className="relative flex flex-col items-center pt-1 text-center">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
+            className="absolute right-0 top-0 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
             aria-label={t('common.close')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
+          <FathomMascot variant="radar" size="sm" />
+          <h2 className="mt-2.5 text-base font-bold tracking-tight text-ink">
+            {t('auth.modalTitle')}
+          </h2>
         </div>
-        <p className="mt-1.5 text-xs leading-relaxed text-muted">
+        <p className="mt-1.5 text-center text-xs leading-relaxed text-muted">
           {t('auth.modalDescBefore')}
           <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">
             FATHOM_ADMIN_PASSWORD

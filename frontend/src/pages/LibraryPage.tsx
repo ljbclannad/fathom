@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Bookmark, Download, ExternalLink, Search } from 'lucide-react';
+import { Download, ExternalLink, Search } from 'lucide-react';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
@@ -11,6 +11,7 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
+import { FathomMascot } from '../components/FathomMascot';
 
 export function LibraryPage() {
   const { locale, t } = useI18n();
@@ -80,12 +81,16 @@ export function LibraryPage() {
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-card border border-line bg-surface p-10 text-center">
-          <Bookmark className="mx-auto h-6 w-6 text-muted" />
-          <p className="mt-3 text-sm font-semibold text-ink">{t('library.emptyTitle')}</p>
-          <p className="mt-1 text-xs text-muted">{t('library.emptyDesc')}</p>
+          <FathomMascot variant="reading" size="md" className="mx-auto" />
+          <p className="mt-4 text-sm font-semibold tracking-tight text-ink">
+            {t('library.emptyTitle')}
+          </p>
+          <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-muted">
+            {t('library.emptyDesc')}
+          </p>
           <Link
             to="/"
-            className="mt-4 inline-block rounded-lg border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink hover:bg-elevated"
+            className="mt-4 inline-block rounded-lg border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
           >
             {t('library.browseRadar')}
           </Link>
