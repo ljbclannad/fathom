@@ -61,7 +61,7 @@ Prerequisites: Docker Desktop / Docker Engine with Docker Compose v2+.
 
 ```bash
 # 1. Clone the repository
-git clone <your-repo-url> fathom && cd fathom
+git clone https://github.com/ljbclannad/fathom.git && cd fathom
 
 # 2. Create your environment file (works out of the box with zero LLM keys)
 cp .env.example .env
@@ -104,7 +104,51 @@ Prerequisites: **Java 21**, **Maven 3.6.3+ / 3.9+**, **Node.js 22+**, and **Post
 
 ---
 
-### Option C: Hybrid Cloud Deployment (Neon / Supabase + Cloudflare Pages + R2)
+### Option C: $0 Free Cloud Deployment (Render Blueprint + Cloudflare Pages + Neon + GitHub Actions)
+
+Deploy Fathom to the cloud for **$0/month** using free tiers across Neon, Render, Cloudflare Pages, and GitHub Actions:
+
+```text
+[Visitor Browser]
+       │
+       ▼
+[Cloudflare Pages]  ──(VITE_API_BASE_URL=https://fathom-backend.onrender.com/api)──▶  [Render Free Web Service]
+  (Static SPA + _redirects)                                                            (Docker, 512MB RAM tuned)
+                                                                                                 │
+[GitHub Actions Cron]  ──(every 2h: wake /api/health → login → /api/sources/fetch-now)───────────┘
+                                                                                                 ▼
+                                                                                     [Neon Free PostgreSQL 16]
+```
+
+1. **Database — Neon (Free Tier)**:
+   - Create a PostgreSQL 16 project on [Neon](https://neon.tech) and copy the JDBC connection string (`jdbc:postgresql://<endpoint>/<db>?sslmode=require`), username, and password.
+2. **Backend — Render Blueprint (`render.yaml`)**:
+   - In [Render](https://render.com), click **New → Blueprint** and connect this repository. Render automatically detects [`render.yaml`](./render.yaml) (`plan: free`, `healthCheckPath: /api/health`, `JAVA_OPTS=-Xms128m -Xmx320m -XX:+UseSerialGC`, and dynamic `$PORT` binding).
+   - Fill in the prompted `sync: false` environment variables:
+     - **Required**: `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET` (32+ random chars).
+     - **Frontend Origin**: `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL` (set to your Cloudflare Pages URL, e.g. `https://fathom.pages.dev`, after step 3).
+     - **Optional AI / GitHub**: `FATHOM_LLM_BASE_URL`, `FATHOM_LLM_API_KEY`, `FATHOM_LLM_MODEL`, `FATHOM_GITHUB_TOKEN`, and GitHub OAuth variables below.
+3. **Frontend — Cloudflare Pages (Free Tier)**:
+   - In [Cloudflare Pages](https://pages.cloudflare.com), connect this repository with:
+     - **Root directory**: `frontend`
+     - **Build command**: `npm run build`
+     - **Build output directory**: `dist`
+     - **Environment variable**: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`
+   - [`frontend/public/_redirects`](./frontend/public/_redirects) (`/* /index.html 200`) is already bundled so client-side routes (`/items/:id`, `/sources`, `/digest`, `/library`) reload cleanly.
+   - Copy your assigned `https://<project>.pages.dev` URL back into Render's `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL`.
+4. **Optional Automated Refresh — GitHub Actions (`.github/workflows/scheduled-fetch.yml`)**:
+   - Render Free instances spin down after 15 minutes of inactivity. The included [`scheduled-fetch.yml`](./.github/workflows/scheduled-fetch.yml) workflow wakes your Render service every 2 hours (and supports manual `workflow_dispatch`) to run `POST /api/sources/fetch-now`.
+   - To enable it, add two Repository Secrets under **Settings → Secrets and variables → Actions**:
+     - `FATHOM_BACKEND_URL`: `https://<your-render-service>.onrender.com` (no trailing slash)
+     - `FATHOM_ADMIN_PASSWORD`: your Render `FATHOM_ADMIN_PASSWORD`
+   - Until both secrets are configured, the workflow exits cleanly (`exit 0`) without noisy failure alerts.
+5. **Optional GitHub OAuth Callback Update**:
+   - In your GitHub OAuth App settings, set **Homepage URL** to `https://<project>.pages.dev` and **Authorization callback URL** to `https://<your-render-service>.onrender.com/api/auth/github/callback`.
+   - Match `FATHOM_GITHUB_OAUTH_CALLBACK_URL` and `FATHOM_FRONTEND_BASE_URL` on Render, and set `FATHOM_ADMIN_GITHUB_LOGINS` to your GitHub username.
+
+---
+
+### Option D: Self-Hosted Hybrid Cloud (Neon / Supabase + Cloudflare Pages + Tunnel + R2)
 
 Run Fathom as a fast public read-only showcase with near-zero cost:
 

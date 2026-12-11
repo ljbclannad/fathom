@@ -1,0 +1,55 @@
+name: Scheduled Feed Fetch
+
+on:
+  schedule:
+    # Run every 2 hours to wake the Render free instance and refresh enabled sources
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: fathom-scheduled-fetch
+  cancel-in-progress: false
+
+jobs:
+  fetch-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake backend and trigger source fetch
+        env:
+          FATHOM_BACKEND_URL: ${{ secrets.FATHOM_BACKEND_URL }}
+          FATHOM_ADMIN_PASSWORD: ${{ secrets.FATHOM_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${FATHOM_BACKEND_URL:-}" ] || [ -z "${FATHOM_ADMIN_PASSWORD:-}" ]; then
+            echo "Scheduled fetch skipped: configure repository secrets FATHOM_BACKEND_URL and FATHOM_ADMIN_PASSWORD to enable automated cloud refreshes."
+            echo "  - FATHOM_BACKEND_URL: e.g. https://fathom-backend.onrender.com (without trailing slash)"
+            echo "  - FATHOM_ADMIN_PASSWORD: matches FATHOM_ADMIN_PASSWORD on your Render service"
+            exit 0
+          fi
+
+          BACKEND_URL="${FATHOM_BACKEND_URL%/}"
+
+          echo "Waking Fathom backend at ${BACKEND_URL}/api/health ..."
+          curl --retry 12 --retry-delay 8 --retry-all-errors -fsS "${BACKEND_URL}/api/health"
+          echo ""
+
+          echo "Authenticating admin session ..."
+          LOGIN_PAYLOAD="$(jq -n --arg password "${FATHOM_ADMIN_PASSWORD}" '{password: $password}')"
+          TOKEN="$(curl -fsS -X POST "${BACKEND_URL}/api/auth/login" \
+            -H "Content-Type: application/json" \
+            -d "${LOGIN_PAYLOAD}" | jq -r '.token // empty')"
+
+          if [ -z "${TOKEN}" ]; then
+            echo "::error::Failed to obtain JWT token from ${BACKEND_URL}/api/auth/login"
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+
+          echo "Triggering POST ${BACKEND_URL}/api/sources/fetch-now ..."
+          curl -fsS --max-time 300 -X POST "${BACKEND_URL}/api/sources/fetch-now" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json"
+          echo ""
+          echo "Scheduled fetch completed."
