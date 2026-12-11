@@ -1,0 +1,40 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider } from './lib/auth';
+import { ThemeProvider } from './lib/theme';
+import { Layout } from './components/Layout';
+import { RadarFeedPage } from './pages/RadarFeedPage';
+import { ItemDetailPage } from './pages/ItemDetailPage';
+import { SourcesPage } from './pages/SourcesPage';
+import { LibraryPage } from './pages/LibraryPage';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 20_000,
+      retry: 1,
+    },
+  },
+});
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Layout>
+              <Routes>
+                <Route path="/" element={<RadarFeedPage />} />
+                <Route path="/items/:id" element={<ItemDetailPage />} />
+                <Route path="/sources" element={<SourcesPage />} />
+                <Route path="/library" element={<LibraryPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Layout>
+          </BrowserRouter>
+        </AuthProvider>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}

@@ -1,0 +1,128 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eff2f6;
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --border-line: #dce2ea;
+  --accent: #0f766e;
+}
+
+.dark {
+  --bg-canvas: #0b1118;
+  --bg-surface: #111a24;
+  --bg-elevated: #172330;
+  --text-primary: #e6edf5;
+  --text-muted: #8fa3b8;
+  --border-line: #233242;
+  --accent: #2dd4bf;
+}
+
+/* Clean Markdown reader typography */
+.fathom-prose {
+  max-width: 74ch;
+  line-height: 1.7;
+  font-size: 0.95rem;
+}
+
+.fathom-prose h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-top: 1.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.fathom-prose h2 {
+  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.5rem;
+  margin-bottom: 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border-line);
+}
+
+.fathom-prose h3 {
+  font-size: 1.02rem;
+  font-weight: 600;
+  margin-top: 1.2rem;
+  margin-bottom: 0.4rem;
+}
+
+.fathom-prose p {
+  margin-bottom: 0.9rem;
+}
+
+.fathom-prose ul,
+.fathom-prose ol {
+  margin-left: 1.35rem;
+  margin-bottom: 0.9rem;
+}
+
+.fathom-prose ul {
+  list-style-type: disc;
+}
+
+.fathom-prose ol {
+  list-style-type: decimal;
+}
+
+.fathom-prose li {
+  margin-bottom: 0.3rem;
+}
+
+.fathom-prose code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.84em;
+  padding: 0.12rem 0.36rem;
+  border-radius: 0.25rem;
+  background-color: var(--bg-elevated);
+}
+
+.fathom-prose pre {
+  background-color: #0d1520;
+  color: #e2e8f0;
+  padding: 0.9rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  margin-bottom: 1rem;
+  border: 1px solid var(--border-line);
+}
+
+.fathom-prose pre code {
+  background-color: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.fathom-prose blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.9rem;
+  color: var(--text-muted);
+  margin: 1rem 0;
+}
+
+.fathom-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fathom-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 1rem;
+  font-size: 0.875rem;
+}
+
+.fathom-prose th,
+.fathom-prose td {
+  border: 1px solid var(--border-line);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}

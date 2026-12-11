@@ -1,0 +1,73 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: fathom-backend
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/fathom}
+    username: ${SPRING_DATASOURCE_USERNAME:fathom}
+    password: ${SPRING_DATASOURCE_PASSWORD:fathom_dev_password}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 15000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+fathom:
+  auth:
+    admin-password: ${FATHOM_ADMIN_PASSWORD:fathom-admin}
+    jwt-secret: ${FATHOM_AUTH_JWT_SECRET:fathom-dev-secret-change-in-production-32bytes!}
+    token-ttl-hours: ${FATHOM_AUTH_TOKEN_TTL_HOURS:168}
+  seed-demo: ${FATHOM_SEED_DEMO:true}
+  llm:
+    base-url: ${FATHOM_LLM_BASE_URL:https://api.openai.com/v1}
+    api-key: ${FATHOM_LLM_API_KEY:}
+    model: ${FATHOM_LLM_MODEL:gpt-4o-mini}
+    timeout-seconds: 45
+  github:
+    token: ${FATHOM_GITHUB_TOKEN:}
+    api-base-url: https://api.github.com
+  scheduler:
+    enabled: ${FATHOM_SCHEDULER_ENABLED:true}
+    cron: ${FATHOM_SCHEDULER_CRON:0 */30 * * * *}
+  storage:
+    local-dir: ${FATHOM_STORAGE_LOCAL_DIR:./data/snapshots}
+  r2:
+    enabled: ${FATHOM_R2_ENABLED:false}
+    endpoint: ${FATHOM_R2_ENDPOINT:}
+    bucket: ${FATHOM_R2_BUCKET:fathom-snapshots}
+    access-key: ${FATHOM_R2_ACCESS_KEY:}
+    secret-key: ${FATHOM_R2_SECRET_KEY:}
+  cors:
+    allowed-origins: ${FATHOM_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost:8080}
+
+logging:
+  level:
+    dev.fathom: INFO
