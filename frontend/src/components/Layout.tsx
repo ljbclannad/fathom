@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Bookmark,
+  Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, STARTER_PACKS } from '../lib/packs';
 import { useTheme } from '../lib/theme';
@@ -119,6 +121,31 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const activePack = activeSourceId !== null ? 'all' : activePackParam;
 
   const [expandedPacks, setExpandedPacks] = useState<Record<string, boolean>>(loadExpandedPacks);
+  const [rssCopied, setRssCopied] = useState(false);
+  const rssCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rssCopyTimerRef.current !== null) {
+        window.clearTimeout(rssCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyCuratedRss = async () => {
+    const url = api.curatedFeedUrl(activePack);
+    const ok = await copyTextToClipboard(url);
+    if (!ok) return;
+    setRssCopied(true);
+    setBannerMessage(t('rss.curatedCopiedNotice', { url }));
+    if (rssCopyTimerRef.current !== null) {
+      window.clearTimeout(rssCopyTimerRef.current);
+    }
+    rssCopyTimerRef.current = window.setTimeout(() => {
+      setRssCopied(false);
+      rssCopyTimerRef.current = null;
+    }, 2000);
+  };
 
   const { data: stats } = useQuery({
     queryKey: ['stats'],
@@ -330,10 +357,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(false)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink"
             aria-label={t('nav.closeSidebarAria')}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         ) : !collapsed ? (
           <button
@@ -655,16 +682,45 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            {!isMobile && (
-              <div className="flex items-center gap-2.5 border-t border-line/70 px-1.5 pt-2">
-                <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
-                <div className="min-w-0">
-                  <div className="truncate text-[11px] font-semibold tracking-tight text-ink">
-                    Fathom
+            {!isMobile ? (
+              <div className="flex items-center justify-between gap-2 border-t border-line/70 px-1.5 pt-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
+                  <div className="min-w-0">
+                    <div className="truncate text-[11px] font-semibold tracking-tight text-ink">
+                      Fathom
+                    </div>
+                    <div className="truncate text-[10px] text-muted">{t('nav.tagline')}</div>
                   </div>
-                  <div className="truncate text-[10px] text-muted">{t('nav.tagline')}</div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCuratedRss()}
+                  className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                    rssCopied
+                      ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
+                      : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                  }`}
+                  title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
+                  aria-label={t('rss.curatedTitle')}
+                >
+                  {rssCopied ? <Check className="h-3.5 w-3.5" /> : <Rss className="h-3.5 w-3.5" />}
+                </button>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleCopyCuratedRss()}
+                className={`flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                  rssCopied
+                    ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
+                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                }`}
+                title={t('rss.curatedTitle')}
+              >
+                {rssCopied ? <Check className="h-3.5 w-3.5" /> : <Rss className="h-3.5 w-3.5" />}
+                <span>{rssCopied ? t('rss.curatedCopied') : t('rss.curatedBtn')}</span>
+              </button>
             )}
           </div>
         )}
@@ -703,13 +759,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
         }`}
       >
         {/* Sticky Frosted Command Top Bar (52px) */}
-        <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-line bg-canvas/85 px-3 backdrop-blur-md sm:gap-3 sm:px-4">
+        <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-1.5 border-b border-line bg-canvas/85 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4">
           {/* Left: Mobile Drawer Toggle + Scope Title + Unread Badge + Unread/All Segmented Toggle */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink lg:hidden"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink md:h-8 md:w-8 lg:hidden"
               aria-label={t('nav.openSidebarAria')}
             >
               <Menu className="h-4 w-4" />
@@ -788,7 +844,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           )}
 
           {/* Right: View Mode Switcher, Mark Read, 中/EN, Theme, ?, Admin */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {isRadarRoute && (
               <>
                 <ViewModeSegmented value={viewMode} onChange={setViewMode} />
@@ -806,7 +862,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       )
                     }
                     disabled={isMarkingRead}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50"
+                    className="inline-flex h-9 min-w-[36px] items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50 md:h-8 md:min-w-0 md:px-2.5"
                     title={t('feed.markReadScopeTitle', { action: markAllLabel })}
                   >
                     <CheckCheck className="h-3.5 w-3.5 text-muted" />
@@ -822,7 +878,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={toggleLocale}
-              className="inline-flex h-8 items-center gap-0.5 rounded-md border border-line bg-surface px-2 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+              className="inline-flex h-9 items-center gap-0.5 rounded-md border border-line bg-surface px-2 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink md:h-8"
               title={t('lang.switchTitle')}
               aria-label={t('lang.switchAria')}
             >
@@ -843,7 +899,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink md:h-8 md:w-8"
               title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
               aria-label={t('theme.toggleAria')}
             >
@@ -863,7 +919,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
             {/* Account Display / Sign In Button */}
             {isAuthenticated && user ? (
-              <div className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface pl-1.5 pr-1 text-xs">
+              <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface pl-1.5 pr-1 text-xs md:h-8">
                 <UserAvatar user={user} size="sm" />
                 <span className="hidden max-w-[110px] truncate font-medium text-ink sm:inline">
                   {user.displayName || user.username}
@@ -876,7 +932,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={logout}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted transition-colors hover:bg-elevated hover:text-ink md:h-6 md:w-6"
                   title={t('nav.signOut')}
                   aria-label={t('nav.signOut')}
                 >
@@ -887,7 +943,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={openLoginModal}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-selected px-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
+                className="inline-flex h-9 min-w-[36px] items-center justify-center gap-1.5 rounded-md bg-selected px-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 md:h-8 md:min-w-0"
                 title={t('nav.adminLoginTitle')}
               >
                 <LogIn className="h-3.5 w-3.5" />
@@ -987,7 +1043,7 @@ function RailNavItem({
       type="button"
       onClick={onClick}
       title={collapsed ? `${label}${showBadge ? ` (${badge})` : ''}` : undefined}
-      className={`relative flex w-full items-center rounded-md text-[13px] transition-colors ${
+      className={`relative flex min-h-[36px] w-full items-center rounded-md text-[13px] transition-colors md:min-h-0 ${
         collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5'
       } ${
         active
@@ -1060,7 +1116,7 @@ function ViewModeSegmented({
 
   return (
     <div
-      className="inline-flex h-8 items-center rounded-md border border-line bg-rail p-0.5"
+      className="inline-flex h-9 items-center rounded-md border border-line bg-rail p-0.5 md:h-8"
       role="group"
       aria-label={t('feed.viewModeAria')}
     >
@@ -1074,7 +1130,7 @@ function ViewModeSegmented({
             title={opt.title}
             aria-label={opt.title}
             aria-pressed={active}
-            className={`inline-flex h-full items-center gap-1 rounded px-2 text-xs font-medium transition-colors ${
+            className={`inline-flex h-full items-center gap-1 rounded px-1.5 text-xs font-medium transition-colors sm:px-2 ${
               active
                 ? 'bg-selected text-selected-ink'
                 : 'text-muted hover:text-ink'

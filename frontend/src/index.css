@@ -80,9 +80,11 @@
 
 /* Clean Markdown reader typography (< 78ch comfortable measure) */
 .fathom-prose {
-  max-width: 72ch;
+  max-width: min(72ch, 100%);
   line-height: 1.72;
   font-size: 0.95rem;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .fathom-prose h1 {
@@ -138,6 +140,9 @@
   padding: 0.14rem 0.38rem;
   border-radius: 0.25rem;
   background-color: rgb(var(--fill-muted));
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fathom-prose pre {
@@ -145,7 +150,9 @@
   color: #f5f5f5;
   padding: 0.95rem 1.05rem;
   border-radius: 8px;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin-bottom: 1rem;
   border: 1px solid var(--border-line);
 }
@@ -154,6 +161,14 @@
   background-color: transparent;
   padding: 0;
   color: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.fathom-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
 }
 
 .fathom-prose blockquote {
@@ -176,7 +191,10 @@
 }
 
 .fathom-prose table {
-  width: 100%;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   margin-bottom: 1rem;
   font-size: 0.875rem;
@@ -196,8 +214,11 @@
 
 /* Compact Markdown styling for AI Q&A answers */
 .fathom-prose-compact {
+  max-width: 100%;
   line-height: 1.65;
   font-size: 0.8125rem;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .fathom-prose-compact p {
@@ -232,6 +253,9 @@
   padding: 0.1rem 0.32rem;
   border-radius: 0.25rem;
   background-color: rgb(var(--fill-muted));
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .fathom-prose-compact pre {
@@ -239,7 +263,9 @@
   color: #f5f5f5;
   padding: 0.65rem 0.8rem;
   border-radius: 8px;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin: 0.5rem 0;
   border: 1px solid var(--border-line);
 }
@@ -248,6 +274,36 @@
   background-color: transparent;
   padding: 0;
   color: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.fathom-prose-compact table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.78rem;
+}
+
+.fathom-prose-compact th,
+.fathom-prose-compact td {
+  border: 1px solid var(--border-line);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+
+.fathom-prose-compact th {
+  background-color: rgb(var(--fill-muted));
+  font-weight: 600;
+}
+
+.fathom-prose-compact img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
 }
 
 .fathom-prose-compact a {

@@ -5,6 +5,7 @@ import {
   ArrowDownWideNarrow,
   ArrowUp,
   Bookmark,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -18,12 +19,15 @@ import {
   Loader2,
   Newspaper,
   RefreshCw,
+  Rss,
   Search,
+  SlidersHorizontal,
   Star,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import {
   formatDateTime,
@@ -145,8 +149,34 @@ export function RadarFeedPage() {
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [rssCopied, setRssCopied] = useState(false);
+  const rssCopyTimerRef = useRef<number | null>(null);
 
   const itemRefs = useRef<Map<number, HTMLElement>>(new Map());
+
+  useEffect(() => {
+    return () => {
+      if (rssCopyTimerRef.current !== null) {
+        window.clearTimeout(rssCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyCuratedRss = async () => {
+    const url = api.curatedFeedUrl(pack);
+    const ok = await copyTextToClipboard(url);
+    if (!ok) return;
+    setRssCopied(true);
+    setBannerMessage(t('rss.curatedCopiedNotice', { url }));
+    if (rssCopyTimerRef.current !== null) {
+      window.clearTimeout(rssCopyTimerRef.current);
+    }
+    rssCopyTimerRef.current = window.setTimeout(() => {
+      setRssCopied(false);
+      rssCopyTimerRef.current = null;
+    }, 2000);
+  };
 
   useEffect(() => {
     try {
@@ -550,6 +580,13 @@ export function RadarFeedPage() {
     unreadOnly ||
     search.trim().length > 0;
 
+  const activeSecondaryFilterCount =
+    (contentType !== 'all' ? 1 : 0) +
+    (verdict !== 'all' ? 1 : 0) +
+    (riskLevel !== 'all' ? 1 : 0) +
+    (!hideSkip && verdict !== 'skip' ? 1 : 0) +
+    (!groupReleases ? 1 : 0);
+
   const resetFilters = () => {
     setContentType('all');
     setRiskLevel('all');
@@ -659,13 +696,26 @@ export function RadarFeedPage() {
           </div>
         )}
 
-        {/* Right: Quick Digest / Admin Re-analyze / Fetch CTA + Collapse Toggle */}
+        {/* Right: Quick Digest / Curated RSS / Admin Re-analyze / Fetch CTA + Collapse Toggle */}
         <div className="flex shrink-0 items-center gap-1.5">
           {!pulseCollapsed && (
             <>
+              <button
+                type="button"
+                onClick={() => void handleCopyCuratedRss()}
+                title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
+                aria-label={t('rss.curatedTitle')}
+                className={`inline-flex h-9 w-9 items-center justify-center rounded-md border text-xs font-medium transition-colors md:h-7 md:w-7 ${
+                  rssCopied
+                    ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
+                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                }`}
+              >
+                {rssCopied ? <Check className="h-3.5 w-3.5" /> : <Rss className="h-3.5 w-3.5" />}
+              </button>
               <Link
                 to="/digest"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-elevated md:h-7 md:min-h-0"
               >
                 <Newspaper className="h-3 w-3 text-muted" />
                 <span>{t('hero.openDigest')}</span>
@@ -677,7 +727,7 @@ export function RadarFeedPage() {
                     onClick={() => requireAdmin(() => reanalyzeBatchMutation.mutate())}
                     disabled={reanalyzeBatchMutation.isPending}
                     title={t('admin.reanalyzeBatchTitle')}
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50 md:h-7 md:min-h-0"
                   >
                     {reanalyzeBatchMutation.isPending ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -694,7 +744,7 @@ export function RadarFeedPage() {
                     type="button"
                     onClick={triggerFetchNow}
                     disabled={isFetchingNow}
-                    className="inline-flex h-7 items-center gap-1 rounded-md bg-selected px-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md bg-selected px-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50 md:h-7 md:min-h-0"
                   >
                     <RefreshCw className={`h-3 w-3 ${isFetchingNow ? 'animate-spin' : ''}`} />
                     <span>{isFetchingNow ? t('hero.fetching') : t('hero.fetchNow')}</span>
@@ -707,7 +757,7 @@ export function RadarFeedPage() {
           <button
             type="button"
             onClick={() => setPulseCollapsed((v) => !v)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink md:h-7 md:w-7"
             aria-label={pulseCollapsed ? t('hero.expandAria') : t('hero.collapseAria')}
             aria-expanded={!pulseCollapsed}
           >
@@ -747,21 +797,21 @@ export function RadarFeedPage() {
       {/* Mobile Search + Unread Toggle */}
       <div className="flex items-center gap-2 md:hidden">
         <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('feed.searchPlaceholder')}
-            className="h-8 w-full rounded-md border border-line bg-rail pl-8 pr-3 text-xs text-ink outline-none focus:border-ink focus:bg-canvas"
+            className="h-9 w-full rounded-md border border-line bg-rail pl-8 pr-3 text-xs text-ink outline-none focus:border-ink focus:bg-canvas"
           />
         </div>
         {isAuthenticated && (
-          <div className="inline-flex h-8 items-center rounded-md border border-line bg-rail p-0.5 sm:hidden">
+          <div className="inline-flex h-9 items-center rounded-md border border-line bg-rail p-0.5 sm:hidden">
             <button
               type="button"
               onClick={() => setUnreadOnly(true)}
-              className={`rounded px-2 py-0.5 text-xs font-medium ${
+              className={`inline-flex h-full items-center rounded px-2.5 text-xs font-medium ${
                 unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
               }`}
             >
@@ -770,7 +820,7 @@ export function RadarFeedPage() {
             <button
               type="button"
               onClick={() => setUnreadOnly(false)}
-              className={`rounded px-2 py-0.5 text-xs font-medium ${
+              className={`inline-flex h-full items-center rounded px-2.5 text-xs font-medium ${
                 !unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
               }`}
             >
@@ -780,9 +830,95 @@ export function RadarFeedPage() {
         )}
       </div>
 
-      {/* Inline Pill Filters: Content Type / Verdict / Hide Skip / Group Releases / Risk / Clear */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Inline Pill Filters: Collapsible secondary filters on mobile (< md), full single bar on desktop (>= md) */}
+      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
+        {/* Mobile Quick Controls (Filters Toggle + Time Window + Sort) & Desktop Right Controls */}
+        <div className="order-1 flex flex-wrap items-center justify-between gap-2 md:order-2 md:justify-end">
+          <button
+            type="button"
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            aria-expanded={mobileFiltersOpen}
+            aria-label={t('feed.filtersToggleAria')}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors md:hidden ${
+              mobileFiltersOpen || activeSecondaryFilterCount > 0
+                ? 'border-selected bg-selected text-selected-ink'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('feed.filtersToggle')}</span>
+            {activeSecondaryFilterCount > 0 && (
+              <span
+                className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold leading-none tabular-nums ${
+                  mobileFiltersOpen || activeSecondaryFilterCount > 0
+                    ? 'bg-selected-ink/20 text-selected-ink'
+                    : 'bg-elevated text-ink'
+                }`}
+              >
+                {activeSecondaryFilterCount}
+              </span>
+            )}
+            {mobileFiltersOpen ? (
+              <ChevronUp className="h-3 w-3 shrink-0 opacity-80" />
+            ) : (
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-80" />
+            )}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Segmented Time-Window Pills */}
+            <div
+              className="inline-flex min-h-[36px] items-center rounded-md border border-line bg-rail p-0.5 md:h-[26px] md:min-h-0"
+              role="group"
+              aria-label={t('feed.timeWindowAria')}
+            >
+              {TIME_WINDOWS.map((win) => {
+                const active = days === win.value;
+                return (
+                  <button
+                    key={win.value}
+                    type="button"
+                    onClick={() => setTimeWindow(win.value)}
+                    aria-pressed={active}
+                    className={`inline-flex min-h-[30px] items-center rounded px-2 py-0.5 text-xs font-medium leading-none transition-colors md:min-h-0 ${
+                      active
+                        ? 'bg-selected text-selected-ink'
+                        : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {t(win.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="inline-flex items-center gap-1">
+              <ArrowDownWideNarrow className="hidden h-3.5 w-3.5 text-muted sm:block" aria-hidden="true" />
+              <select
+                value={sort}
+                onChange={(e) => setSortOrder(e.target.value === 'latest' ? 'latest' : 'score')}
+                aria-label={t('feed.sortAria')}
+                className="min-h-[36px] rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink outline-none transition-colors hover:bg-elevated focus:border-ink md:h-[26px] md:min-h-0"
+              >
+                <option value="score">{t('feed.sortScore')}</option>
+                <option value="latest">{t('feed.sortLatest')}</option>
+              </select>
+            </div>
+
+            <span className="hidden font-mono text-xs tabular-nums text-muted sm:inline">
+              {t('feed.shownCount', { count: displaySignals.length })}
+            </span>
+          </div>
+        </div>
+
+        {/* Secondary Filters: Collapsible drawer on < md, always inline on md+ */}
+        <div
+          className={`order-2 flex-wrap items-center gap-1.5 md:order-1 md:flex ${
+            mobileFiltersOpen
+              ? 'flex rounded-lg border border-line bg-rail/60 p-2.5 md:rounded-none md:border-0 md:bg-transparent md:p-0'
+              : 'hidden'
+          }`}
+        >
           {/* Content Type Pills */}
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('feed.filterTypeAria')}>
             {CONTENT_TYPES.map((ct) => {
@@ -793,7 +929,7 @@ export function RadarFeedPage() {
                   type="button"
                   onClick={() => setContentType(active ? 'all' : ct)}
                   aria-pressed={active}
-                  className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex min-h-[36px] items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0 md:px-2 ${
                     active
                       ? 'border-selected bg-selected text-selected-ink'
                       : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
@@ -817,7 +953,7 @@ export function RadarFeedPage() {
                   type="button"
                   onClick={() => setVerdictFilter(active ? 'all' : v)}
                   aria-pressed={active}
-                  className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex min-h-[36px] items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0 md:px-2 ${
                     active
                       ? 'border-selected bg-selected text-selected-ink'
                       : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
@@ -839,7 +975,7 @@ export function RadarFeedPage() {
                 ? t('feed.hideSkipBypassedTitle')
                 : t('feed.hideSkipTitle')
             }
-            className={`inline-flex h-[26px] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[36px] items-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors md:h-[26px] md:min-h-0 md:px-2 ${
               effectiveExcludeSkip
                 ? 'border-line bg-elevated text-ink'
                 : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
@@ -855,7 +991,7 @@ export function RadarFeedPage() {
             onClick={() => setGroupReleases((v) => !v)}
             aria-pressed={groupReleases}
             title={t('feed.groupReleasesTitle')}
-            className={`inline-flex h-[26px] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[36px] items-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors md:h-[26px] md:min-h-0 md:px-2 ${
               groupReleases
                 ? 'border-line bg-elevated text-ink'
                 : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
@@ -872,7 +1008,7 @@ export function RadarFeedPage() {
             value={riskLevel}
             onChange={(e) => setRiskLevel(e.target.value)}
             aria-label={t('feed.filterRiskAria')}
-            className={`h-[26px] rounded-md border px-2 text-xs font-medium outline-none transition-colors ${
+            className={`min-h-[36px] rounded-md border px-2 text-xs font-medium outline-none transition-colors md:h-[26px] md:min-h-0 ${
               riskLevel !== 'all'
                 ? 'border-selected bg-selected text-selected-ink'
                 : 'border-line bg-surface text-muted hover:text-ink'
@@ -890,57 +1026,12 @@ export function RadarFeedPage() {
             <button
               type="button"
               onClick={resetFilters}
-              className="inline-flex h-[26px] items-center gap-1 rounded-md px-2 text-xs text-muted transition-colors hover:bg-elevated hover:text-ink"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 text-xs text-muted transition-colors hover:bg-elevated hover:text-ink md:h-[26px] md:min-h-0"
             >
               <X className="h-3 w-3" />
               <span>{t('feed.clearFilters')}</span>
             </button>
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Segmented Time-Window Pills */}
-          <div
-            className="inline-flex h-[26px] items-center rounded-md border border-line bg-rail p-0.5"
-            role="group"
-            aria-label={t('feed.timeWindowAria')}
-          >
-            {TIME_WINDOWS.map((win) => {
-              const active = days === win.value;
-              return (
-                <button
-                  key={win.value}
-                  type="button"
-                  onClick={() => setTimeWindow(win.value)}
-                  aria-pressed={active}
-                  className={`rounded px-2 py-0.5 text-xs font-medium leading-none transition-colors ${
-                    active
-                      ? 'bg-selected text-selected-ink'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  {t(win.labelKey)}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="inline-flex items-center gap-1.5">
-            <ArrowDownWideNarrow className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-            <select
-              value={sort}
-              onChange={(e) => setSortOrder(e.target.value === 'latest' ? 'latest' : 'score')}
-              aria-label={t('feed.sortAria')}
-              className="h-[26px] rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink outline-none transition-colors hover:bg-elevated focus:border-ink"
-            >
-              <option value="score">{t('feed.sortScore')}</option>
-              <option value="latest">{t('feed.sortLatest')}</option>
-            </select>
-          </div>
-
-          <span className="font-mono text-xs tabular-nums text-muted">
-            {t('feed.shownCount', { count: displaySignals.length })}
-          </span>
         </div>
       </div>
 

@@ -67,6 +67,25 @@ export function SplitPreviewPane({
   const [qaError, setQaError] = useState<string | null>(null);
   const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const qaEndRef = useRef<HTMLDivElement | null>(null);
+
+  const askPresets = [
+    {
+      id: 'takeaways',
+      label: t('detail.presetTakeawaysLabel'),
+      prompt: t('detail.presetTakeawaysPrompt'),
+    },
+    {
+      id: 'architecture',
+      label: t('detail.presetArchitectureLabel'),
+      prompt: t('detail.presetArchitecturePrompt'),
+    },
+    {
+      id: 'adoption',
+      label: t('detail.presetAdoptionLabel'),
+      prompt: t('detail.presetAdoptionPrompt'),
+    },
+  ];
 
   // Reset local tab, Q&A & copy feedback state when switching selected item
   useEffect(() => {
@@ -111,6 +130,9 @@ export function SplitPreviewPane({
         },
       ]);
       setQuestion('');
+      window.setTimeout(() => {
+        qaEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 50);
     },
     onError: (err) => {
       setQaError(err instanceof ApiError ? err.message : t('detail.askErrorFallback'));
@@ -174,14 +196,18 @@ export function SplitPreviewPane({
     }, 1500);
   };
 
-  const handleAskSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = question.trim();
+  const submitQuestion = (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
     if (!trimmed || askMutation.isPending) return;
     requireAdmin(() => {
       setQaError(null);
       askMutation.mutate(trimmed);
     });
+  };
+
+  const handleAskSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitQuestion(question);
   };
 
   return (
@@ -487,14 +513,31 @@ export function SplitPreviewPane({
           )}
 
           {/* Rendered Markdown Article / README Preview */}
-          <section>
+          <section className="min-w-0 max-w-full">
             {contentTab === 'skill' && skillMdContent ? (
-              <pre className="overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
+              <pre className="max-w-full overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
                 {skillMdContent}
               </pre>
             ) : detail ? (
-              <div className="fathom-prose text-ink">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              <div className="fathom-prose max-w-full overflow-x-auto text-ink">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    pre: ({ children, ...props }) => (
+                      <pre className="max-w-full overflow-x-auto" {...props}>
+                        {children}
+                      </pre>
+                    ),
+                    table: ({ children, ...props }) => (
+                      <div className="my-4 max-w-full overflow-x-auto">
+                        <table {...props}>{children}</table>
+                      </div>
+                    ),
+                    img: ({ ...props }) => (
+                      <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
+                    ),
+                  }}
+                >
                   {detail.rawContent || detail.rawSummary || t('detail.noContentSnapshot')}
                 </ReactMarkdown>
               </div>
@@ -525,13 +568,14 @@ export function SplitPreviewPane({
                     {msg.question}
                   </div>
                   <div className="rounded-lg border border-line bg-rail p-3">
-                    <div className="fathom-prose-compact text-ink">
+                    <div className="fathom-prose-compact max-w-full overflow-x-auto text-ink">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.answer}</ReactMarkdown>
                     </div>
                     <div className="mt-1.5 font-mono text-[10px] text-muted">{msg.modelName}</div>
                   </div>
                 </div>
               ))}
+              <div ref={qaEndRef} />
             </section>
           )}
         </div>
@@ -563,30 +607,49 @@ export function SplitPreviewPane({
             )}
           </div>
         ) : (
-          <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted" />
-            <input
-              type="text"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              disabled={askMutation.isPending}
-              placeholder={t('preview.quickAskPlaceholder')}
-              className="h-8 min-w-0 flex-1 rounded-md border border-line bg-canvas px-3 text-xs text-ink outline-none transition-colors placeholder:text-muted focus:border-ink disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={askMutation.isPending || !question.trim()}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45"
-              title={t('detail.askSendAria')}
-              aria-label={t('detail.askSendAria')}
-            >
-              {askMutation.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Send className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </form>
+          <div className="space-y-2">
+            {/* One-Click Quick AI Deep-Reading Presets */}
+            <div className="fathom-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {askPresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => submitQuestion(preset.prompt)}
+                  disabled={askMutation.isPending}
+                  title={preset.prompt}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:border-ink/30 hover:bg-elevated disabled:opacity-50"
+                >
+                  <Sparkles className="h-2.5 w-2.5 shrink-0 text-muted" />
+                  <span>{preset.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted" />
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                disabled={askMutation.isPending}
+                placeholder={t('preview.quickAskPlaceholder')}
+                className="h-8 min-w-0 flex-1 rounded-md border border-line bg-canvas px-3 text-xs text-ink outline-none transition-colors placeholder:text-muted focus:border-ink disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={askMutation.isPending || !question.trim()}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45"
+                title={t('detail.askSendAria')}
+                aria-label={t('detail.askSendAria')}
+              >
+                {askMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </form>
+          </div>
         )}
       </div>
     </div>

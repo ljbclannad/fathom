@@ -16,6 +16,7 @@ import type {
   ReanalyzeBatchRequest,
   ReanalyzeBatchResponse,
   SourceItem,
+  SourcesCleanupResponse,
   StatsSummary,
   TagStat,
   WebhookItem,
@@ -186,6 +187,19 @@ export const api = {
     }),
 
   opmlExportUrl: () => `${API_BASE}/sources/opml/export`,
+
+  curatedFeedUrl: (pack?: string) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const base = /^https?:\/\//i.test(API_BASE) ? API_BASE : `${origin}${API_BASE}`;
+    const qs = pack && pack !== 'all' ? `?pack=${encodeURIComponent(pack)}` : '';
+    return `${base}/feed.xml${qs}`;
+  },
+
+  cleanupSources: (olderThanDays = 30) =>
+    request<SourcesCleanupResponse>('/sources/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ olderThanDays }),
+    }),
 
   importOpml: (payload: { opmlXml: string; defaultPackCode: string }) =>
     request<OpmlImportResponse>('/sources/opml/import', {
