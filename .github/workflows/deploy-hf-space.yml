@@ -1,0 +1,84 @@
+name: Deploy to Hugging Face Space
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'hf-space/**'
+      - '.github/workflows/deploy-hf-space.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: fathom-deploy-hf-space
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stage and push backend to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ secrets.HF_SPACE_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${HF_TOKEN:-}" ] || [ -z "${HF_SPACE_ID:-}" ]; then
+            echo "Hugging Face Space deploy skipped: configure repository secrets to enable automatic deployment."
+            echo "  - HF_TOKEN: Hugging Face access token with Write permission"
+            echo "  - HF_SPACE_ID: target Space ID in '<hf-username>/<space-name>' format (e.g. ljbclannad/fathom-backend)"
+            exit 0
+          fi
+
+          echo "::add-mask::${HF_TOKEN}"
+
+          SPACE_ID="$(printf '%s' "${HF_SPACE_ID}" | sed 's#^/*##; s#/*$##')"
+          case "${SPACE_ID}" in
+            */*) ;;
+            *)
+              echo "::error::Invalid HF_SPACE_ID format. Expected '<hf-username>/<space-name>' (e.g. ljbclannad/fathom-backend)."
+              exit 1
+              ;;
+          esac
+
+          STAGE_DIR="/tmp/hf-space-stage"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}/backend"
+
+          cp hf-space/README.md "${STAGE_DIR}/README.md"
+          cp hf-space/Dockerfile "${STAGE_DIR}/Dockerfile"
+          cp backend/pom.xml "${STAGE_DIR}/backend/pom.xml"
+          cp -R backend/src "${STAGE_DIR}/backend/src"
+
+          # Safety check: ensure no secrets, .env files, or build artifacts enter the Space repo
+          find "${STAGE_DIR}" \( -name ".env" -o -name ".env.*" -o -name "target" \) -exec rm -rf {} +
+
+          cd "${STAGE_DIR}"
+          git init -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Deploy Fathom backend (${GITHUB_SHA::7})"
+
+          ASKPASS_SCRIPT="$(mktemp)"
+          chmod 700 "${ASKPASS_SCRIPT}"
+          trap 'rm -f "${ASKPASS_SCRIPT}"' EXIT
+          cat <<'EOF' > "${ASKPASS_SCRIPT}"
+          #!/usr/bin/env sh
+          case "$1" in
+            *Username*) printf '%s\n' "user" ;;
+            *Password*) printf '%s\n' "${HF_TOKEN}" ;;
+          esac
+          EOF
+
+          echo "Pushing staged backend to Hugging Face Space: ${SPACE_ID} ..."
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" \
+            git push --force "https://user@huggingface.co/spaces/${SPACE_ID}" main:main
+
+          echo "Successfully pushed to https://huggingface.co/spaces/${SPACE_ID}"

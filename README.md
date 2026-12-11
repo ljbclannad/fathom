@@ -104,47 +104,52 @@ Prerequisites: **Java 21**, **Maven 3.6.3+ / 3.9+**, **Node.js 22+**, and **Post
 
 ---
 
-### Option C: $0 Free Cloud Deployment (Render Blueprint + Cloudflare Pages + Neon + GitHub Actions)
+### Option C: $0 Free Cloud Deployment (Hugging Face Spaces + Cloudflare Pages + Neon + GitHub Actions)
 
-Deploy Fathom to the cloud for **$0/month** using free tiers across Neon, Render, Cloudflare Pages, and GitHub Actions:
+Deploy Fathom to the cloud for **$0/month (no credit card required)** using **Hugging Face Spaces (Docker SDK, Free 2 vCPU / 16GB RAM)**, Cloudflare Pages, Neon PostgreSQL, and GitHub Actions:
 
 ```text
 [Visitor Browser]
        │
        ▼
-[Cloudflare Pages]  ──(VITE_API_BASE_URL=https://fathom-backend.onrender.com/api)──▶  [Render Free Web Service]
-  (Static SPA + _redirects)                                                            (Docker, 512MB RAM tuned)
-                                                                                                 │
-[GitHub Actions Cron]  ──(every 2h: wake /api/health → login → /api/sources/fetch-now)───────────┘
-                                                                                                 ▼
-                                                                                     [Neon Free PostgreSQL 16]
+[Cloudflare Pages]  ──(VITE_API_BASE_URL=https://<hf-user>-<space-name>.hf.space/api)──▶  [Hugging Face Space]
+  (Static SPA + _redirects)                                                                  (Docker, 2 vCPU / 16GB RAM)
+                                                                                                       │
+[GitHub Actions Cron]  ──(every 2h: wake /api/health → login → /api/sources/fetch-now)─────────────────┘
+                                                                                                       ▼
+                                                                                           [Neon Free PostgreSQL 16]
 ```
 
-1. **Database — Neon (Free Tier)**:
-   - Create a PostgreSQL 16 project on [Neon](https://neon.tech) and copy the JDBC connection string (`jdbc:postgresql://<endpoint>/<db>?sslmode=require`), username, and password.
-2. **Backend — Render Blueprint (`render.yaml`)**:
-   - In [Render](https://render.com), click **New → Blueprint** and connect this repository. Render automatically detects [`render.yaml`](./render.yaml) (`plan: free`, `healthCheckPath: /api/health`, `JAVA_OPTS=-Xms128m -Xmx320m -XX:+UseSerialGC`, and dynamic `$PORT` binding).
-   - Fill in the prompted `sync: false` environment variables:
-     - **Required**: `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET` (32+ random chars).
-     - **Frontend Origin**: `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL` (set to your Cloudflare Pages URL, e.g. `https://fathom.pages.dev`, after step 3).
-     - **Optional AI / GitHub**: `FATHOM_LLM_BASE_URL`, `FATHOM_LLM_API_KEY`, `FATHOM_LLM_MODEL`, `FATHOM_GITHUB_TOKEN`, and GitHub OAuth variables below.
-3. **Frontend — Cloudflare Pages (Free Tier)**:
+1. **Create a Public Docker Space on Hugging Face**:
+   - Open [huggingface.co/new-space](https://huggingface.co/new-space), pick a Space name (e.g. `fathom-backend`), choose **Space SDK: Docker → Blank**, **Hardware: CPU basic (2 vCPU · 16GB RAM · Free)**, and set **Visibility: Public**.
+2. **Add Neon DB, Admin & Optional LLM Secrets in HF Space Settings**:
+   - Create a free PostgreSQL 16 project on [Neon](https://neon.tech) and copy the JDBC URL (`jdbc:postgresql://<endpoint>/<db>?sslmode=require`), username, and password.
+   - In your Space, open **Settings → Variables and secrets** and add:
+     - **Required Secrets**: `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET` (32+ random chars).
+     - **Optional AI / GitHub Secrets**: `FATHOM_LLM_BASE_URL`, `FATHOM_LLM_API_KEY`, `FATHOM_LLM_MODEL`, `FATHOM_GITHUB_TOKEN`, and GitHub OAuth variables (`FATHOM_GITHUB_OAUTH_CLIENT_ID`, `FATHOM_GITHUB_OAUTH_CLIENT_SECRET`, `FATHOM_GITHUB_OAUTH_CALLBACK_URL`, `FATHOM_ADMIN_GITHUB_LOGINS`).
+3. **Configure GitHub Secrets & Trigger Auto-Deploy (`.github/workflows/deploy-hf-space.yml`)**:
+   - In your GitHub repo **Settings → Secrets and variables → Actions**, add:
+     - `HF_TOKEN`: a Hugging Face access token with **Write** permission (`https://huggingface.co/settings/tokens`)
+     - `HF_SPACE_ID`: `<your-hf-name>/<space-name>` (e.g. `ljbclannad/fathom-backend`)
+   - Go to **Actions → `Deploy to Hugging Face Space` → Run workflow** (future pushes to `main` touching `backend/**` or `hf-space/**` deploy automatically; until both secrets are configured, the workflow exits cleanly with `exit 0`).
+   - Once the Space finishes building [`hf-space/Dockerfile`](./hf-space/Dockerfile), your live backend URL is `https://<hf-user>-<space-name>.hf.space` (verify via `/api/health`).
+4. **Deploy Frontend to Cloudflare Pages (Free Tier)**:
    - In [Cloudflare Pages](https://pages.cloudflare.com), connect this repository with:
      - **Root directory**: `frontend`
      - **Build command**: `npm run build`
      - **Build output directory**: `dist`
-     - **Environment variable**: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`
+     - **Environment variable**: `VITE_API_BASE_URL=https://<hf-user>-<space-name>.hf.space/api`
    - [`frontend/public/_redirects`](./frontend/public/_redirects) (`/* /index.html 200`) is already bundled so client-side routes (`/items/:id`, `/sources`, `/digest`, `/library`) reload cleanly.
-   - Copy your assigned `https://<project>.pages.dev` URL back into Render's `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL`.
-4. **Optional Automated Refresh — GitHub Actions (`.github/workflows/scheduled-fetch.yml`)**:
-   - Render Free instances spin down after 15 minutes of inactivity. The included [`scheduled-fetch.yml`](./.github/workflows/scheduled-fetch.yml) workflow wakes your Render service every 2 hours (and supports manual `workflow_dispatch`) to run `POST /api/sources/fetch-now`.
-   - To enable it, add two Repository Secrets under **Settings → Secrets and variables → Actions**:
-     - `FATHOM_BACKEND_URL`: `https://<your-render-service>.onrender.com` (no trailing slash)
-     - `FATHOM_ADMIN_PASSWORD`: your Render `FATHOM_ADMIN_PASSWORD`
+   - Backfill your assigned `https://<project>.pages.dev` URL into your HF Space **Settings → Variables and secrets** as `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL` (if using GitHub OAuth, also set your OAuth App callback URL and `FATHOM_GITHUB_OAUTH_CALLBACK_URL` to `https://<hf-user>-<space-name>.hf.space/api/auth/github/callback`).
+5. **Optional Keep-Warm & Automated Refresh — GitHub Actions (`.github/workflows/scheduled-fetch.yml`)**:
+   - Free Hugging Face Spaces sleep after 48 hours of inactivity. Add two GitHub Repository Secrets under **Settings → Secrets and variables → Actions** so [`scheduled-fetch.yml`](./.github/workflows/scheduled-fetch.yml) runs every 2 hours to refresh feeds and keep the Space warm indefinitely:
+     - `FATHOM_BACKEND_URL`: `https://<hf-user>-<space-name>.hf.space` (no trailing slash)
+     - `FATHOM_ADMIN_PASSWORD`: matches `FATHOM_ADMIN_PASSWORD` in your Space settings
    - Until both secrets are configured, the workflow exits cleanly (`exit 0`) without noisy failure alerts.
-5. **Optional GitHub OAuth Callback Update**:
-   - In your GitHub OAuth App settings, set **Homepage URL** to `https://<project>.pages.dev` and **Authorization callback URL** to `https://<your-render-service>.onrender.com/api/auth/github/callback`.
-   - Match `FATHOM_GITHUB_OAUTH_CALLBACK_URL` and `FATHOM_FRONTEND_BASE_URL` on Render, and set `FATHOM_ADMIN_GITHUB_LOGINS` to your GitHub username.
+
+#### Alternative Backend Host: Render Blueprint (`render.yaml`)
+
+Prefer Render instead of Hugging Face Spaces? Connect this repository in [Render](https://render.com) via **New → Blueprint**—Render automatically detects [`render.yaml`](./render.yaml) (`plan: free`, `healthCheckPath: /api/health`, `JAVA_OPTS=-Xms128m -Xmx320m -XX:+UseSerialGC`, and dynamic `$PORT` binding). Fill in the same Neon/Admin/CORS/OAuth `sync: false` environment variables, point Cloudflare Pages `VITE_API_BASE_URL` and GitHub Secret `FATHOM_BACKEND_URL` at `https://<your-render-service>.onrender.com`, and optionally enable `scheduled-fetch.yml` to wake the Render free instance every 2 hours.
 
 ---
 
