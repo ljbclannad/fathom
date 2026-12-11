@@ -188,7 +188,7 @@ Deploy Fathom to the cloud for **$0/month (no credit card required)** using **Hu
        │
        ▼
 [Cloudflare Pages]  ──(VITE_API_BASE_URL=https://<hf-user>-<space-name>.hf.space/api)──▶  [Hugging Face Space]
-  (Static SPA + _redirects)                                                                  (Docker, 2 vCPU / 16GB RAM)
+  (Static SPA)                                                                               (Docker, 2 vCPU / 16GB RAM)
                                                                                                        │
 [GitHub Actions Cron]  ──(every 2h: wake /api/health → login → /api/sources/fetch-now)─────────────────┘
                                                                                                        ▼
@@ -214,7 +214,7 @@ Deploy Fathom to the cloud for **$0/month (no credit card required)** using **Hu
      - **Build command**: `npm run build`
      - **Build output directory**: `dist`
      - **Environment variable**: `VITE_API_BASE_URL=https://<hf-user>-<space-name>.hf.space/api`
-   - [`frontend/public/_redirects`](./frontend/public/_redirects) (`/* /index.html 200`) is already bundled so client-side routes (`/items/:id`, `/sources`, `/digest`, `/library`) reload cleanly.
+   - Cloudflare Pages serves `index.html` automatically for unmatched routes (native SPA fallback when no `404.html` is present), so client-side routes (`/items/:id`, `/sources`, `/digest`, `/library`) reload cleanly without a `_redirects` file.
    - Backfill your assigned `https://<project>.pages.dev` URL into your HF Space **Settings → Variables and secrets** as `FATHOM_CORS_ALLOWED_ORIGINS` and `FATHOM_FRONTEND_BASE_URL` (if using GitHub OAuth, also set your OAuth App callback URL and `FATHOM_GITHUB_OAUTH_CALLBACK_URL` to `https://<hf-user>-<space-name>.hf.space/api/auth/github/callback`).
 5. **Optional Keep-Warm & Automated Refresh — GitHub Actions (`.github/workflows/scheduled-fetch.yml`)**:
    - Free Hugging Face Spaces sleep after 48 hours of inactivity. Add two GitHub Repository Secrets under **Settings → Secrets and variables → Actions** so [`scheduled-fetch.yml`](./.github/workflows/scheduled-fetch.yml) runs every 2 hours to refresh feeds and keep the Space warm indefinitely:
