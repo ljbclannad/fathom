@@ -12,6 +12,7 @@ public class UserNoteEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    private Long userId;
     private Long itemId;
     private Boolean isBookmarked;
     private Boolean isRead;
@@ -24,6 +25,14 @@ public class UserNoteEntity {
 
     public void setId(Long id) {
         this.id = id;
+    }
+
+    public Long getUserId() {
+        return userId;
+    }
+
+    public void setUserId(Long userId) {
+        this.userId = userId;
     }
 
     public Long getItemId() {

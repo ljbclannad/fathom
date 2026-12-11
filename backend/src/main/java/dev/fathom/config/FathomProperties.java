@@ -3,7 +3,10 @@ package dev.fathom.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 @ConfigurationProperties(prefix = "fathom")
 public class FathomProperties {
@@ -94,6 +97,8 @@ public class FathomProperties {
         private String adminPassword = "fathom-admin";
         private String jwtSecret = "fathom-dev-secret-change-in-production-32bytes!";
         private long tokenTtlHours = 168;
+        private String frontendBaseUrl = "http://localhost:3000";
+        private GithubOAuth github = new GithubOAuth();
 
         public String getAdminPassword() {
             return adminPassword;
@@ -117,6 +122,86 @@ public class FathomProperties {
 
         public void setTokenTtlHours(long tokenTtlHours) {
             this.tokenTtlHours = tokenTtlHours;
+        }
+
+        public String getFrontendBaseUrl() {
+            return frontendBaseUrl;
+        }
+
+        public void setFrontendBaseUrl(String frontendBaseUrl) {
+            this.frontendBaseUrl = frontendBaseUrl;
+        }
+
+        public GithubOAuth getGithub() {
+            return github;
+        }
+
+        public void setGithub(GithubOAuth github) {
+            this.github = github;
+        }
+
+        public static class GithubOAuth {
+            private String clientId = "";
+            private String clientSecret = "";
+            private String callbackUrl = "http://localhost:3000/api/auth/github/callback";
+            private String adminLogins = "";
+
+            public String getClientId() {
+                return clientId;
+            }
+
+            public void setClientId(String clientId) {
+                this.clientId = clientId;
+            }
+
+            public String getClientSecret() {
+                return clientSecret;
+            }
+
+            public void setClientSecret(String clientSecret) {
+                this.clientSecret = clientSecret;
+            }
+
+            public String getCallbackUrl() {
+                return callbackUrl;
+            }
+
+            public void setCallbackUrl(String callbackUrl) {
+                this.callbackUrl = callbackUrl;
+            }
+
+            public String getAdminLogins() {
+                return adminLogins;
+            }
+
+            public void setAdminLogins(String adminLogins) {
+                this.adminLogins = adminLogins;
+            }
+
+            public boolean isConfigured() {
+                return clientId != null && !clientId.isBlank()
+                        && clientSecret != null && !clientSecret.isBlank();
+            }
+
+            public Set<String> getAdminLoginSet() {
+                Set<String> logins = new LinkedHashSet<>();
+                if (adminLogins != null) {
+                    for (String login : adminLogins.split(",")) {
+                        String trimmed = login.trim().toLowerCase(Locale.ROOT);
+                        if (!trimmed.isEmpty()) {
+                            logins.add(trimmed);
+                        }
+                    }
+                }
+                return logins;
+            }
+
+            public boolean isAdminLogin(String login) {
+                if (login == null || login.isBlank()) {
+                    return false;
+                }
+                return getAdminLoginSet().contains(login.trim().toLowerCase(Locale.ROOT));
+            }
         }
     }
 

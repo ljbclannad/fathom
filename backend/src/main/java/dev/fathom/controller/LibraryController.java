@@ -1,8 +1,10 @@
 package dev.fathom.controller;
 
+import dev.fathom.auth.AuthContext;
 import dev.fathom.dto.ApiDtos.ItemCardDto;
 import dev.fathom.service.FathomQueryService;
 import dev.fathom.storage.SnapshotStorage;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -31,19 +33,25 @@ public class LibraryController {
     @GetMapping
     public List<ItemCardDto> listLibrary(
             @RequestParam(required = false) String pack,
-            @RequestParam(required = false) String q) {
-        return queryService.listFeed(pack, null, null, null, q, true, null, 200);
+            @RequestParam(required = false) String q,
+            HttpServletRequest request) {
+        Long userId = AuthContext.getUserId(request);
+        return queryService.listFeed(pack, null, null, null, q, true, null, 200, userId);
     }
 
     @GetMapping(value = "/export", produces = "text/markdown; charset=UTF-8")
     public ResponseEntity<byte[]> exportMarkdown(
             @RequestParam(required = false) String pack,
-            @RequestParam(required = false) String q) {
-        String markdown = queryService.buildLibraryMarkdownExport(pack, q);
+            @RequestParam(required = false) String q,
+            HttpServletRequest request) {
+        Long userId = AuthContext.getUserId(request);
+        String markdown = queryService.buildLibraryMarkdownExport(pack, q, userId);
         String filename = "fathom-library-" + LocalDate.now() + ".md";
-        try {
-            snapshotStorage.putText("exports/" + filename, markdown, "text/markdown; charset=utf-8");
-        } catch (Exception ignored) {
+        if (userId != null) {
+            try {
+                snapshotStorage.putText("exports/user-" + userId + "-" + filename, markdown, "text/markdown; charset=utf-8");
+            } catch (Exception ignored) {
+            }
         }
 
         HttpHeaders headers = new HttpHeaders();

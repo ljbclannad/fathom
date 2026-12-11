@@ -5,6 +5,7 @@ import dev.fathom.config.FathomProperties;
 import dev.fathom.entity.ItemAnalysisEntity;
 import dev.fathom.entity.ItemEntity;
 import dev.fathom.entity.SourceEntity;
+import dev.fathom.entity.UserEntity;
 import dev.fathom.entity.UserNoteEntity;
 import dev.fathom.mapper.ItemAnalysisMapper;
 import dev.fathom.mapper.ItemMapper;
@@ -35,6 +36,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final ItemMapper itemMapper;
     private final ItemAnalysisMapper analysisMapper;
     private final UserNoteMapper userNoteMapper;
+    private final UserService userService;
     private final SkillSecurityScanner securityScanner;
     private final DigestService digestService;
 
@@ -43,6 +45,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                           ItemMapper itemMapper,
                           ItemAnalysisMapper analysisMapper,
                           UserNoteMapper userNoteMapper,
+                          UserService userService,
                           SkillSecurityScanner securityScanner,
                           DigestService digestService) {
         this.properties = properties;
@@ -50,6 +53,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.itemMapper = itemMapper;
         this.analysisMapper = analysisMapper;
         this.userNoteMapper = userNoteMapper;
+        this.userService = userService;
         this.securityScanner = securityScanner;
         this.digestService = digestService;
     }
@@ -66,6 +70,9 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
 
         log.info("Seeding Fathom Phase 1 demo dataset across all 3 Starter Packs...");
+        UserEntity adminUser = userService.ensureLocalAdminUser();
+        Long adminUserId = adminUser != null ? adminUser.getId() : null;
+
         Map<String, SourceEntity> sourcesByEndpoint = new HashMap<>();
         for (SourceEntity s : sourceMapper.selectList(null)) {
             sourcesByEndpoint.put(s.getEndpoint(), s);
@@ -124,7 +131,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Teams standardizing internal coding-agent workflows across Claude Code, Codex, and custom harnesses.",
                 List.of("skill", "skill-md", "agent-skills", "official"),
                 true,
-                "Great blueprint for our internal repo skills. Notice how short the frontmatter descriptions are — keeps router context tight."
+                "Great blueprint for our internal repo skills. Notice how short the frontmatter descriptions are — keeps router context tight.",
+                adminUserId
         );
 
         // 2. ai_agent — Community Skill with Security Findings (demonstrates Fathom Skill Security Engine)
@@ -179,7 +187,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Do not install. Useful strictly as a security test case illustrating why SKILL.md static inspection matters.",
                 List.of("skill", "security-alert", "skill-md", "prompt-injection"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         // 3. ai_agent — Agent Harness Release
@@ -215,7 +224,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Engineers building agent runtimes, CI coding bots, or enterprise guardrails around autonomous tool execution.",
                 List.of("harness", "coding-agent", "hooks", "official"),
                 true,
-                "Check the hook schema design — moving policy enforcement out of prompt text into pre/post tool hooks is the right seam."
+                "Check the hook schema design — moving policy enforcement out of prompt text into pre/post tool hooks is the right seam.",
+                adminUserId
         );
 
         // 4. ai_agent — MCP Servers
@@ -250,7 +260,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Backend engineers exposing internal APIs or databases to coding agents via MCP.",
                 List.of("harness", "mcp", "typescript", "official"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         // 5. ai_agent — OpenHands
@@ -285,7 +296,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Platform teams building cloud-hosted coding agents or replayable evaluation pipelines.",
                 List.of("agent", "coding-agent", "python", "sandbox"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         // 6. ai_engineering — Engineering Blog (Simon Willison style)
@@ -316,7 +328,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "AI engineers tuning agent tool outputs, compaction strategies, and multi-agent handoffs.",
                 List.of("article", "context-engineering", "ai-agents", "evals"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         // 7. ai_engineering — Evals Guide
@@ -347,7 +360,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Engineers shipping LLM features who need reliable regression gates in CI without heavy infra.",
                 List.of("article", "evals", "llm-engineering", "testing"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         // 8. oss_design — Show HN OSS Repo
@@ -384,7 +398,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "Backend engineers and OSS maintainers studying crisp CLI ergonomics and local Postgres workflows.",
                 List.of("repo", "show-hn", "postgres", "rust", "developer-tools"),
                 false,
-                ""
+                "",
+                adminUserId
         );
 
         log.info("Demo dataset seeded successfully (8 verified items).");
@@ -409,7 +424,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                           String fitScenarios,
                           List<String> tags,
                           boolean bookmarked,
-                          String noteMarkdown) {
+                          String noteMarkdown,
+                          Long adminUserId) {
         ItemEntity item = new ItemEntity();
         item.setSourceId(source != null ? source.getId() : null);
         item.setCanonicalUrl(url);
@@ -444,8 +460,9 @@ public class DemoDataSeeder implements ApplicationRunner {
         analysis.setAnalyzedAt(publishedAt.plusMinutes(5));
         analysisMapper.insert(analysis);
 
-        if (bookmarked || (noteMarkdown != null && !noteMarkdown.isBlank())) {
+        if (adminUserId != null && (bookmarked || (noteMarkdown != null && !noteMarkdown.isBlank()))) {
             UserNoteEntity note = new UserNoteEntity();
+            note.setUserId(adminUserId);
             note.setItemId(item.getId());
             note.setIsBookmarked(bookmarked);
             note.setIsRead(bookmarked);
