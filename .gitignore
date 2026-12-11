@@ -39,7 +39,7 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 .eslintcache
-.tsbuildinfo
+*.tsbuildinfo
 
 # --- IDE & Editors ---
 .idea/
@@ -68,5 +68,6 @@ Desktop.ini
 # --- Logs & Local Runtime Data ---
 logs/
 *.log
+data/
 tmp/
 .tmp/

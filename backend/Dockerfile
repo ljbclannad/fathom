@@ -25,7 +25,9 @@ WORKDIR /app
 
 RUN apk add --no-cache curl \
     && addgroup -S fathom \
-    && adduser -S fathom -G fathom
+    && adduser -S fathom -G fathom \
+    && mkdir -p /app/data/snapshots \
+    && chown -R fathom:fathom /app
 
 COPY --from=builder --chown=fathom:fathom /app/app.jar /app/app.jar
 
@@ -35,6 +37,6 @@ ENV JAVA_OPTS="-Xms256m -Xmx512m"
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD sh -c 'curl -fsS http://127.0.0.1:8080/actuator/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1 || nc -z 127.0.0.1 8080'
+    CMD curl -fsS http://127.0.0.1:8080/api/health >/dev/null || exit 1
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

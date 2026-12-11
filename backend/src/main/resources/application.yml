@@ -10,7 +10,7 @@ spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/fathom}
     username: ${SPRING_DATASOURCE_USERNAME:fathom}
-    password: ${SPRING_DATASOURCE_PASSWORD:fathom_dev_password}
+    password: ${SPRING_DATASOURCE_PASSWORD:fathom}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10

@@ -78,17 +78,19 @@ When `FATHOM_SEED_DEMO=true`, Fathom initializes three curated Starter Packs so 
 All tables are managed via Flyway migrations in PostgreSQL 16 (with `pgvector` enabled for Phase 2 semantic indexing).
 
 ### 3.1 `sources`
-Tracks configured ingestion feeds and starter-pack bindings.
+Tracks configured ingestion feeds and Starter Pack bindings (`V1__init.sql` / `V2__seed_starter_packs.sql`).
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` / `UUID` (PK) | Unique source identifier |
-| `name` | `VARCHAR` | Human-readable source label |
-| `type` | `VARCHAR` | Connector type (`RSS`, `GITHUB_REPO`, `GITHUB_SEARCH`, `HACKER_NEWS`, `SKILL_REGISTRY`, `MANUAL`) |
-| `pack` | `VARCHAR` | Starter pack slug (`agent-skill-harness`, `ai-engineering`, `show-hn-oss`, or custom) |
-| `config_json` | `JSONB` | Connector parameters (feed URL, repo owner/name, query filter, branch) |
+| `id` | `BIGSERIAL` (PK) | Unique source identifier |
+| `pack_code` | `VARCHAR(64)` | Starter Pack slug (`ai_agent`, `ai_engineering`, `oss_design`) |
+| `source_type` | `VARCHAR(32)` | Connector type (`github_search`, `github_release`, `hn`, `rss`, `manual`) |
+| `name` | `VARCHAR(200)` | Human-readable source label |
+| `endpoint` | `TEXT` | Feed URL, `owner/repo`, or search query |
+| `config_json` | `JSONB` | Connector parameters (`sort`, `perPage`, `minPoints`, `defaultContentType`, `provenance`) |
+| `fetch_interval_min` | `INTEGER` | Polling cadence in minutes (default `60`) |
 | `enabled` | `BOOLEAN` | Whether scheduled polling is active |
-| `last_synced_at` | `TIMESTAMPTZ` | Timestamp of last successful sync |
+| `last_fetched_at` | `TIMESTAMPTZ` | Timestamp of last fetch attempt |
 | `last_error` | `TEXT` | Last ingestion error for observability |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
 
@@ -97,59 +99,61 @@ Canonical deduplicated units of technical signal with full provenance metadata.
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` / `UUID` (PK) | Unique item identifier |
-| `source_id` | `FK -> sources.id` | Originating source (provenance link) |
-| `canonical_url` | `VARCHAR` (UNIQUE) | Normalized URL used for cross-source deduplication |
-| `title` | `VARCHAR` | Item title |
-| `item_type` | `VARCHAR` | Classification (`ARTICLE`, `REPO`, `SKILL`, `SHOW_HN`, `RELEASE`) |
-| `author` | `VARCHAR` | Author or repository owner |
-| `summary` | `TEXT` | Raw excerpt / README snippet / feed summary |
-| `raw_content` | `TEXT` | Fetched text or `SKILL.md` content for analysis |
-| `provenance_json` | `JSONB` | Origin metadata (source URL, stars/points, commit SHA, fetched timestamp, secondary sightings) |
-| `tags` | `TEXT[]` / `JSONB` | Normalized topic tags |
-| `status` | `VARCHAR` | Lifecycle state (`NEW`, `ANALYZED`, `STARRED`, `ARCHIVED`) |
+| `id` | `BIGSERIAL` (PK) | Unique item identifier |
+| `source_id` | `BIGINT` (`FK -> sources.id`) | Originating source (nullable for manual ingest) |
+| `canonical_url` | `TEXT` (UNIQUE) | Normalized URL used for cross-source deduplication |
+| `content_type` | `VARCHAR(32)` | Classification (`skill`, `harness`, `agent`, `repo`, `article`) |
+| `provenance` | `VARCHAR(32)` | Origin class (`official`, `engineering_blog`, `github_radar`, `community`, `manual`) |
+| `title` | `VARCHAR(512)` | Item title |
+| `author` | `VARCHAR(200)` | Author or repository owner |
+| `raw_summary` | `TEXT` | Raw excerpt / description / feed summary |
+| `raw_content` | `TEXT` | Fetched README / article body |
+| `metadata_json` | `JSONB` | Hard metrics & inspection artifacts (`stars`, `forks`, `language`, `license`, `detected_files`, `skill_md_content`, `hn_points`, `snapshot_ref`) |
+| `status` | `VARCHAR(32)` | Lifecycle state (`pending`, `analyzed`, `failed`) |
 | `published_at` | `TIMESTAMPTZ` | Original upstream publication timestamp |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
+| `fetched_at` | `TIMESTAMPTZ` | Ingestion timestamp |
 
 ### 3.3 `item_analyses`
-Versioned verification outputs combining deterministic security checks and AI scorecards.
+Verification outputs combining deterministic security checks and AI/heuristic scorecards.
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` / `UUID` (PK) | Unique analysis identifier |
-| `item_id` | `FK -> items.id` | Target item |
-| `analyzer_mode` | `VARCHAR` | `LLM` or `FALLBACK_DETERMINISTIC` |
-| `model_name` | `VARCHAR` | Model identifier used (or `heuristic-v1`) |
-| `signal_score` | `INTEGER` | Composite 0–100 engineering signal score |
-| `verdict` | `VARCHAR` | High-level verdict (`HIGH_SIGNAL`, `WORTH_WATCHING`, `HYPE_WARNING`, `SECURITY_RISK`) |
-| `scorecard_json` | `JSONB` | Structured dimensions (novelty, engineering rigor, reproducibility, hype-vs-substance, TL;DR, key claims) |
-| `security_risk_level` | `VARCHAR` | `SAFE`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or `N/A` |
-| `security_findings_json` | `JSONB` | Array of deterministic scanner matches (`ruleId`, `severity`, `excerpt`, `remediation`) |
-| `created_at` | `TIMESTAMPTZ` | Analysis generation timestamp |
+| `id` | `BIGSERIAL` (PK) | Unique analysis identifier |
+| `item_id` | `BIGINT` (UNIQUE `FK -> items.id`) | Target item |
+| `one_liner` | `TEXT` | Concise single-sentence technical synthesis |
+| `verdict` | `VARCHAR(32)` | High-level verdict (`must_read`, `skim`, `skip`) |
+| `score` | `INTEGER` (0–100) | Composite engineering signal score |
+| `highlights_json` | `JSONB` | Array of verified technical highlights |
+| `fit_scenarios` | `TEXT` | When and for whom this signal is actionable |
+| `tags_json` | `JSONB` | Normalized topic tags |
+| `security_report_json` | `JSONB` | Structured audit (`risk_level`: `low`/`medium`/`high`, `has_skill_md`, `findings[]`) |
+| `model_name` | `VARCHAR(128)` | LLM model identifier (or `heuristic-v1` in zero-key fallback mode) |
+| `analyzed_at` | `TIMESTAMPTZ` | Analysis generation timestamp |
 
 ### 3.4 `user_notes`
-Persistent distilled knowledge authored by the admin/engineer for an item.
+Persistent reading state, bookmarks, and personal Markdown notes per item.
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` / `UUID` (PK) | Unique note identifier |
-| `item_id` | `FK -> items.id` | Associated item (nullable for standalone synthesis notes) |
-| `title` | `VARCHAR` | Note title |
-| `content_md` | `TEXT` | Markdown body (supports code blocks & Mermaid) |
-| `is_public` | `BOOLEAN` | Controls visibility in Public Read-Only mode |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
+| `id` | `BIGSERIAL` (PK) | Unique note identifier |
+| `item_id` | `BIGINT` (UNIQUE `FK -> items.id`) | Associated item |
+| `is_bookmarked` | `BOOLEAN` | Saved to Library & Markdown export |
+| `is_read` | `BOOLEAN` | Read/unread status in Radar Feed |
+| `note_markdown` | `TEXT` | Personal Markdown notes |
+| `updated_at` | `TIMESTAMPTZ` | Last update timestamp |
 
 ### 3.5 `study_sessions`
-Tracks focused Deep Dive sessions (and hosts Phase 2 repo exploration context and cited Q&A transcripts).
+Phase 2 placeholder table for interactive repository deep-dive sessions.
 
 | Column | Type | Description |
 |---|---|---|
-| `id` | `BIGSERIAL` / `UUID` (PK) | Unique session identifier |
-| `item_id` | `FK -> items.id` | Target item or repository under study |
-| `title` | `VARCHAR` | Session objective / topic |
-| `status` | `VARCHAR` | `ACTIVE`, `COMPLETED`, `ARCHIVED` |
-| `context_json` | `JSONB` | Reading checklist, architecture map snapshot, cited Q&A messages |
-| `summary_md` | `TEXT` | Distilled session wrap-up |
+| `id` | `BIGSERIAL` (PK) | Unique session identifier |
+| `item_id` | `BIGINT` (`FK -> items.id`) | Target item or repository under study |
+| `repo_url` | `TEXT` | Target Git repository URL |
+| `architecture_mermaid` | `TEXT` | Synthesized Mermaid system/module diagram |
+| `roadmap_json` | `JSONB` | Guided source-code reading checklist |
+| `qa_history_json` | `JSONB` | Grounded `file:line`-cited Q&A transcript |
+| `status` | `VARCHAR(32)` | Session lifecycle state (`planned`, `active`, `completed`) |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | Audit timestamps |
 
 ---

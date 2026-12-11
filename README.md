@@ -127,10 +127,11 @@ Run Fathom as a fast public read-only site with minimal operational overhead usi
      ```
 
 2. **Optional Object Storage — Cloudflare R2**:
-   - Create an R2 bucket (e.g., `fathom-assets`) and an R2 API token.
+   - Create an R2 bucket (e.g., `fathom-snapshots`) and an R2 API token.
    - Set `FATHOM_R2_ENABLED=true` along with `FATHOM_R2_ENDPOINT`, `FATHOM_R2_BUCKET`, `FATHOM_R2_ACCESS_KEY`, and `FATHOM_R2_SECRET_KEY` in `.env`.
 
 3. **Backend + Cloudflare Tunnel**:
+   - Set a strong `FATHOM_ADMIN_PASSWORD`, `FATHOM_AUTH_JWT_SECRET`, and include your Pages origin in `FATHOM_CORS_ALLOWED_ORIGINS` (e.g. `https://fathom.pages.dev`).
    - Run the backend container on any lightweight VPS, homelab, or mini-PC (`JAVA_OPTS=-Xms256m -Xmx512m` fits comfortably in 768 MB RAM):
      ```bash
      docker compose up -d --build --no-deps backend
@@ -172,7 +173,9 @@ All runtime settings are documented with provider presets in [`.env.example`](./
 |---|---|---|
 | `FATHOM_PORT` | `3000` | Host port mapped to Nginx frontend (`:80`) |
 | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/fathom` | JDBC URL (override for Neon / Supabase with SSL) |
-| `FATHOM_ADMIN_PASSWORD` | `fathom-admin` | Password unlocking admin mutations & curation |
+| `FATHOM_ADMIN_PASSWORD` | `fathom-admin` | Password unlocking admin mutations & curation (`POST /api/auth/login`) |
+| `FATHOM_AUTH_JWT_SECRET` | *(dev default)* | Secret key signing Admin HS256 JWT tokens (set a strong value in prod) |
+| `FATHOM_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` | Comma-separated allowed browser origins (add Cloudflare Pages domain) |
 | `FATHOM_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (DeepSeek / OpenAI / OpenRouter / Ollama) |
 | `FATHOM_LLM_API_KEY` | *(empty)* | API key; leave empty to use deterministic fallback analyzer |
 | `FATHOM_LLM_MODEL` | `gpt-4o-mini` | Target model ID |
