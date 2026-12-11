@@ -1,12 +1,22 @@
 import type {
   AuthStatus,
+  DigestItem,
+  FeedProbeResult,
   FetchRunSummary,
   HealthStatus,
+  ItemAskResponse,
   ItemCard,
   ItemDetail,
+  MarkReadRequest,
+  MarkReadResponse,
   Note,
+  OpmlImportResponse,
   PackSummary,
   SourceItem,
+  StatsSummary,
+  WebhookItem,
+  WebhookTestResult,
+  WebhookUpsertPayload,
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'fathom_admin_token';
@@ -72,6 +82,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   getHealth: () => request<HealthStatus>('/health'),
+
+  getStatsSummary: () => request<StatsSummary>('/stats/summary'),
 
   getAuthMe: () => request<AuthStatus>('/auth/me'),
 
@@ -146,28 +158,58 @@ export const api = {
       method: 'POST',
     }),
 
+  probeSource: (url: string) =>
+    request<FeedProbeResult>('/sources/probe', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+
+  opmlExportUrl: () => `${API_BASE}/sources/opml/export`,
+
+  importOpml: (payload: { opmlXml: string; defaultPackCode: string }) =>
+    request<OpmlImportResponse>('/sources/opml/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listItems: (params: {
     pack?: string;
+    sourceId?: number | null;
     contentType?: string;
     verdict?: string;
     riskLevel?: string;
     q?: string;
     bookmarked?: boolean;
-    unread?: boolean;
+    unreadOnly?: boolean;
   }) => {
     const search = new URLSearchParams();
     if (params.pack && params.pack !== 'all') search.set('pack', params.pack);
+    if (typeof params.sourceId === 'number' && !Number.isNaN(params.sourceId)) {
+      search.set('sourceId', String(params.sourceId));
+    }
     if (params.contentType && params.contentType !== 'all') search.set('contentType', params.contentType);
     if (params.verdict && params.verdict !== 'all') search.set('verdict', params.verdict);
     if (params.riskLevel && params.riskLevel !== 'all') search.set('riskLevel', params.riskLevel);
     if (params.q && params.q.trim()) search.set('q', params.q.trim());
     if (params.bookmarked) search.set('bookmarked', 'true');
-    if (params.unread) search.set('unread', 'true');
+    if (params.unreadOnly) search.set('unreadOnly', 'true');
     const qs = search.toString();
     return request<ItemCard[]>(`/items${qs ? `?${qs}` : ''}`);
   },
 
+  markItemsRead: (payload: MarkReadRequest) =>
+    request<MarkReadResponse>('/items/mark-read', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getItem: (id: number | string) => request<ItemDetail>(`/items/${id}`),
+
+  askItem: (id: number | string, question: string) =>
+    request<ItemAskResponse>(`/items/${id}/ask`, {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    }),
 
   ingestUrl: (payload: { url: string; packCode?: string; contentType?: string }) =>
     request<ItemDetail>('/items/ingest', {
@@ -204,4 +246,30 @@ export const api = {
     const qs = search.toString();
     return `${API_BASE}/library/export${qs ? `?${qs}` : ''}`;
   },
+
+  listDigests: () => request<DigestItem[]>('/digests'),
+
+  generateDigest: (payload: { hours?: number; push?: boolean }) =>
+    request<DigestItem>('/digests/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listWebhooks: () => request<WebhookItem[]>('/webhooks'),
+
+  saveWebhook: (payload: WebhookUpsertPayload) =>
+    request<WebhookItem>('/webhooks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteWebhook: (id: number) =>
+    request<void>(`/webhooks/${id}`, {
+      method: 'DELETE',
+    }),
+
+  testWebhook: (id: number) =>
+    request<WebhookTestResult>(`/webhooks/${id}/test`, {
+      method: 'POST',
+    }),
 };

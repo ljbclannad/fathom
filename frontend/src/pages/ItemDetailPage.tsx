@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
@@ -7,19 +7,24 @@ import {
   ArrowLeft,
   Bookmark,
   CheckCircle2,
+  Circle,
   Code2,
   ExternalLink,
   FileCode2,
   GitFork,
+  Loader2,
+  Lock,
+  MessageSquareText,
   RefreshCw,
   Save,
   Scale,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import {
   ContentTypeBadge,
@@ -29,20 +34,60 @@ import {
   VerdictBadge,
 } from '../components/Badges';
 
+const AUTO_READ_STORAGE_KEY = 'fathom_auto_mark_read';
+
+const STARTER_QUESTIONS = [
+  'Summarize the core technical takeaways in 3 bullets.',
+  'What are the main tradeoffs or limitations?',
+  'How does this fit into an engineering workflow?',
+];
+
+interface QaEntry {
+  id: string;
+  question: string;
+  answer: string;
+  modelName: string;
+  askedAt: string;
+}
+
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { requireAdmin, isAdmin } = useAuth();
+  const { requireAdmin, isAdmin, openLoginModal } = useAuth();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<'reader' | 'skill'>('reader');
   const [noteDraft, setNoteDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [autoMarkRead, setAutoMarkRead] = useState<boolean>(() => {
+    const saved = localStorage.getItem(AUTO_READ_STORAGE_KEY);
+    return saved !== 'false';
+  });
+
+  // Session AI Q&A state
+  const [question, setQuestion] = useState('');
+  const [qaHistory, setQaHistory] = useState<QaEntry[]>([]);
+  const [qaError, setQaError] = useState<string | null>(null);
+  const autoMarkedIdRef = useRef<number | null>(null);
+  const qaEndRef = useRef<HTMLDivElement | null>(null);
 
   const { data: item, isLoading, error } = useQuery({
     queryKey: ['item', id],
     queryFn: () => api.getItem(id!),
     enabled: Boolean(id),
   });
+
+  useEffect(() => {
+    localStorage.setItem(AUTO_READ_STORAGE_KEY, String(autoMarkRead));
+  }, [autoMarkRead]);
+
+  // Reset per-item local state when switching articles
+  useEffect(() => {
+    setActiveTab('reader');
+    setQuestion('');
+    setQaHistory([]);
+    setQaError(null);
+    autoMarkedIdRef.current = null;
+  }, [id]);
 
   useEffect(() => {
     if (item) {
@@ -53,22 +98,86 @@ export function ItemDetailPage() {
   const noteMutation = useMutation({
     mutationFn: (payload: { isBookmarked?: boolean; isRead?: boolean; noteMarkdown?: string }) =>
       api.updateNote(item!.id, payload),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: ['item', id] });
       void queryClient.invalidateQueries({ queryKey: ['items'] });
       void queryClient.invalidateQueries({ queryKey: ['library'] });
-      setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 2000);
+      void queryClient.invalidateQueries({ queryKey: ['stats'] });
+      if (variables.noteMarkdown !== undefined) {
+        setSavedNotice(true);
+        window.setTimeout(() => setSavedNotice(false), 2000);
+      }
     },
   });
+
+  // Gentle auto-mark-as-read for authenticated admin readers
+  useEffect(() => {
+    if (!isAdmin || !autoMarkRead || !item) return;
+    if (item.note.isRead) {
+      autoMarkedIdRef.current = item.id;
+      return;
+    }
+    if (autoMarkedIdRef.current === item.id) return;
+
+    const timer = window.setTimeout(() => {
+      autoMarkedIdRef.current = item.id;
+      noteMutation.mutate({ isRead: true });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, autoMarkRead, item?.id, item?.note.isRead]);
 
   const reanalyzeMutation = useMutation({
     mutationFn: () => api.reanalyzeItem(item!.id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['item', id] });
       void queryClient.invalidateQueries({ queryKey: ['items'] });
+      void queryClient.invalidateQueries({ queryKey: ['stats'] });
     },
   });
+
+  const askMutation = useMutation({
+    mutationFn: (q: string) => api.askItem(item!.id, q),
+    onSuccess: (res, askedQuestion) => {
+      setQaError(null);
+      setQaHistory((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${prev.length}`,
+          question: askedQuestion,
+          answer: res.answer,
+          modelName: res.modelName,
+          askedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      setQuestion('');
+      window.setTimeout(() => {
+        qaEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 50);
+    },
+    onError: (err) => {
+      setQaError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to reach AI Q&A endpoint. Check your session or LLM configuration.'
+      );
+    },
+  });
+
+  const submitQuestion = (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
+    if (!trimmed || askMutation.isPending) return;
+    requireAdmin(() => {
+      setQaError(null);
+      askMutation.mutate(trimmed);
+    });
+  };
+
+  const handleAskSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitQuestion(question);
+  };
 
   if (isLoading) {
     return <div className="h-96 animate-pulse rounded-xl border border-line bg-surface" />;
@@ -78,7 +187,10 @@ export function ItemDetailPage() {
     return (
       <div className="rounded-xl border border-line bg-surface p-8">
         <p className="text-sm font-medium">Signal not found.</p>
-        <Link to="/" className="mt-3 inline-flex items-center gap-1 text-xs text-teal-700 dark:text-teal-300">
+        <Link
+          to="/"
+          className="mt-3 inline-flex items-center gap-1 text-xs text-teal-700 dark:text-teal-300"
+        >
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Radar
         </Link>
       </div>
@@ -100,7 +212,8 @@ export function ItemDetailPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Reader Header Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
         <Link
           to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink"
@@ -110,6 +223,44 @@ export function ItemDetailPage() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setAutoMarkRead((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                autoMarkRead
+                  ? 'border-teal-600/30 bg-teal-500/10 text-teal-800 dark:text-teal-300'
+                  : 'border-line bg-canvas text-muted hover:text-ink'
+              }`}
+              title="Automatically mark articles as read shortly after opening"
+            >
+              <span>Auto-read: {autoMarkRead ? 'On' : 'Off'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              requireAdmin(() => {
+                autoMarkedIdRef.current = item.id;
+                noteMutation.mutate({ isRead: !item.note.isRead });
+              })
+            }
+            disabled={noteMutation.isPending}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+              item.note.isRead
+                ? 'border-teal-600/35 bg-teal-500/10 text-teal-800 dark:text-teal-300'
+                : 'border-line bg-surface text-ink hover:bg-elevated'
+            }`}
+          >
+            {item.note.isRead ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+            ) : (
+              <Circle className="h-3.5 w-3.5 text-muted" />
+            )}
+            {item.note.isRead ? 'Read · Mark unread' : 'Mark read'}
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -117,7 +268,8 @@ export function ItemDetailPage() {
                 noteMutation.mutate({ isBookmarked: !item.note.isBookmarked })
               )
             }
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+            disabled={noteMutation.isPending}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
               item.note.isBookmarked
                 ? 'border-teal-600/40 bg-teal-500/10 text-teal-800 dark:text-teal-300'
                 : 'border-line bg-surface text-muted hover:text-ink'
@@ -125,21 +277,6 @@ export function ItemDetailPage() {
           >
             <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
             {item.note.isBookmarked ? 'Bookmarked' : 'Bookmark'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              requireAdmin(() => noteMutation.mutate({ isRead: !item.note.isRead }))
-            }
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-muted hover:text-ink"
-          >
-            <CheckCircle2
-              className={`h-3.5 w-3.5 ${
-                item.note.isRead ? 'text-teal-600 dark:text-teal-400' : ''
-              }`}
-            />
-            {item.note.isRead ? 'Marked read' : 'Mark read'}
           </button>
 
           <a
@@ -154,8 +291,8 @@ export function ItemDetailPage() {
         </div>
       </div>
 
-      {/* Split Two-Column Workbench */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+      {/* Split Two-Column Reader & Intelligence Panel */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
         {/* Left Column: Reader + GitHub Metrics + SKILL.md Inspector */}
         <section className="space-y-4">
           <div className="rounded-xl border border-line bg-surface p-5 sm:p-6">
@@ -273,7 +410,7 @@ export function ItemDetailPage() {
           </div>
         </section>
 
-        {/* Right Column: Verification Scorecard, Security Report, Personal Notes, Phase 2 Preview */}
+        {/* Right Column: Verification Scorecard, Ask AI Q&A, Security Report, Personal Notes */}
         <aside className="space-y-4">
           {/* Verification Scorecard */}
           <div className="rounded-xl border border-line bg-surface p-5">
@@ -345,10 +482,131 @@ export function ItemDetailPage() {
             )}
           </div>
 
+          {/* Ask AI about this article/repo */}
+          <div className="rounded-xl border border-line bg-surface p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                <h2 className="text-sm font-semibold">Ask AI about this signal</h2>
+              </div>
+              {qaHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setQaHistory([])}
+                  className="text-[11px] text-muted hover:text-ink"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {!isAdmin ? (
+              <div className="mt-3 rounded-lg border border-line bg-elevated/50 p-3.5 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+                  <div className="space-y-2">
+                    <p className="leading-relaxed text-muted">
+                      Sign in as Admin to ask grounded AI questions about this article or
+                      repository.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openLoginModal}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+                    >
+                      Sign in as Admin
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3">
+                {/* Session Q&A History */}
+                {qaHistory.length > 0 ? (
+                  <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
+                    {qaHistory.map((entry) => (
+                      <div key={entry.id} className="space-y-2">
+                        <div className="rounded-lg bg-teal-500/10 px-3 py-2 text-xs font-medium text-ink">
+                          <span className="mr-1.5 font-mono text-[10px] uppercase text-teal-800 dark:text-teal-300">
+                            You
+                          </span>
+                          {entry.question}
+                        </div>
+                        <div className="rounded-lg border border-line bg-canvas p-3">
+                          <div className="fathom-prose-compact text-ink">
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                              {entry.answer}
+                            </ReactMarkdown>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between border-t border-line pt-1.5 font-mono text-[10px] text-muted">
+                            <span>{entry.modelName}</span>
+                            <span>{entry.askedAt}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    <div ref={qaEndRef} />
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs leading-relaxed text-muted">
+                      Ask follow-up questions grounded in this item&apos;s captured content and
+                      metadata.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STARTER_QUESTIONS.map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => submitQuestion(prompt)}
+                          disabled={askMutation.isPending}
+                          className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated/60 px-2.5 py-1 text-left text-[11px] text-ink hover:border-teal-600/40 hover:bg-elevated disabled:opacity-50"
+                        >
+                          <MessageSquareText className="h-3 w-3 shrink-0 text-teal-700 dark:text-teal-400" />
+                          <span>{prompt}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {qaError && (
+                  <p className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300">
+                    {qaError}
+                  </p>
+                )}
+
+                <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    disabled={askMutation.isPending}
+                    placeholder="Ask anything about this signal…"
+                    className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-teal-600 disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={askMutation.isPending || !question.trim()}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-700 text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-500 dark:text-slate-950"
+                    title="Send question"
+                    aria-label="Send question"
+                  >
+                    {askMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+
           {/* Skill & Security Report */}
           <div className="rounded-xl border border-line bg-surface p-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Security & Skill audit</h2>
+              <h2 className="text-sm font-semibold">Security &amp; Skill audit</h2>
               <SecurityBadge
                 riskLevel={security?.risk_level}
                 hasSkillMd={security?.has_skill_md}
@@ -370,7 +628,7 @@ export function ItemDetailPage() {
                       <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                       <span>{finding.title}</span>
                     </div>
-                    <p className="mt-1.5 rounded bg-black/10 px-2 py-1 font-mono text-[11px] break-all dark:bg-black/30">
+                    <p className="mt-1.5 break-all rounded bg-black/10 px-2 py-1 font-mono text-[11px] dark:bg-black/30">
                       {finding.evidence}
                     </p>
                     <p className="mt-1.5 leading-relaxed opacity-90">{finding.recommendation}</p>
@@ -382,7 +640,8 @@ export function ItemDetailPage() {
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <span>
                   Deterministic scanner checked remote shell pipelines, credential exfiltration,
-                  destructive <code className="font-mono">rm -rf</code>, and prompt-injection patterns with zero matches.
+                  destructive <code className="font-mono">rm -rf</code>, and prompt-injection
+                  patterns with zero matches.
                 </span>
               </div>
             )}
@@ -426,31 +685,6 @@ export function ItemDetailPage() {
                 {noteMutation.isPending ? 'Saving…' : 'Save note'}
               </button>
             </div>
-          </div>
-
-          {/* Phase 2 Preview: Deep Dive Source Code */}
-          <div className="rounded-xl border border-dashed border-teal-600/40 bg-teal-500/5 p-5">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-teal-800 dark:text-teal-300">
-                <Sparkles className="h-4 w-4" />
-                Deep Dive Source Code
-              </span>
-              <span className="rounded-md border border-teal-600/30 bg-surface px-2 py-0.5 font-mono text-[11px] text-teal-700 dark:text-teal-300">
-                Phase 2
-              </span>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
-              Upcoming interactive repository study workspace backed by{' '}
-              <code className="font-mono">study_sessions</code>: shallow-clone repo, generate a
-              Mermaid module map, walk a guided reading roadmap, and ask grounded code Q&amp;A.
-            </p>
-            <button
-              type="button"
-              disabled
-              className="mt-3 w-full cursor-not-allowed rounded-md border border-line bg-surface px-3 py-2 text-xs font-medium text-muted opacity-80"
-            >
-              Start source-code study session (Coming in Phase 2)
-            </button>
           </div>
         </aside>
       </div>
