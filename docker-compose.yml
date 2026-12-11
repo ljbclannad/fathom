@@ -1,0 +1,64 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: fathom-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fathom}
+      POSTGRES_USER: ${POSTGRES_USER:-fathom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fathom}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - fathom_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fathom} -d ${POSTGRES_DB:-fathom}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fathom-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m}
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:postgresql://postgres:5432/${POSTGRES_DB:-fathom}}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-${POSTGRES_USER:-fathom}}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-${POSTGRES_PASSWORD:-fathom}}
+      FATHOM_ADMIN_PASSWORD: ${FATHOM_ADMIN_PASSWORD:-fathom-admin}
+      FATHOM_LLM_BASE_URL: ${FATHOM_LLM_BASE_URL:-https://api.openai.com/v1}
+      FATHOM_LLM_API_KEY: ${FATHOM_LLM_API_KEY:-}
+      FATHOM_LLM_MODEL: ${FATHOM_LLM_MODEL:-gpt-4o-mini}
+      FATHOM_GITHUB_TOKEN: ${FATHOM_GITHUB_TOKEN:-}
+      FATHOM_SEED_DEMO: ${FATHOM_SEED_DEMO:-true}
+      FATHOM_R2_ENABLED: ${FATHOM_R2_ENABLED:-false}
+      FATHOM_R2_ENDPOINT: ${FATHOM_R2_ENDPOINT:-}
+      FATHOM_R2_BUCKET: ${FATHOM_R2_BUCKET:-}
+      FATHOM_R2_ACCESS_KEY: ${FATHOM_R2_ACCESS_KEY:-}
+      FATHOM_R2_SECRET_KEY: ${FATHOM_R2_SECRET_KEY:-}
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    mem_limit: 768m
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    container_name: fathom-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FATHOM_PORT:-3000}:80"
+
+volumes:
+  fathom_pgdata:
