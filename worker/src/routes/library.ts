@@ -68,6 +68,7 @@ libraryRoutes.get('/', async (c) => {
       bookmarkedOnly: true,
       sort: c.req.query('sort') ?? 'score',
       limit: 200,
+      allowExtendedLimit: true,
     },
     user.id
   );
@@ -85,6 +86,7 @@ libraryRoutes.get('/export', requireAuth, async (c) => {
       q: c.req.query('q'),
       bookmarkedOnly: true,
       limit: 300,
+      allowExtendedLimit: true,
     },
     user.id
   );

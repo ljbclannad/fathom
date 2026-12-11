@@ -16,6 +16,7 @@ import org.springframework.web.client.RestClient;
 
 import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * Verification Analyzer:
@@ -48,6 +49,22 @@ public class VerificationAnalyzer {
             "pricing plan", "enterprise plan", "subscription plan", "try your", "webinar",
             "award", "welcomes our new"
     );
+
+    private static final Set<String> GENERIC_SECTION_HEADINGS = Set.of(
+            "overview", "introduction", "readme", "abstract", "summary",
+            "table of contents", "installation", "getting started", "quick start",
+            "quickstart", "license", "changelog", "contributing", "usage", "features"
+    );
+
+    private static final Pattern CODE_FENCE_PATTERN = Pattern.compile("```[\\s\\S]*?```");
+    private static final Pattern MD_IMAGE_PATTERN = Pattern.compile("!\\[[^\\]]*\\]\\([^)]*\\)");
+    private static final Pattern MD_LINK_PATTERN = Pattern.compile("\\[([^\\]]+)\\]\\([^)]*\\)");
+    private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<[^>]+>");
+    private static final Pattern LEADING_MD_PREFIX = Pattern.compile("^\\s*(?:#{1,6}\\s+|>+\\s*|[-*+]\\s+)");
+    private static final Pattern TABLE_DIVIDER_PATTERN = Pattern.compile("^[\\s|:\\-=*_]+$");
+    private static final Pattern PURE_URL_PATTERN = Pattern.compile("^https?://\\S+$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SENTENCE_SPLIT_PATTERN = Pattern.compile("(?<=[.!?])\\s+|(?<=[。！？])");
+    private static final Pattern NORMALIZE_COMPARE_PATTERN = Pattern.compile("[^\\p{L}\\p{N}]+");
 
     private final FathomProperties properties;
     private final RestClient restClient;
@@ -156,7 +173,7 @@ public class VerificationAnalyzer {
             verdict = "skip";
         }
 
-        String oneLiner = buildOneLiner(item, stars, hnPoints, upvotes, securityReport);
+        String oneLiner = buildOneLiner(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport);
         List<String> highlights = buildHighlights(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport, isLikelyPrFluff);
         List<String> tags = inferTags(item, meta, securityReport);
         String fitScenarios = buildFitScenarios(item, securityReport, isLikelyPrFluff);
@@ -206,7 +223,10 @@ public class VerificationAnalyzer {
 
         ItemAnalysisEntity analysis = new ItemAnalysisEntity();
         analysis.setItemId(item.getId());
-        analysis.setOneLiner(parsed.path("one_liner").asText(item.getTitle()));
+        String parsedOneLiner = parsed.hasNonNull("one_liner")
+                ? parsed.path("one_liner").asText("")
+                : parsed.path("oneLiner").asText("");
+        analysis.setOneLiner(parsedOneLiner.isBlank() ? item.getTitle() : parsedOneLiner.trim());
         String rawVerdict = parsed.path("verdict").asText("skim").toLowerCase(Locale.ROOT);
         if (!Set.of("must_read", "skim", "skip").contains(rawVerdict)) {
             rawVerdict = "skim";
@@ -218,7 +238,7 @@ public class VerificationAnalyzer {
         List<String> highlights = new ArrayList<>();
         if (parsed.path("highlights").isArray()) {
             for (JsonNode h : parsed.path("highlights")) {
-                if (!h.asText().isBlank()) highlights.add(h.asText());
+                if (!h.asText().isBlank()) highlights.add(h.asText().trim());
             }
         }
         if (highlights.isEmpty()) {
@@ -228,8 +248,10 @@ public class VerificationAnalyzer {
         String defaultFitScenarios = isEnglishLanguage(properties.getAnalysisLanguage())
                 ? "Useful for engineers evaluating tooling and patterns in this domain."
                 : "适合评估该领域工程工具与架构实践的研发工程师参考。";
-        String fitScenarios = parsed.path("fit_scenarios").asText("");
-        analysis.setFitScenarios(fitScenarios.isBlank() ? defaultFitScenarios : fitScenarios);
+        String fitScenarios = parsed.hasNonNull("fit_scenarios")
+                ? parsed.path("fit_scenarios").asText("")
+                : parsed.path("fitScenarios").asText("");
+        analysis.setFitScenarios(fitScenarios.isBlank() ? defaultFitScenarios : fitScenarios.trim());
 
         List<String> tags = new ArrayList<>();
         if (parsed.path("tags").isArray()) {
@@ -254,12 +276,18 @@ public class VerificationAnalyzer {
         if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("zh")) {
             languageInstruction =
                     "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
-                    "Simplified Chinese (简体中文) tailored for staff engineers. Preserve original English technical nouns, " +
-                    "identifiers, and proper names verbatim (e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). " +
+                    "Simplified Chinese (简体中文) tailored for staff engineers. " +
+                    "`one_liner` MUST be a crisp, compelling 1-2 sentence Chinese hook (30-65 Chinese characters) that clearly states " +
+                    "what concrete problem it solves plus its key technical highlight, mechanism, or benchmark/metric; " +
+                    "explicitly FORBIDDEN to use vague boilerplate like \"这是一个开发者工具\" or repeat the title verbatim. " +
+                    "`highlights` MUST contain 2-4 concrete, specific engineering takeaways (each <= 35 Chinese characters), " +
+                    "preserving original English technical nouns, identifiers, and proper names verbatim " +
+                    "(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). " +
                     "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
         } else if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("en")) {
             languageInstruction =
-                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in concise, natural technical English. ";
+                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in concise, natural technical English. " +
+                    "`one_liner` should be a compelling 1-2 sentence hook stating the concrete problem solved plus a technical highlight or metric (never repeat the title verbatim). ";
         } else {
             languageInstruction =
                     "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
@@ -275,7 +303,7 @@ public class VerificationAnalyzer {
                 "(verdict 'must_read', score >= 80). " +
                 languageInstruction +
                 "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
-                "score (int 0-100), highlights (array of 3-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+                "score (int 0-100), highlights (array of 2-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
     }
 
     private static String normalizeAnalysisLanguage(String language) {
@@ -317,25 +345,136 @@ public class VerificationAnalyzer {
         );
     }
 
-    private String buildOneLiner(ItemEntity item, int stars, int hnPoints, int upvotes, SecurityReport securityReport) {
-        if (item.getRawSummary() != null && !item.getRawSummary().isBlank()) {
-            String summary = item.getRawSummary().replaceAll("\\s+", " ").trim();
-            if (summary.length() > 165) {
-                summary = summary.substring(0, 162) + "...";
-            }
-            return summary;
+    private String buildOneLiner(ItemEntity item,
+                                 Map<String, Object> meta,
+                                 int stars,
+                                 int hnPoints,
+                                 int upvotes,
+                                 List<String> detectedFiles,
+                                 SecurityReport securityReport) {
+        String extracted = extractInformativeSnippet(item.getRawSummary(), item.getRawContent(), item.getTitle());
+        if (!extracted.isBlank()) {
+            return extracted;
         }
         if (stars > 0) {
-            return String.format("%s (%d GitHub stars) — %s signal with %s security risk.",
-                    item.getTitle(), stars, item.getContentType(), securityReport.getRiskLevel());
+            String lang = String.valueOf(meta.getOrDefault("language", "")).trim();
+            String langPart = (!lang.isBlank() && !"null".equalsIgnoreCase(lang)) ? " · " + lang : "";
+            String filesPart = !detectedFiles.isEmpty()
+                    ? " (" + String.join(", ", detectedFiles.subList(0, Math.min(3, detectedFiles.size()))) + ")"
+                    : "";
+            return String.format("%s (%d GitHub stars%s)%s — %s signal with %s security risk.",
+                    item.getTitle(), stars, langPart, filesPart, item.getContentType(), securityReport.getRiskLevel());
         }
         if (hnPoints > 0) {
-            return String.format("%s (%d HN points) — community-validated developer signal.", item.getTitle(), hnPoints);
+            int comments = toInt(meta.get("hn_comments"));
+            String commentsPart = comments > 0 ? ", " + comments + " comments" : "";
+            return String.format("%s (%d HN points%s) — community-validated developer signal.",
+                    item.getTitle(), hnPoints, commentsPart);
         }
         if (upvotes > 0) {
-            return String.format("%s (%d Hugging Face upvotes) — high-traction research paper.", item.getTitle(), upvotes);
+            String arxivId = meta.get("arxivId") != null ? String.valueOf(meta.get("arxivId")).trim() : "";
+            String arxivPart = !arxivId.isBlank() ? " · arXiv:" + arxivId : "";
+            return String.format("%s (%d Hugging Face upvotes%s) — high-traction research paper.",
+                    item.getTitle(), upvotes, arxivPart);
         }
-        return item.getTitle() + " — captured for engineering verification.";
+        return String.format("%s (%s · %s) — queued for engineering verification.",
+                item.getTitle(), item.getContentType(), item.getProvenance());
+    }
+
+    static String extractInformativeSnippet(String rawSummary, String rawContent, String title) {
+        String fromSummary = extractFirstInformativeSentence(rawSummary, title);
+        if (!fromSummary.isBlank()) {
+            return fromSummary;
+        }
+        return extractFirstInformativeSentence(rawContent, title);
+    }
+
+    private static String extractFirstInformativeSentence(String source, String title) {
+        if (source == null || source.isBlank()) {
+            return "";
+        }
+        String normalizedTitle = normalizeForComparison(title);
+        String withoutCode = CODE_FENCE_PATTERN.matcher(source).replaceAll("\n");
+        String[] lines = withoutCode.split("\\r?\\n");
+        for (String rawLine : lines) {
+            String cleaned = cleanSnippetLine(rawLine);
+            if (!isInformativeCandidate(cleaned, normalizedTitle)) {
+                continue;
+            }
+            String sentence = takeFirstCleanSentences(cleaned, 165);
+            if (isInformativeCandidate(sentence, normalizedTitle)) {
+                return sentence;
+            }
+        }
+        return "";
+    }
+
+    private static String cleanSnippetLine(String rawLine) {
+        if (rawLine == null || rawLine.isBlank()) {
+            return "";
+        }
+        String text = MD_IMAGE_PATTERN.matcher(rawLine).replaceAll(" ");
+        text = MD_LINK_PATTERN.matcher(text).replaceAll("$1");
+        text = HTML_TAG_PATTERN.matcher(text).replaceAll(" ");
+        text = LEADING_MD_PREFIX.matcher(text).replaceFirst("");
+        text = text.replace("**", "").replace("__", "").replace("`", "");
+        return text.replaceAll("\\s+", " ").trim();
+    }
+
+    private static boolean isInformativeCandidate(String candidate, String normalizedTitle) {
+        if (candidate == null || candidate.length() < 16) {
+            return false;
+        }
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (GENERIC_SECTION_HEADINGS.contains(lower)) {
+            return false;
+        }
+        if (TABLE_DIVIDER_PATTERN.matcher(candidate).matches() || PURE_URL_PATTERN.matcher(candidate).matches()) {
+            return false;
+        }
+        if (lower.startsWith("manually submitted url (") || lower.startsWith("github repository queued for inspection")) {
+            return false;
+        }
+        if (!normalizedTitle.isEmpty() && normalizedTitle.equals(normalizeForComparison(candidate))) {
+            return false;
+        }
+        return true;
+    }
+
+    private static String normalizeForComparison(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        return NORMALIZE_COMPARE_PATTERN.matcher(text.toLowerCase(Locale.ROOT)).replaceAll("");
+    }
+
+    private static String takeFirstCleanSentences(String text, int maxLen) {
+        String[] parts = SENTENCE_SPLIT_PATTERN.split(text);
+        StringBuilder sb = new StringBuilder();
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            if (sb.isEmpty()) {
+                sb.append(trimmed);
+                if (sb.length() >= 50) {
+                    break;
+                }
+            } else if (sb.length() + 1 + trimmed.length() <= maxLen) {
+                sb.append(' ').append(trimmed);
+                break;
+            } else {
+                break;
+            }
+        }
+        String selected = sb.isEmpty() ? text : sb.toString();
+        if (selected.length() <= maxLen) {
+            return selected;
+        }
+        int cut = selected.lastIndexOf(' ', maxLen - 3);
+        if (cut < maxLen / 2) {
+            cut = maxLen - 3;
+        }
+        return selected.substring(0, cut).trim() + "...";
     }
 
     private List<String> buildHighlights(ItemEntity item,

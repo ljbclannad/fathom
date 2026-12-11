@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SqlClient } from '../src/db';
 import {
   buildItemOrderByClause,
+  normalizeFeedLimit,
+  normalizeFeedOffset,
   normalizeItemSort,
   parsePositiveInt,
   queryItemCards,
@@ -96,6 +98,20 @@ function createSortingMockSql(dataset: MockRow[]): {
       );
     }
 
+    const tagMatch = queryText.match(
+      /EXISTS \(SELECT 1 FROM jsonb_array_elements_text\(COALESCE\(a\.tags_json, '\[\]'::jsonb\)\) AS t WHERE LOWER\(t\) = LOWER\(\$(\d+)\)\)/
+    );
+    if (tagMatch) {
+      const paramIdx = Number(tagMatch[1]) - 1;
+      const targetTag = String(params[paramIdx]).toLowerCase();
+      rows = rows.filter(
+        (row) =>
+          row.analysis_id !== null &&
+          Array.isArray(row.tags_json) &&
+          row.tags_json.some((t) => String(t).toLowerCase() === targetTag)
+      );
+    }
+
     const daysMatch = queryText.match(
       /COALESCE\(i\.published_at, i\.fetched_at\) >= NOW\(\) - \(\$(\d+)::int \* INTERVAL '1 day'\)/
     );
@@ -130,6 +146,13 @@ function createSortingMockSql(dataset: MockRow[]): {
       );
     } else {
       throw new Error(`Unexpected ORDER BY clause in query:\n${queryText}`);
+    }
+
+    const limitOffsetMatch = queryText.match(/LIMIT \$(\d+)\s+OFFSET \$(\d+)/);
+    if (limitOffsetMatch) {
+      const limitVal = Number(params[Number(limitOffsetMatch[1]) - 1]);
+      const offsetVal = Number(params[Number(limitOffsetMatch[2]) - 1]);
+      rows = rows.slice(offsetVal, offsetVal + limitVal);
     }
 
     return rows;
@@ -323,7 +346,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[1]).toContain(
       "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')"
     );
-    expect(capturedParams[1]).toEqual([3, 100]);
+    expect(capturedParams[1]).toEqual([3, 40, 0]);
 
     // 3. Invalid/non-positive days values are ignored gracefully
     const invalidDaysCards = await queryItemCards(sql, { days: 0 }, null);
@@ -360,6 +383,47 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[5]).toContain(
       'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
     );
-    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 100]);
+    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 40, 0]);
+  });
+
+  it('supports exact case-insensitive tag filtering and offset/limit pagination with clamping', async () => {
+    expect(normalizeFeedLimit(undefined)).toBe(40);
+    expect(normalizeFeedLimit('')).toBe(40);
+    expect(normalizeFeedLimit('abc')).toBe(40);
+    expect(normalizeFeedLimit(0)).toBe(1);
+    expect(normalizeFeedLimit(-5)).toBe(1);
+    expect(normalizeFeedLimit(100)).toBe(100);
+    expect(normalizeFeedLimit(250)).toBe(100);
+
+    expect(normalizeFeedOffset(undefined)).toBe(0);
+    expect(normalizeFeedOffset('')).toBe(0);
+    expect(normalizeFeedOffset(-10)).toBe(0);
+    expect(normalizeFeedOffset('25')).toBe(25);
+
+    const dataset: MockRow[] = [
+      makeRow({ id: 301, title: 'MCP Harness 1', score: 95, tags_json: ['MCP', 'harness'] }),
+      makeRow({ id: 302, title: 'MCP Server 2', score: 88, tags_json: ['mcp', 'agent'] }),
+      makeRow({ id: 303, title: 'MCP Tool 3', score: 72, tags_json: ['mcp'] }),
+      makeRow({ id: 304, title: 'Substring Tag Item', score: 99, tags_json: ['mcp-server', 'evals'] }),
+    ];
+
+    const { sql, capturedQueries, capturedParams } = createSortingMockSql(dataset);
+
+    const page1 = await queryItemCards(sql, { tag: 'Mcp', limit: 2, offset: 0 }, null);
+    expect(page1.map((c) => c.id)).toEqual([301, 302]);
+    expect(capturedQueries[0]).toContain(
+      "EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE LOWER(t) = LOWER($1))"
+    );
+    expect(capturedParams[0]).toEqual(['Mcp', 2, 0]);
+
+    const page2 = await queryItemCards(sql, { tag: 'mcp', limit: 2, offset: 2 }, null);
+    expect(page2.map((c) => c.id)).toEqual([303]);
+
+    const outOfRange = await queryItemCards(sql, { tag: 'mcp', limit: 2, offset: 10 }, null);
+    expect(outOfRange).toEqual([]);
+
+    const clamped = await queryItemCards(sql, { limit: 500, offset: -5 }, null);
+    expect(clamped).toHaveLength(4);
+    expect(capturedParams[3]).toEqual([100, 0]);
   });
 });

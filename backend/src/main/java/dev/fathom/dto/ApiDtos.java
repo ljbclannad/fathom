@@ -88,6 +88,24 @@ public final class ApiDtos {
             List<SourceStatsDto> bySource
     ) {}
 
+    public record TagStatDto(
+            String tag,
+            long count
+    ) {}
+
+    public record ReanalyzeBatchRequest(
+            Integer limit,
+            Integer minScore,
+            Boolean onlyNonChinese
+    ) {}
+
+    public record ReanalyzeBatchResponse(
+            int processed,
+            int updated,
+            long remaining,
+            List<String> errors
+    ) {}
+
     public record ProbeSourceRequest(@NotBlank String url) {}
 
     public record ProbePreviewItem(
