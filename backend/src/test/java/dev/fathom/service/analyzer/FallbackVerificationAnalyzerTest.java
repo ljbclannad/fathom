@@ -78,4 +78,88 @@ class FallbackVerificationAnalyzerTest {
         assertThat(analysis.getSecurityReportJson().getRiskLevel()).isEqualTo("high");
         assertThat(analysis.getSecurityReportJson().getFindings()).isNotEmpty();
     }
+
+    @Test
+    void scoresLabTechnicalReportAndSystemCardAsMustRead() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+
+        ItemEntity item = new ItemEntity();
+        item.setId(3L);
+        item.setCanonicalUrl("https://www.anthropic.com/research/harness-design-long-running-apps");
+        item.setContentType("article");
+        item.setProvenance("official");
+        item.setTitle("Claude System Card & Harness Design Technical Report");
+        item.setRawSummary("Architecture deep-dive, agent evaluation benchmarks, and sandboxed tool-use postmortem.");
+        item.setRawContent("Detailed latency ablations, context engineering patterns, and benchmark eval results.");
+        item.setMetadataJson(Map.of("source_format", "web_index"));
+
+        ItemAnalysisEntity analysis = analyzer.analyze(item);
+
+        assertThat(analysis.getVerdict()).isEqualTo("must_read");
+        assertThat(analysis.getScore()).isGreaterThanOrEqualTo(80);
+        assertThat(analysis.getTagsJson()).containsAnyOf("system-card", "technical-report", "benchmarks", "harness");
+    }
+
+    @Test
+    void scoresHighUpvoteHfPaperWithGitHubRepoAsMustRead() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+
+        ItemEntity item = new ItemEntity();
+        item.setId(4L);
+        item.setCanonicalUrl("https://huggingface.co/papers/2612.07307");
+        item.setContentType("article");
+        item.setProvenance("community");
+        item.setTitle("GoodCodeBench: Evaluating Repository-Level Maintainability Agents");
+        item.setRawSummary("New benchmark for evaluating coding agents on real code reviews and architecture maintainability.");
+        item.setRawContent("Full abstract covering repository-level agent evaluations and ablation studies.");
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("upvotes", 72);
+        meta.put("arxivId", "2612.07307");
+        meta.put("arxivUrl", "https://arxiv.org/abs/2612.07307");
+        meta.put("githubRepo", "https://github.com/PeiYangLiu/GoodCodeBench");
+        item.setMetadataJson(meta);
+
+        ItemAnalysisEntity analysis = analyzer.analyze(item);
+
+        assertThat(analysis.getVerdict()).isEqualTo("must_read");
+        assertThat(analysis.getScore()).isGreaterThanOrEqualTo(82);
+        assertThat(analysis.getTagsJson()).contains("paper");
+        assertThat(analysis.getHighlightsJson()).anyMatch(h -> h.contains("72 upvotes"));
+        assertThat(analysis.getHighlightsJson()).anyMatch(h -> h.contains("https://github.com/PeiYangLiu/GoodCodeBench"));
+    }
+
+    @Test
+    void downRanksCorporatePrFluffFromOfficialLabBlogsToSkip() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+
+        ItemEntity item = new ItemEntity();
+        item.setId(5L);
+        item.setCanonicalUrl("https://openai.com/index/investing-in-san-francisco-housing");
+        item.setContentType("article");
+        item.setProvenance("official");
+        item.setTitle("Investing in San Francisco and Celebrating Local Nonprofit Partners");
+        item.setRawSummary("Press release announcing our philanthropic sponsorship and summit fireside chat with civic leaders.");
+        item.setRawContent("Today we are honoring community leaders and expanding our office presence.");
+        item.setMetadataJson(Map.of("feed_format", "rss"));
+
+        ItemAnalysisEntity analysis = analyzer.analyze(item);
+
+        assertThat(analysis.getVerdict()).isEqualTo("skip");
+        assertThat(analysis.getScore()).isLessThan(55);
+        assertThat(analysis.getHighlightsJson()).anyMatch(h -> h.toLowerCase().contains("corporate pr"));
+    }
+
+    @Test
+    void llmSystemPromptInstructsPrFilteringAndTechnicalReportBoosting() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+        String systemPrompt = analyzer.buildSystemPrompt();
+
+        assertThat(systemPrompt)
+                .containsIgnoringCase("corporate PR")
+                .containsIgnoringCase("skip")
+                .containsIgnoringCase("technical reports")
+                .containsIgnoringCase("System Cards")
+                .containsIgnoringCase("must_read");
+    }
 }
