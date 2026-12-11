@@ -30,6 +30,25 @@ public class VerificationAnalyzer {
 
     private static final Logger log = LoggerFactory.getLogger(VerificationAnalyzer.class);
 
+    private static final List<String> TECHNICAL_SIGNAL_MARKERS = List.of(
+            "technical report", "system card", "model card", "architecture", "benchmark",
+            "evals", "evaluation", "postmortem", "harness", "agent", "skill.md", "agent skill",
+            "mcp", "sandbox", "context engineering", "inference", "kernel", "quantization",
+            "fine-tuning", "reinforcement learning", "rlhf", "reasoning", "world model",
+            "open weights", "open-weights", "arxiv", "ablation", "latency", "throughput",
+            "compiler", "migrating", "tool use", "memory", "transformer", "moe", "mixture-of-experts"
+    );
+
+    private static final List<String> PR_FLUFF_MARKERS = List.of(
+            "investing in", "honoring", "celebrating", "partners with", "partnership with",
+            "announces partnership", "strategic partnership", "sponsoring", "sponsorship",
+            "demo day", "summit", "conference recap", "expanding our office", "new office",
+            "joins our board", "board of directors", "human rights", "philanthropy", "nonprofit",
+            "climate and nature", "fireside chat", "press release", "customer story",
+            "pricing plan", "enterprise plan", "subscription plan", "try your", "webinar",
+            "award", "welcomes our new"
+    );
+
     private final FathomProperties properties;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -68,7 +87,15 @@ public class VerificationAnalyzer {
         Map<String, Object> meta = item.getMetadataJson() != null ? item.getMetadataJson() : Map.of();
         int stars = toInt(meta.get("stars"));
         int hnPoints = toInt(meta.get("hn_points"));
+        int upvotes = toInt(meta.get("upvotes"));
+        String githubRepo = meta.get("githubRepo") != null ? String.valueOf(meta.get("githubRepo")).trim() : "";
         List<String> detectedFiles = toStringList(meta.get("detected_files"));
+
+        String signalCorpus = buildSignalCorpus(item);
+        int technicalMatches = countDistinctMatches(signalCorpus, TECHNICAL_SIGNAL_MARKERS);
+        int prFluffMatches = countDistinctMatches(signalCorpus, PR_FLUFF_MARKERS);
+        boolean hasPaperSignal = upvotes > 0 || meta.containsKey("arxivId");
+        boolean isLikelyPrFluff = prFluffMatches > 0 && technicalMatches == 0 && stars < 50 && upvotes < 15;
 
         int score = 58;
         if ("official".equalsIgnoreCase(item.getProvenance())) score += 16;
@@ -83,6 +110,24 @@ public class VerificationAnalyzer {
         if (hnPoints >= 200) score += 16;
         else if (hnPoints >= 80) score += 10;
         else if (hnPoints >= 40) score += 5;
+
+        if (upvotes >= 100) score += 22;
+        else if (upvotes >= 50) score += 16;
+        else if (upvotes >= 30) score += 12;
+        else if (upvotes >= 10) score += 6;
+
+        if (hasPaperSignal && !githubRepo.isBlank()) {
+            score += 4;
+        }
+
+        if (technicalMatches >= 2) score += 10;
+        else if (technicalMatches == 1) score += 5;
+
+        if (isLikelyPrFluff) {
+            score -= 34;
+        } else if (prFluffMatches > 0 && technicalMatches == 1 && stars < 50 && upvotes < 15) {
+            score -= 16;
+        }
 
         if (securityReport.isHasSkillMd()) score += 5;
         if (detectedFiles.stream().anyMatch(f -> f.equalsIgnoreCase("AGENTS.md") || f.equalsIgnoreCase("mcp.json"))) {
@@ -111,10 +156,10 @@ public class VerificationAnalyzer {
             verdict = "skip";
         }
 
-        String oneLiner = buildOneLiner(item, stars, hnPoints, securityReport);
-        List<String> highlights = buildHighlights(item, meta, stars, hnPoints, detectedFiles, securityReport);
+        String oneLiner = buildOneLiner(item, stars, hnPoints, upvotes, securityReport);
+        List<String> highlights = buildHighlights(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport, isLikelyPrFluff);
         List<String> tags = inferTags(item, meta, securityReport);
-        String fitScenarios = buildFitScenarios(item, securityReport);
+        String fitScenarios = buildFitScenarios(item, securityReport, isLikelyPrFluff);
 
         ItemAnalysisEntity analysis = new ItemAnalysisEntity();
         analysis.setItemId(item.getId());
@@ -140,11 +185,7 @@ public class VerificationAnalyzer {
         body.put("temperature", 0.2);
         body.put("response_format", Map.of("type", "json_object"));
         body.put("messages", List.of(
-                Map.of("role", "system", "content",
-                        "You are Fathom, a rigorous staff-engineer signal verification analyst. " +
-                        "Evaluate technical depth, real-world engineering leverage, and security hygiene. " +
-                        "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
-                        "score (int 0-100), highlights (array of 3-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags)."),
+                Map.of("role", "system", "content", buildSystemPrompt()),
                 Map.of("role", "user", "content", prompt)
         ));
 
@@ -199,7 +240,20 @@ public class VerificationAnalyzer {
         return analysis;
     }
 
-    private String buildPrompt(ItemEntity item, SecurityReport securityReport) {
+    String buildSystemPrompt() {
+        return "You are Fathom, a rigorous staff-engineer signal verification analyst. " +
+                "Evaluate technical depth, real-world engineering leverage, and security hygiene. " +
+                "Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, " +
+                "funding/office press releases, or event-only recaps from AI lab blogs LOW (verdict 'skip', score < 45) " +
+                "when they lack concrete engineering substance. " +
+                "Boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, " +
+                "Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers " +
+                "(verdict 'must_read', score >= 80). " +
+                "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
+                "score (int 0-100), highlights (array of 3-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+    }
+
+    String buildPrompt(ItemEntity item, SecurityReport securityReport) {
         String excerpt = item.getRawContent() != null ? item.getRawContent() : item.getRawSummary();
         if (excerpt != null && excerpt.length() > 4500) {
             excerpt = excerpt.substring(0, 4500);
@@ -230,7 +284,7 @@ public class VerificationAnalyzer {
         );
     }
 
-    private String buildOneLiner(ItemEntity item, int stars, int hnPoints, SecurityReport securityReport) {
+    private String buildOneLiner(ItemEntity item, int stars, int hnPoints, int upvotes, SecurityReport securityReport) {
         if (item.getRawSummary() != null && !item.getRawSummary().isBlank()) {
             String summary = item.getRawSummary().replaceAll("\\s+", " ").trim();
             if (summary.length() > 165) {
@@ -245,6 +299,9 @@ public class VerificationAnalyzer {
         if (hnPoints > 0) {
             return String.format("%s (%d HN points) — community-validated developer signal.", item.getTitle(), hnPoints);
         }
+        if (upvotes > 0) {
+            return String.format("%s (%d Hugging Face upvotes) — high-traction research paper.", item.getTitle(), upvotes);
+        }
         return item.getTitle() + " — captured for engineering verification.";
     }
 
@@ -252,8 +309,10 @@ public class VerificationAnalyzer {
                                          Map<String, Object> meta,
                                          int stars,
                                          int hnPoints,
+                                         int upvotes,
                                          List<String> detectedFiles,
-                                         SecurityReport securityReport) {
+                                         SecurityReport securityReport,
+                                         boolean isLikelyPrFluff) {
         List<String> highlights = new ArrayList<>();
         highlights.add("Provenance classified as " + item.getProvenance() + " (" + item.getContentType() + ").");
         if (stars > 0) {
@@ -264,6 +323,17 @@ public class VerificationAnalyzer {
         if (hnPoints > 0) {
             highlights.add(String.format("Community traction: %d Hacker News points (%d comments).",
                     hnPoints, toInt(meta.get("hn_comments"))));
+        }
+        if (upvotes > 0) {
+            String arxivId = meta.get("arxivId") != null ? String.valueOf(meta.get("arxivId")) : "";
+            highlights.add(String.format("Hugging Face Daily Papers traction: %d upvotes%s.",
+                    upvotes, arxivId.isBlank() ? "" : " · arXiv:" + arxivId));
+        }
+        if (meta.get("githubRepo") != null && !String.valueOf(meta.get("githubRepo")).isBlank()) {
+            highlights.add("Includes public code repository: " + meta.get("githubRepo") + ".");
+        }
+        if (isLikelyPrFluff) {
+            highlights.add("Down-ranked as likely corporate PR, marketing, or event-only announcement with low technical depth.");
         }
         if (!detectedFiles.isEmpty()) {
             highlights.add("Key repository artifacts detected: " + String.join(", ", detectedFiles) + ".");
@@ -289,15 +359,22 @@ public class VerificationAnalyzer {
         if (corpus.contains("agent")) tags.add("ai-agents");
         if (corpus.contains("rag") || corpus.contains("pgvector")) tags.add("retrieval");
         if (corpus.contains("show hn")) tags.add("show-hn");
+        if (corpus.contains("system card")) tags.add("system-card");
+        if (corpus.contains("technical report")) tags.add("technical-report");
+        if (corpus.contains("benchmark")) tags.add("benchmarks");
+        if (meta.containsKey("arxivId") || toInt(meta.get("upvotes")) > 0) tags.add("paper");
         if (securityReport.isHasSkillMd()) tags.add("skill-md");
         String lang = String.valueOf(meta.getOrDefault("language", "")).toLowerCase(Locale.ROOT).trim();
         if (!lang.isBlank() && !lang.equals("null")) tags.add(lang);
         return new ArrayList<>(tags).subList(0, Math.min(tags.size(), 5));
     }
 
-    private String buildFitScenarios(ItemEntity item, SecurityReport securityReport) {
+    private String buildFitScenarios(ItemEntity item, SecurityReport securityReport, boolean isLikelyPrFluff) {
         if ("high".equalsIgnoreCase(securityReport.getRiskLevel())) {
             return "Inspect in an isolated sandbox first — automated security rules flagged potentially dangerous commands or prompt-injection patterns.";
+        }
+        if (isLikelyPrFluff) {
+            return "Likely non-technical corporate PR or event news — safe to skip unless tracking organizational announcements.";
         }
         return switch (item.getContentType() == null ? "article" : item.getContentType().toLowerCase(Locale.ROOT)) {
             case "skill" -> "Teams adopting portable Agent Skills (SKILL.md) who want auditable tool instructions before enabling them in coding agents.";
@@ -306,6 +383,26 @@ public class VerificationAnalyzer {
             case "repo" -> "Builders studying clean OSS system architecture, developer UX, or self-hostable infrastructure patterns.";
             default -> "Engineers staying sharp on production LLM engineering, evals, context design, and practical AI architecture.";
         };
+    }
+
+    private String buildSignalCorpus(ItemEntity item) {
+        String title = item.getTitle() != null ? item.getTitle() : "";
+        String summary = item.getRawSummary() != null ? item.getRawSummary() : "";
+        String content = item.getRawContent() != null ? item.getRawContent() : "";
+        if (content.length() > 1500) {
+            content = content.substring(0, 1500);
+        }
+        return (title + " " + summary + " " + content).toLowerCase(Locale.ROOT);
+    }
+
+    private int countDistinctMatches(String corpus, List<String> markers) {
+        int count = 0;
+        for (String marker : markers) {
+            if (corpus.contains(marker)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private boolean hasDetectedFile(Map<String, Object> meta, String target) {
