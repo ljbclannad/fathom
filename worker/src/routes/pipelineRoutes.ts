@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { askAboutItem, generateDigest, listDigests } from '../analyzer/qaAndDigest';
 import {
+  cleanupOldSkipNoise,
   ingestManualUrl,
   mapSourceRow,
   reanalyzeBatch,
@@ -221,6 +222,30 @@ sourcesRoutes.post('/', requireAdmin, async (c) => {
 sourcesRoutes.post('/fetch-now', requireAdmin, async (c) => {
   const summary = await runFetchCycle(c.env);
   return c.json(summary);
+});
+
+sourcesRoutes.post('/cleanup', requireAdmin, async (c) => {
+  let body: { olderThanDays?: number | string } = {};
+  try {
+    const text = await c.req.text();
+    if (text.trim()) {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as { olderThanDays?: number | string };
+      } else {
+        return c.json({ error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400);
+      }
+    }
+  } catch {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON request body.' }, 400);
+  }
+
+  const olderThanDays =
+    typeof body.olderThanDays === 'number' || typeof body.olderThanDays === 'string'
+      ? body.olderThanDays
+      : undefined;
+  const result = await cleanupOldSkipNoise(c.env, olderThanDays);
+  return c.json(result);
 });
 
 sourcesRoutes.post('/probe', requireAdmin, async (c) => {
