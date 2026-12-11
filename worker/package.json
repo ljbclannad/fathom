@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "build:frontend": "npm --prefix ../frontend ci && npm --prefix ../frontend run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

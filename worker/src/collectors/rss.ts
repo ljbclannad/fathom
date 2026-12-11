@@ -582,7 +582,7 @@ async function readLimitedText(response: Response, maxBytes: number): Promise<st
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  return new TextDecoder('utf-8', { fatal: false, ignoreBOM: false }).decode(merged);
 }
 
 async function defaultProbeFetcher(initialUrl: string): Promise<FetchedProbeDocument | null> {

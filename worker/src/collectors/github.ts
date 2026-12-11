@@ -266,7 +266,7 @@ function decodeBase64Utf8(raw: string): string {
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: false, ignoreBOM: false }).decode(bytes);
   } catch {
     return '';
   }

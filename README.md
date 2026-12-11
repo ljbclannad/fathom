@@ -10,6 +10,7 @@
 >
 > **中文简介**：Fathom 是一款面向 AI 与软件工程师的自托管 AI RSS 阅读器与技术情报工作台。支持博客地址自动探测 RSS/Atom、OPML 2.0 导入导出、未读统计与批量已读、紧凑/卡片双视图及键盘快捷键（`j/k/o/m/b//?`）、Agent Skill（`SKILL.md`）确定性安全扫描、文章 AI 问答、每日简报生成与飞书/Slack/Discord/Webhook 推送，并内置公开只读 + 管理员鉴权与低成本混合云部署方案。
 
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-Hono%20%2B%20Static%20Assets-F38020?logo=cloudflareworkers&logoColor=white)](./worker/wrangler.toml)
 [![Java 21](https://img.shields.io/badge/Java-21%20Virtual%20Threads-orange?logo=openjdk)](https://openjdk.org/projects/jdk/21/)
 [![Spring Boot 3](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot)](https://spring.io/projects/spring-boot)
 [![PostgreSQL 16 + pgvector](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql)](https://github.com/pgvector/pgvector)
@@ -104,7 +105,81 @@ Prerequisites: **Java 21**, **Maven 3.6.3+ / 3.9+**, **Node.js 22+**, and **Post
 
 ---
 
-### Option C: $0 Free Cloud Deployment (Hugging Face Spaces + Cloudflare Pages + Neon + GitHub Actions)
+## Cloud Deployment
+
+### #1 Recommended: Cloudflare Workers + Static Assets + Neon ($0 Free, No Credit Card, Always-On, Single Origin)
+
+Deploy the entire Fathom full-stack app (React SPA + `/api/*` Hono backend + 30-minute Cron feed collector) as a **single-origin Cloudflare Worker** backed by **Neon PostgreSQL 16** — **$0/month, no credit card required, zero cold sleep, zero CORS headaches**:
+
+```text
+[Visitor Browser]
+       │  (Single Origin: https://fathom.<subdomain>.workers.dev)
+       ▼
+[Cloudflare Worker: worker/src/index.ts]
+  ├── /*       ──▶ Workers Static Assets (frontend/dist SPA + /mascot/*)
+  ├── /api/*   ──▶ Hono REST API (Web Crypto JWT + GitHub OAuth + Security Scanner + LLM Q&A)
+  └── Cron */30 ──▶ Automated batch feed collection & verification
+                        │
+                        ▼  (@neondatabase/serverless over HTTPS)
+            [Neon Free PostgreSQL 16 (Flyway V1~V6 Schema)]
+```
+
+#### Deploy via Cloudflare Dashboard (Git Integration — Zero Local CLI Needed)
+
+1. **Create a Neon PostgreSQL database** (if not already provisioned):
+   - Create a free project on [Neon](https://neon.tech) and copy the standard PostgreSQL connection string (`postgresql://<user>:<password>@<host>/<db>?sslmode=require`).
+   - Run the Flyway schema (`backend/src/main/resources/db/migration/V1..V6`) once against Neon (e.g. via local Spring Boot or `psql`) so tables and the 54 starter sources exist.
+2. **Connect this Git repo in Cloudflare Dashboard**:
+   - Open **Cloudflare Dashboard → Compute (Workers) → Workers & Pages → Create → Workers → Connect to Git** and select `ljbclannad/fathom` (`main` branch).
+   - Fill in the exact **Build Configuration** fields:
+
+| Cloudflare Workers Build Setting | Exact Value |
+|---|---|
+| **Project / Worker name** | `fathom` (matches [`worker/wrangler.toml`](./worker/wrangler.toml)) |
+| **Production branch** | `main` |
+| **Root directory** | `worker` |
+| **Build command** | `npm ci && npm run build:frontend` |
+| **Deploy command** | `npx wrangler deploy` |
+
+3. **Add Secrets in Cloudflare Workers Settings**:
+   - After creating the Worker, go to **Worker → Settings → Variables and Secrets → Add (Type: Secret)** and configure:
+     - **Required Secrets**:
+       - `DATABASE_URL` — Neon connection string (`postgresql://user:pass@ep-xxx-pooler.<region>.aws.neon.tech/neondb?sslmode=require`)
+       - `FATHOM_ADMIN_PASSWORD` — strong admin password for `POST /api/auth/login`
+       - `FATHOM_AUTH_JWT_SECRET` — random 32+ character string for HS256 JWT & OAuth state signing
+     - **Optional AI / GitHub / OAuth Secrets**:
+       - `FATHOM_LLM_API_KEY` — OpenAI / DeepSeek / OpenRouter API key (leave unset for built-in heuristic fallback)
+       - `FATHOM_GITHUB_TOKEN` — GitHub PAT to raise collector rate limits from 60 to 5,000 req/hr
+       - `FATHOM_GITHUB_OAUTH_CLIENT_ID` & `FATHOM_GITHUB_OAUTH_CLIENT_SECRET` — enables multi-user GitHub OAuth sign-in
+       - `FATHOM_ADMIN_GITHUB_LOGINS` — comma-separated GitHub usernames promoted to `ADMIN`
+       - `FATHOM_GITHUB_OAUTH_CALLBACK_URL` — `https://<your-worker-domain>/api/auth/github/callback` (defaults automatically to `<request-origin>/api/auth/github/callback`)
+       - `FATHOM_FRONTEND_BASE_URL` — `https://<your-worker-domain>` (defaults automatically to `<request-origin>`)
+   - Non-secret defaults (`FATHOM_LLM_BASE_URL`, `FATHOM_LLM_MODEL`, `FATHOM_DIGEST_HOURS`, `FATHOM_CRON_BATCH_SIZE`) and the 30-minute Cron Trigger (`*/30 * * * *`) are already declared in [`worker/wrangler.toml`](./worker/wrangler.toml).
+4. **Verify Live Deployment**:
+   - Open `https://<your-worker-domain>/` (SPA loads immediately), `https://<your-worker-domain>/api/health` (`status: "UP"`, `storageBackend: "cloudflare-workers-neon"`), and `https://<your-worker-domain>/api/sources`.
+
+#### Optional: Local Worker Development & Manual CLI Deploy
+
+```bash
+# 1. Build frontend assets
+cd frontend && npm ci && npm run build
+
+# 2. Configure local worker secrets (gitignored) and run Wrangler locally
+cd ../worker
+cp .dev.vars.example .dev.vars   # fill in DATABASE_URL, FATHOM_ADMIN_PASSWORD, FATHOM_AUTH_JWT_SECRET
+npm ci
+npm run dev                      # serves SPA + /api/* on http://localhost:8787
+
+# 3. Or deploy directly from CLI
+npx wrangler secret put DATABASE_URL
+npx wrangler secret put FATHOM_ADMIN_PASSWORD
+npx wrangler secret put FATHOM_AUTH_JWT_SECRET
+npm run deploy
+```
+
+---
+
+### Option C: Alternative $0 Free Cloud Deployment (Hugging Face Spaces + Cloudflare Pages + Neon + GitHub Actions)
 
 Deploy Fathom to the cloud for **$0/month (no credit card required)** using **Hugging Face Spaces (Docker SDK, Free 2 vCPU / 16GB RAM)**, Cloudflare Pages, Neon PostgreSQL, and GitHub Actions:
 

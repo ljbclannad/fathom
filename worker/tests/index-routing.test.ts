@@ -1,0 +1,160 @@
+import { describe, expect, it, vi } from 'vitest';
+import { app } from '../src/index';
+import type { WorkerEnv } from '../src/types';
+
+function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+  return {
+    ASSETS: {
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        return new Response(`asset:${new URL(url).pathname}`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }),
+    } as unknown as Fetcher,
+    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+    FATHOM_ADMIN_PASSWORD: 'test-password',
+    FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
+    FATHOM_CORS_ALLOWED_ORIGINS: 'https://allowed.example.com, https://preview.example.com',
+    ...overrides,
+  };
+}
+
+describe('worker entrypoint routing & middleware', () => {
+  it('sets CORS headers for same-origin and configured origins, and omits for disallowed origins', async () => {
+    const env = createTestEnv();
+
+    const sameOriginRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/auth/me', {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://fathom.example.workers.dev',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Authorization, Content-Type',
+        },
+      }),
+      env
+    );
+    expect(sameOriginRes.status).toBe(204);
+    expect(sameOriginRes.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://fathom.example.workers.dev'
+    );
+
+    const allowedRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/auth/me', {
+        method: 'GET',
+        headers: { Origin: 'https://allowed.example.com' },
+      }),
+      env
+    );
+    expect(allowedRes.status).toBe(200);
+    expect(allowedRes.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://allowed.example.com'
+    );
+
+    const disallowedRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/auth/me', {
+        method: 'GET',
+        headers: { Origin: 'https://evil.example.com' },
+      }),
+      env
+    );
+    expect(disallowedRes.status).toBe(200);
+    expect(disallowedRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('resolves all /api/items static and dynamic routes without shadowing', async () => {
+    const env = createTestEnv();
+
+    // Static POST /api/items/ingest -> requireAdmin (401)
+    const ingestRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://example.com' }),
+      }),
+      env
+    );
+    expect(ingestRes.status).toBe(401);
+    const ingestBody = (await ingestRes.json()) as { error: string };
+    expect(ingestBody.error).toBe('AUTH_REQUIRED');
+
+    // Static POST /api/items/mark-read -> requireAuth (401)
+    const markReadRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/mark-read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ read: true }),
+      }),
+      env
+    );
+    expect(markReadRes.status).toBe(401);
+    const markReadBody = (await markReadRes.json()) as { error: string };
+    expect(markReadBody.error).toBe('AUTH_REQUIRED');
+
+    // Dynamic GET /api/items/:id validates numeric id -> 400
+    const badIdRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/not-a-number'),
+      env
+    );
+    expect(badIdRes.status).toBe(400);
+
+    // Dynamic PUT /api/items/:id/note -> requireAuth (401)
+    const noteRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/42/note', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isBookmarked: true }),
+      }),
+      env
+    );
+    expect(noteRes.status).toBe(401);
+
+    // Dynamic POST /api/items/:id/ask -> requireAdmin (401)
+    const askRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/42/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: 'What does it do?' }),
+      }),
+      env
+    );
+    expect(askRes.status).toBe(401);
+
+    // Dynamic POST /api/items/:id/reanalyze -> requireAdmin (401)
+    const reanalyzeRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/42/reanalyze', {
+        method: 'POST',
+      }),
+      env
+    );
+    expect(reanalyzeRes.status).toBe(401);
+  });
+
+  it('returns JSON 404 for unknown /api/* routes and delegates non-API paths to ASSETS', async () => {
+    const env = createTestEnv();
+
+    const api404 = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/does-not-exist'),
+      env
+    );
+    expect(api404.status).toBe(404);
+    const body = (await api404.json()) as { error: string };
+    expect(body.error).toBe('NOT_FOUND');
+
+    const rootRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/'),
+      env
+    );
+    expect(rootRes.status).toBe(200);
+    expect(await rootRes.text()).toBe('asset:/');
+
+    const mascotRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/mascot/fathom-avatar.svg'),
+      env
+    );
+    expect(mascotRes.status).toBe(200);
+    expect(await mascotRes.text()).toBe('asset:/mascot/fathom-avatar.svg');
+  });
+});

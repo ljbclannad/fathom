@@ -1,0 +1,157 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { HTTPException } from 'hono/http-exception';
+import { attachUser, authRoutes } from './auth';
+import { runFetchCycle } from './collectors/pipeline';
+import { healthRoutes } from './routes/health';
+import { itemRoutes } from './routes/items';
+import { libraryRoutes } from './routes/library';
+import {
+  digestsRoutes,
+  itemActionRoutes,
+  packsRoutes,
+  sourcesRoutes,
+} from './routes/pipelineRoutes';
+import { statsRoutes } from './routes/stats';
+import { webhookRoutes } from './routes/webhooks';
+import type { AppEnv, WorkerEnv } from './types';
+
+function statusCodeToError(status: number): string {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+      return 'FORBIDDEN';
+    case 404:
+      return 'NOT_FOUND';
+    case 405:
+      return 'METHOD_NOT_ALLOWED';
+    case 409:
+      return 'CONFLICT';
+    case 429:
+      return 'TOO_MANY_REQUESTS';
+    case 503:
+      return 'SERVICE_UNAVAILABLE';
+    default:
+      return status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'REQUEST_ERROR';
+  }
+}
+
+export const app = new Hono<AppEnv>();
+
+// CORS for /api/* supporting same-origin and comma-separated FATHOM_CORS_ALLOWED_ORIGINS
+app.use(
+  '/api/*',
+  cors({
+    origin: (origin, c) => {
+      if (!origin) return undefined;
+      try {
+        if (origin === new URL(c.req.url).origin) {
+          return origin;
+        }
+      } catch {
+        // ignore malformed request URL
+      }
+      const allowedRaw = String(
+        (c.env as WorkerEnv | undefined)?.FATHOM_CORS_ALLOWED_ORIGINS ?? ''
+      );
+      const allowedList = allowedRaw
+        .split(',')
+        .map((s: string) => s.trim())
+        .filter(Boolean);
+      if (allowedList.includes('*') || allowedList.includes(origin)) {
+        return origin;
+      }
+      return undefined;
+    },
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Authorization', 'Content-Type'],
+    exposeHeaders: ['Content-Disposition'],
+    credentials: true,
+    maxAge: 86400,
+  })
+);
+
+// Attach authenticated user context (JWT Bearer) for all /api/* routes
+app.use('/api/*', attachUser);
+
+// Global error handler returning structured JSON
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return c.json(
+      {
+        error: statusCodeToError(err.status),
+        message: err.message || 'Request failed.',
+      },
+      err.status
+    );
+  }
+
+  console.error('[fathom-worker] Unhandled error:', err);
+  const message = err instanceof Error ? err.message : 'Internal server error.';
+  return c.json(
+    {
+      error: 'INTERNAL_SERVER_ERROR',
+      message,
+    },
+    500
+  );
+});
+
+// Mount API routes
+app.route('/api/health', healthRoutes);
+app.route('/api/auth', authRoutes);
+app.route('/api/stats', statsRoutes);
+app.route('/api/packs', packsRoutes);
+app.route('/api/sources', sourcesRoutes);
+
+// Mount /api/items static + action routes alongside core item routes:
+// - itemActionRoutes: POST /ingest, POST /:id/reanalyze, POST /:id/ask
+// - itemRoutes: GET /, POST /mark-read, GET /:id, PUT /:id/note, POST /:id/note
+app.route('/api/items', itemActionRoutes);
+app.route('/api/items', itemRoutes);
+
+app.route('/api/library', libraryRoutes);
+app.route('/api/digests', digestsRoutes);
+app.route('/api/webhooks', webhookRoutes);
+
+// Return JSON 404 for unknown /api/* paths rather than falling through to SPA HTML
+app.all('/api/*', (c) =>
+  c.json(
+    {
+      error: 'NOT_FOUND',
+      message: `API endpoint not found: ${c.req.method} ${c.req.path}`,
+    },
+    404
+  )
+);
+
+// Serve static SPA assets & /mascot/* from Workers Static Assets binding
+app.all('*', async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.json(
+    {
+      error: 'NOT_FOUND',
+      message: 'Static asset binding is not configured.',
+    },
+    404
+  );
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(
+    _controller: ScheduledController,
+    env: WorkerEnv,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    const parsedBatch = Number(env.FATHOM_CRON_BATCH_SIZE || 6);
+    const batchSize =
+      Number.isFinite(parsedBatch) && parsedBatch > 0 ? Math.trunc(parsedBatch) : 6;
+    ctx.waitUntil(runFetchCycle(env, { batchSize }));
+  },
+};
