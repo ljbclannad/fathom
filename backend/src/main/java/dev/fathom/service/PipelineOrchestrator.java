@@ -3,6 +3,7 @@ package dev.fathom.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import dev.fathom.config.FathomProperties;
 import dev.fathom.dto.ApiDtos.FetchRunSummary;
+import dev.fathom.dto.ApiDtos.ReanalyzeBatchResponse;
 import dev.fathom.entity.ItemAnalysisEntity;
 import dev.fathom.entity.ItemEntity;
 import dev.fathom.entity.SourceEntity;
@@ -31,11 +32,18 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Service
 public class PipelineOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(PipelineOrchestrator.class);
+    public static final int DEFAULT_REANALYZE_BATCH_LIMIT = 8;
+    public static final int MAX_REANALYZE_BATCH_LIMIT = 25;
+    public static final int DEFAULT_REANALYZE_MIN_SCORE = 50;
+    private static final Pattern CJK_PATTERN = Pattern.compile("[\\u4e00-\\u9fff]");
 
     private final AtomicBoolean running = new AtomicBoolean(false);
 
@@ -257,6 +265,91 @@ public class PipelineOrchestrator {
         return analyzeAndPersist(item);
     }
 
+    public static boolean containsChinese(String text) {
+        return text != null && CJK_PATTERN.matcher(text).find();
+    }
+
+    public static int normalizeBatchLimit(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_REANALYZE_BATCH_LIMIT;
+        }
+        return Math.max(1, Math.min(limit, MAX_REANALYZE_BATCH_LIMIT));
+    }
+
+    public static int normalizeMinScore(Integer minScore) {
+        if (minScore == null) {
+            return DEFAULT_REANALYZE_MIN_SCORE;
+        }
+        return Math.max(0, Math.min(minScore, 100));
+    }
+
+    public ReanalyzeBatchResponse reanalyzeBatch(Integer limit, Integer minScore, Boolean onlyNonChinese) {
+        int effectiveLimit = normalizeBatchLimit(limit);
+        int effectiveMinScore = normalizeMinScore(minScore);
+        boolean filterNonChinese = onlyNonChinese == null || onlyNonChinese;
+
+        List<ItemEntity> allItems = itemMapper.selectList(null);
+        if (allItems.isEmpty()) {
+            return new ReanalyzeBatchResponse(0, 0, 0, List.of());
+        }
+
+        Map<Long, ItemAnalysisEntity> analysesByItemId = new HashMap<>(
+                analysisMapper.selectList(null).stream()
+                        .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a))
+        );
+
+        List<ItemEntity> candidates = allItems.stream()
+                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterNonChinese))
+                .sorted(Comparator.<ItemEntity>comparingInt(item -> {
+                            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+                            return analysis != null && analysis.getScore() != null ? analysis.getScore() : 0;
+                        }).reversed()
+                        .thenComparing(ItemEntity::getId, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+
+        List<ItemEntity> batch = candidates.subList(0, Math.min(effectiveLimit, candidates.size()));
+        int processed = 0;
+        int updated = 0;
+        List<String> errors = new ArrayList<>();
+        Set<Long> processedIds = new HashSet<>();
+
+        for (ItemEntity item : batch) {
+            processed++;
+            if (item.getId() != null) {
+                processedIds.add(item.getId());
+            }
+            try {
+                ItemAnalysisEntity persisted = analyzeAndPersistOrThrow(item);
+                analysesByItemId.put(item.getId(), persisted);
+                updated++;
+            } catch (Exception e) {
+                String msg = e.getMessage() != null && !e.getMessage().isBlank()
+                        ? e.getMessage()
+                        : e.getClass().getSimpleName();
+                errors.add("Item " + item.getId() + ": " + msg);
+            }
+        }
+
+        long remaining = allItems.stream()
+                .filter(item -> filterNonChinese || !processedIds.contains(item.getId()))
+                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterNonChinese))
+                .count();
+
+        return new ReanalyzeBatchResponse(processed, updated, remaining, errors);
+    }
+
+    private static boolean matchesReanalyzeBatch(ItemAnalysisEntity analysis, int minScore, boolean onlyNonChinese) {
+        int score = analysis != null && analysis.getScore() != null ? analysis.getScore() : 0;
+        if (score < minScore) {
+            return false;
+        }
+        if (onlyNonChinese) {
+            String oneLiner = analysis != null ? analysis.getOneLiner() : null;
+            return !containsChinese(oneLiner);
+        }
+        return true;
+    }
+
     private ItemEntity enrichAndSave(CollectedSignal signal, SourceEntity source) {
         Map<String, Object> metadata = new LinkedHashMap<>(signal.metadata());
         if (source != null) {
@@ -319,6 +412,14 @@ public class PipelineOrchestrator {
 
     private ItemAnalysisEntity analyzeAndPersist(ItemEntity item) {
         try {
+            return analyzeAndPersistOrThrow(item);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private ItemAnalysisEntity analyzeAndPersistOrThrow(ItemEntity item) {
+        try {
             ItemAnalysisEntity computed = verificationAnalyzer.analyze(item);
             computed.setItemId(item.getId());
             ItemAnalysisEntity existing = analysisMapper.selectOne(
@@ -337,7 +438,7 @@ public class PipelineOrchestrator {
             log.warn("Analysis failed for item {}: {}", item.getId(), e.getMessage());
             item.setStatus("failed");
             itemMapper.updateById(item);
-            return null;
+            throw e;
         }
     }
 

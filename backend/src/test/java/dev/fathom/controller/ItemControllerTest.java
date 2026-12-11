@@ -1,5 +1,7 @@
 package dev.fathom.controller;
 
+import dev.fathom.dto.ApiDtos.ReanalyzeBatchRequest;
+import dev.fathom.dto.ApiDtos.ReanalyzeBatchResponse;
 import dev.fathom.service.FathomQueryService;
 import dev.fathom.service.ItemQaService;
 import dev.fathom.service.PipelineOrchestrator;
@@ -41,42 +43,83 @@ class ItemControllerTest {
     }
 
     @Test
-    void forwardsDaysAndExcludeSkipToQueryService() {
+    void forwardsTagOffsetLimitDaysAndExcludeSkipToQueryService() {
         ItemController controller = new ItemController(queryService, orchestrator, itemQaService);
-        when(queryService.listFeed(any(), any(), any(), any(), any(), any(), any(), any(), eq(100), any(), eq("score"), eq(7), eq(Boolean.TRUE)))
-                .thenReturn(List.of());
+        when(queryService.listFeed(
+                any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(100), any(), eq("score"),
+                eq(7), eq(Boolean.TRUE), eq("mcp"), eq(20)
+        )).thenReturn(List.of());
 
         controller.listItems(
-                "ai_agent", null, null, null, null, null,
+                "ai_agent", null, null, null, null, "mcp", null,
                 null, null, null, null,
-                "7", true, "score", 100,
+                "7", true, "score", 100, 20,
                 new MockHttpServletRequest("GET", "/api/items")
         );
 
         verify(queryService).listFeed(
                 "ai_agent", null, null, null, null, null,
                 null, null, 100, null, "score",
-                7, Boolean.TRUE
+                7, Boolean.TRUE, "mcp", 20
         );
     }
 
     @Test
-    void ignoresInvalidDaysWithoutErrorWhenCallingListItems() {
+    void defaultsAndClampsLimitAndOffsetWhileIgnoringInvalidDays() {
         ItemController controller = new ItemController(queryService, orchestrator, itemQaService);
-        when(queryService.listFeed(any(), any(), any(), any(), any(), any(), any(), any(), eq(100), any(), eq("score"), eq(null), eq(null)))
-                .thenReturn(List.of());
+        when(queryService.listFeed(
+                any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(40), any(), eq("score"),
+                eq(null), eq(null), eq(null), eq(0)
+        )).thenReturn(List.of());
 
         controller.listItems(
-                null, null, null, null, null, null,
+                null, null, null, null, null, null, null,
                 null, null, null, null,
-                "not-a-number", false, "score", 100,
+                "not-a-number", false, "score", null, null,
+                new MockHttpServletRequest("GET", "/api/items")
+        );
+
+        verify(queryService).listFeed(
+                null, null, null, null, null, null,
+                null, null, 40, null, "score",
+                null, null, null, 0
+        );
+
+        when(queryService.listFeed(
+                any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(100), any(), eq("score"),
+                eq(null), eq(null), eq(null), eq(0)
+        )).thenReturn(List.of());
+
+        controller.listItems(
+                null, null, null, null, null, null, null,
+                null, null, null, null,
+                null, false, "score", 500, -15,
                 new MockHttpServletRequest("GET", "/api/items")
         );
 
         verify(queryService).listFeed(
                 null, null, null, null, null, null,
                 null, null, 100, null, "score",
-                null, null
+                null, null, null, 0
         );
+    }
+
+    @Test
+    void forwardsReanalyzeBatchRequestAndHandlesNullBody() {
+        ItemController controller = new ItemController(queryService, orchestrator, itemQaService);
+        ReanalyzeBatchResponse expected = new ReanalyzeBatchResponse(8, 8, 12, List.of());
+        when(orchestrator.reanalyzeBatch(10, 60, true)).thenReturn(expected);
+        when(orchestrator.reanalyzeBatch(null, null, null)).thenReturn(new ReanalyzeBatchResponse(0, 0, 0, List.of()));
+
+        ReanalyzeBatchResponse response = controller.reanalyzeBatch(new ReanalyzeBatchRequest(10, 60, true));
+        assertThat(response).isEqualTo(expected);
+        verify(orchestrator).reanalyzeBatch(10, 60, true);
+
+        ReanalyzeBatchResponse defaultResp = controller.reanalyzeBatch(null);
+        assertThat(defaultResp.processed()).isZero();
+        verify(orchestrator).reanalyzeBatch(null, null, null);
     }
 }

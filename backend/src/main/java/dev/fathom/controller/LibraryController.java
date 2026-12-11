@@ -37,7 +37,7 @@ public class LibraryController {
             @RequestParam(required = false, defaultValue = "score") String sort,
             HttpServletRequest request) {
         Long userId = AuthContext.getUserId(request);
-        return queryService.listFeed(pack, null, null, null, null, q, true, null, 200, userId, sort);
+        return queryService.listLibraryFeed(pack, q, sort, 200, userId);
     }
 
     @GetMapping(value = "/export", produces = "text/markdown; charset=UTF-8")

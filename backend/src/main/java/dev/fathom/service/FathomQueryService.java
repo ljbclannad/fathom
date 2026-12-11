@@ -40,6 +40,14 @@ public class FathomQueryService {
         });
     }
 
+    public static final int DEFAULT_FEED_LIMIT = 40;
+    public static final int MAX_FEED_LIMIT = 100;
+    public static final int DEFAULT_TAG_STATS_DAYS = 7;
+    public static final int DEFAULT_TAG_STATS_LIMIT = 10;
+    public static final int MAX_TAG_STATS_LIMIT = 30;
+    public static final int MIN_WINDOW_TAG_COUNT = 3;
+    public static final Set<String> GENERIC_FILLER_TAGS = Set.of("article", "repo", "release", "github", "news");
+
     private final SourceMapper sourceMapper;
     private final ItemMapper itemMapper;
     private final ItemAnalysisMapper analysisMapper;
@@ -107,6 +115,84 @@ public class FathomQueryService {
                                       String sort,
                                       Integer days,
                                       Boolean excludeSkip) {
+        return listFeed(packCode, sourceId, contentType, verdict, riskLevel, query, bookmarkedOnly, unreadOnly,
+                Integer.valueOf(limit), userId, sort, days, excludeSkip, null, 0);
+    }
+
+    public List<ItemCardDto> listFeed(String packCode,
+                                      Long sourceId,
+                                      String contentType,
+                                      String verdict,
+                                      String riskLevel,
+                                      String query,
+                                      Boolean bookmarkedOnly,
+                                      Boolean unreadOnly,
+                                      Integer limit,
+                                      Long userId,
+                                      String sort,
+                                      Integer days,
+                                      Boolean excludeSkip,
+                                      String tag,
+                                      Integer offset) {
+        return listFeedInternal(
+                packCode, sourceId, contentType, verdict, riskLevel, query,
+                bookmarkedOnly, unreadOnly, limit, userId, sort, days, excludeSkip,
+                tag, offset, MAX_FEED_LIMIT
+        );
+    }
+
+    public List<ItemCardDto> listLibraryFeed(String packCode, String query, String sort, int limit, Long userId) {
+        return listFeedInternal(
+                packCode, null, null, null, null, query,
+                Boolean.TRUE, null, limit, userId, sort, null, null,
+                null, 0, 300
+        );
+    }
+
+    public static int normalizeFeedLimit(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_FEED_LIMIT;
+        }
+        return Math.max(1, Math.min(limit, MAX_FEED_LIMIT));
+    }
+
+    public static int normalizeFeedOffset(Integer offset) {
+        if (offset == null) {
+            return 0;
+        }
+        return Math.max(0, offset);
+    }
+
+    public static int normalizeTagStatsDays(Integer days) {
+        if (days == null || days <= 0) {
+            return DEFAULT_TAG_STATS_DAYS;
+        }
+        return Math.min(days, 36500);
+    }
+
+    public static int normalizeTagStatsLimit(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_TAG_STATS_LIMIT;
+        }
+        return Math.max(1, Math.min(limit, MAX_TAG_STATS_LIMIT));
+    }
+
+    private List<ItemCardDto> listFeedInternal(String packCode,
+                                               Long sourceId,
+                                               String contentType,
+                                               String verdict,
+                                               String riskLevel,
+                                               String query,
+                                               Boolean bookmarkedOnly,
+                                               Boolean unreadOnly,
+                                               Integer limit,
+                                               Long userId,
+                                               String sort,
+                                               Integer days,
+                                               Boolean excludeSkip,
+                                               String tag,
+                                               Integer offset,
+                                               int maxAllowedLimit) {
         if (userId == null && Boolean.TRUE.equals(bookmarkedOnly)) {
             return List.of();
         }
@@ -126,7 +212,11 @@ public class FathomQueryService {
         Map<Long, UserNoteEntity> notesByItemId = loadNotesByItemId(userId);
 
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        int max = limit <= 0 ? 100 : Math.min(limit, 300);
+        String normalizedTag = (tag != null && !tag.isBlank() && !"all".equalsIgnoreCase(tag.trim()))
+                ? tag.trim()
+                : null;
+        int max = limit == null ? DEFAULT_FEED_LIMIT : Math.max(1, Math.min(limit, maxAllowedLimit));
+        int safeOffset = normalizeFeedOffset(offset);
         OffsetDateTime cutoff = (days != null && days > 0)
                 ? OffsetDateTime.now().minusDays(Math.min(days, 36500))
                 : null;
@@ -167,6 +257,12 @@ public class FathomQueryService {
             if (hideSkip && analysis != null && "skip".equalsIgnoreCase(analysis.getVerdict())) {
                 continue;
             }
+            if (normalizedTag != null) {
+                if (analysis == null || analysis.getTagsJson() == null
+                        || analysis.getTagsJson().stream().noneMatch(t -> t != null && t.trim().equalsIgnoreCase(normalizedTag))) {
+                    continue;
+                }
+            }
             if (riskLevel != null && !riskLevel.isBlank() && !"all".equalsIgnoreCase(riskLevel)) {
                 SecurityReport sr = analysis != null ? analysis.getSecurityReportJson() : null;
                 String actualRisk = sr != null ? sr.getRiskLevel() : "low";
@@ -192,10 +288,11 @@ public class FathomQueryService {
         }
 
         result.sort(feedComparator(sort));
-        if (result.size() > max) {
-            return new ArrayList<>(result.subList(0, max));
+        if (safeOffset >= result.size()) {
+            return List.of();
         }
-        return result;
+        int toIndex = Math.min(safeOffset + max, result.size());
+        return new ArrayList<>(result.subList(safeOffset, toIndex));
     }
 
     private static Comparator<ItemCardDto> feedComparator(String sort) {
@@ -370,6 +467,91 @@ public class FathomQueryService {
         );
     }
 
+    public List<TagStatDto> getTagStats(Integer days, Integer limit) {
+        int effectiveDays = normalizeTagStatsDays(days);
+        int effectiveLimit = normalizeTagStatsLimit(limit);
+
+        List<ItemEntity> items = itemMapper.selectList(null);
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
+                .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
+
+        OffsetDateTime cutoff = OffsetDateTime.now().minusDays(effectiveDays);
+        Map<String, Long> windowCounts = aggregateTagCounts(items, analysesByItemId, cutoff);
+        List<TagStatDto> windowSelected = selectTopTags(windowCounts, effectiveLimit);
+        long windowTechnicalCount = countTechnicalTags(windowCounts);
+
+        if (windowTechnicalCount >= MIN_WINDOW_TAG_COUNT) {
+            return windowSelected;
+        }
+
+        Map<String, Long> allTimeCounts = aggregateTagCounts(items, analysesByItemId, null);
+        return selectTopTags(allTimeCounts, effectiveLimit);
+    }
+
+    private Map<String, Long> aggregateTagCounts(List<ItemEntity> items,
+                                                 Map<Long, ItemAnalysisEntity> analysesByItemId,
+                                                 OffsetDateTime cutoff) {
+        Map<String, Long> counts = new HashMap<>();
+        for (ItemEntity item : items) {
+            if (cutoff != null) {
+                OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+                if (effectiveTime == null || effectiveTime.isBefore(cutoff)) {
+                    continue;
+                }
+            }
+            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+            if (analysis == null || analysis.getTagsJson() == null || analysis.getTagsJson().isEmpty()) {
+                continue;
+            }
+            if ("skip".equalsIgnoreCase(analysis.getVerdict())) {
+                continue;
+            }
+            Set<String> itemTags = new HashSet<>();
+            for (String rawTag : analysis.getTagsJson()) {
+                if (rawTag == null) continue;
+                String normalized = rawTag.trim().toLowerCase(Locale.ROOT);
+                if (!normalized.isEmpty()) {
+                    itemTags.add(normalized);
+                }
+            }
+            for (String tag : itemTags) {
+                counts.merge(tag, 1L, Long::sum);
+            }
+        }
+        return counts;
+    }
+
+    private static long countTechnicalTags(Map<String, Long> counts) {
+        return counts.keySet().stream()
+                .filter(tag -> !GENERIC_FILLER_TAGS.contains(tag))
+                .count();
+    }
+
+    public static List<TagStatDto> selectTopTags(Map<String, Long> rawCounts, int limit) {
+        if (rawCounts == null || rawCounts.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Long> normalized = new HashMap<>();
+        for (Map.Entry<String, Long> entry : rawCounts.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null || entry.getValue() <= 0) continue;
+            String key = entry.getKey().trim().toLowerCase(Locale.ROOT);
+            if (!key.isEmpty()) {
+                normalized.merge(key, entry.getValue(), Long::sum);
+            }
+        }
+        boolean hasTechnical = normalized.keySet().stream().anyMatch(tag -> !GENERIC_FILLER_TAGS.contains(tag));
+        return normalized.entrySet().stream()
+                .filter(e -> !hasTechnical || !GENERIC_FILLER_TAGS.contains(e.getKey()))
+                .sorted(Comparator.<Map.Entry<String, Long>>comparingLong(Map.Entry::getValue).reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .limit(Math.max(1, limit))
+                .map(e -> new TagStatDto(e.getKey(), e.getValue()))
+                .toList();
+    }
+
     public MarkReadResponse markItemsRead(MarkReadRequest request, Long userId) {
         if (userId == null) {
             throw new UnauthorizedException("Authentication required to update read state.");
@@ -487,7 +669,7 @@ public class FathomQueryService {
     }
 
     public String buildLibraryMarkdownExport(String packCode, String query, Long userId) {
-        List<ItemCardDto> saved = listFeed(packCode, null, null, null, query, true, null, 300, userId);
+        List<ItemCardDto> saved = listLibraryFeed(packCode, query, "score", 300, userId);
         StringBuilder md = new StringBuilder();
         md.append("# Fathom Library Export\n\n");
         md.append("> Generated: ").append(OffsetDateTime.now()).append(" | Bookmarked signals: ").append(saved.size()).append("\n\n");

@@ -1,5 +1,12 @@
-import { asJson, getSql, toIso, toIsoOrNull } from '../db';
-import type { FetchRunSummary, ItemDetail, SourceItem, WorkerEnv } from '../types';
+import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import type {
+  FetchRunSummary,
+  ItemDetail,
+  ReanalyzeBatchRequest,
+  ReanalyzeBatchResponse,
+  SourceItem,
+  WorkerEnv,
+} from '../types';
 import { scanSkillSecurity, type SecurityReport } from '../analyzer/securityScanner';
 import { analyzeItem, type VerifiableItem, type VerificationResult } from '../analyzer/verifier';
 import {
@@ -19,6 +26,30 @@ type DbRow = Record<string, unknown>;
 
 const MAX_GITHUB_INSPECTIONS_PER_SOURCE = 5;
 const SOURCE_CONCURRENCY = 3;
+const REANALYZE_BATCH_CONCURRENCY = 3;
+
+export const DEFAULT_REANALYZE_BATCH_LIMIT = 8;
+export const MAX_REANALYZE_BATCH_LIMIT = 25;
+export const DEFAULT_REANALYZE_MIN_SCORE = 50;
+export const CJK_REGEX = /[\u4e00-\u9fff]/;
+
+export function containsChinese(text: string | null | undefined): boolean {
+  return Boolean(text && CJK_REGEX.test(text));
+}
+
+export function normalizeBatchLimit(raw: number | null | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_REANALYZE_BATCH_LIMIT;
+  }
+  return Math.max(1, Math.min(Math.trunc(raw), MAX_REANALYZE_BATCH_LIMIT));
+}
+
+export function normalizeMinScore(raw: number | null | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_REANALYZE_MIN_SCORE;
+  }
+  return Math.max(0, Math.min(Math.trunc(raw), 100));
+}
 
 function truncateText(value: string | null | undefined, max: number): string {
   if (!value) return '';
@@ -82,9 +113,22 @@ async function runCollectorForSource(
 
 async function analyzeAndPersist(
   env: WorkerEnv,
-  itemRow: DbRow
+  itemRow: DbRow,
+  sqlOverride?: SqlClient
 ): Promise<VerificationResult | null> {
-  const sql = getSql(env);
+  try {
+    return await analyzeAndPersistOrThrow(env, itemRow, sqlOverride);
+  } catch {
+    return null;
+  }
+}
+
+async function analyzeAndPersistOrThrow(
+  env: WorkerEnv,
+  itemRow: DbRow,
+  sqlOverride?: SqlClient
+): Promise<VerificationResult> {
+  const sql = sqlOverride ?? getSql(env);
   const itemId = Number(itemRow.id);
   const metadata = asJson<Record<string, unknown>>(itemRow.metadata_json, {});
   const skillMd =
@@ -148,9 +192,9 @@ async function analyzeAndPersist(
 
     await sql`UPDATE items SET status = 'analyzed' WHERE id = ${itemId}`;
     return result;
-  } catch {
+  } catch (err) {
     await sql`UPDATE items SET status = 'failed' WHERE id = ${itemId}`.catch(() => {});
-    return null;
+    throw err;
   }
 }
 
@@ -569,4 +613,105 @@ export async function reanalyzeItemById(
 
   await analyzeAndPersist(env, itemRow);
   return getItemDetailById(env, itemId, userId);
+}
+
+export async function reanalyzeBatch(
+  env: WorkerEnv,
+  options?: ReanalyzeBatchRequest,
+  sqlOverride?: SqlClient
+): Promise<ReanalyzeBatchResponse> {
+  const sql = sqlOverride ?? getSql(env);
+  const limit = normalizeBatchLimit(options?.limit);
+  const minScore = normalizeMinScore(options?.minScore);
+  const onlyNonChinese = options?.onlyNonChinese !== false;
+
+  const selectSql = onlyNonChinese
+    ? `
+      SELECT i.*
+      FROM items i
+      LEFT JOIN item_analyses a ON a.item_id = i.id
+      WHERE COALESCE(a.score, 0) >= $1
+        AND COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
+      ORDER BY COALESCE(a.score, 0) DESC, i.id DESC
+      LIMIT $2
+    `
+    : `
+      SELECT i.*
+      FROM items i
+      LEFT JOIN item_analyses a ON a.item_id = i.id
+      WHERE COALESCE(a.score, 0) >= $1
+      ORDER BY COALESCE(a.score, 0) DESC, i.id DESC
+      LIMIT $2
+    `;
+
+  const selectedRows = (await sql.query(selectSql, [minScore, limit])) as DbRow[];
+
+  let processed = 0;
+  let updated = 0;
+  const errors: string[] = [];
+  const processedIds: number[] = [];
+
+  for (let i = 0; i < selectedRows.length; i += REANALYZE_BATCH_CONCURRENCY) {
+    const slice = selectedRows.slice(i, i + REANALYZE_BATCH_CONCURRENCY);
+    await Promise.all(
+      slice.map(async (itemRow) => {
+        const itemId = Number(itemRow.id);
+        processed++;
+        if (Number.isSafeInteger(itemId) && itemId > 0) {
+          processedIds.push(itemId);
+        }
+        try {
+          await analyzeAndPersistOrThrow(env, itemRow, sql);
+          updated++;
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          errors.push(`Item ${itemId}: ${reason}`);
+        }
+      })
+    );
+  }
+
+  let remainingRows: DbRow[];
+  if (onlyNonChinese) {
+    remainingRows = (await sql.query(
+      `
+        SELECT COUNT(*)::int AS remaining
+        FROM items i
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE COALESCE(a.score, 0) >= $1
+          AND COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
+      `,
+      [minScore]
+    )) as DbRow[];
+  } else if (processedIds.length > 0) {
+    remainingRows = (await sql.query(
+      `
+        SELECT COUNT(*)::int AS remaining
+        FROM items i
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE COALESCE(a.score, 0) >= $1
+          AND NOT (i.id = ANY($2::bigint[]))
+      `,
+      [minScore, processedIds]
+    )) as DbRow[];
+  } else {
+    remainingRows = (await sql.query(
+      `
+        SELECT COUNT(*)::int AS remaining
+        FROM items i
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE COALESCE(a.score, 0) >= $1
+      `,
+      [minScore]
+    )) as DbRow[];
+  }
+
+  const remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
+
+  return {
+    processed,
+    updated,
+    remaining,
+    errors,
+  };
 }

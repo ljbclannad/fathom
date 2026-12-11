@@ -22,6 +22,7 @@ import {
   analyzeItem,
   analyzeItemHeuristically,
   buildSystemPrompt,
+  extractInformativeSnippet,
   normalizeAnalysisLanguage,
 } from '../src/analyzer/verifier';
 import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
@@ -430,6 +431,10 @@ describe('Heuristic Verification Analyzer', () => {
     const zhPrompt = buildSystemPrompt();
     expect(zhPrompt).toContain('Simplified Chinese');
     expect(zhPrompt).toContain('简体中文');
+    expect(zhPrompt).toContain('30-65');
+    expect(zhPrompt).toContain('这是一个开发者工具');
+    expect(zhPrompt).toContain('2-4');
+    expect(zhPrompt).toContain('35');
     expect(zhPrompt).toContain('SKILL.md');
     expect(zhPrompt).toContain('MCP');
     expect(zhPrompt).toContain('Worktree');
@@ -510,6 +515,38 @@ describe('Heuristic Verification Analyzer', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('extracts the cleanest first informative sentence from rawContent in heuristic fallback mode', () => {
+    const snippet = extractInformativeSnippet(
+      'Worktree MCP Harness',
+      `# Worktree MCP Harness
+![CI](https://img.shields.io/badge/ci-passing-green)
+https://github.com/acme/worktree-mcp
+
+## Overview
+Runs isolated git worktree sandboxes for parallel coding agents with 3x lower merge-conflict overhead.`,
+      'Worktree MCP Harness'
+    );
+    expect(snippet).toContain('isolated git worktree sandboxes');
+    expect(snippet).toContain('3x lower merge-conflict overhead');
+    expect(snippet).not.toContain('img.shields.io');
+
+    const fallback = analyzeItemHeuristically(
+      {
+        canonicalUrl: 'https://github.com/acme/worktree-mcp',
+        contentType: 'harness',
+        provenance: 'github_radar',
+        title: 'Worktree MCP Harness',
+        author: 'acme',
+        rawSummary: '',
+        rawContent: `## Introduction\nProvides deterministic MCP tool sandboxing and reduces agent retry loops by 42%.`,
+        metadata: { stars: 420, language: 'TypeScript' },
+      },
+      scanSkillSecurity(null, '', false)
+    );
+    expect(fallback.oneLiner).toContain('deterministic MCP tool sandboxing');
+    expect(fallback.oneLiner).toContain('42%');
   });
 });
 

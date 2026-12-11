@@ -206,6 +206,24 @@ export interface StatsSummary {
   bySource: SourceStat[];
 }
 
+export interface TagStat {
+  tag: string;
+  count: number;
+}
+
+export interface ReanalyzeBatchRequest {
+  limit?: number;
+  minScore?: number;
+  onlyNonChinese?: boolean;
+}
+
+export interface ReanalyzeBatchResponse {
+  processed: number;
+  updated: number;
+  remaining: number;
+  errors: string[];
+}
+
 export interface UpdateNoteRequest {
   isBookmarked?: boolean;
   isRead?: boolean;

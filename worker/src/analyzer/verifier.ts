@@ -140,27 +140,140 @@ function buildSecuritySummary(securityReport: SecurityReport): string {
   return `Deterministic security scan: ${securityReport.risk_level} risk (0 findings).`;
 }
 
+const GENERIC_SECTION_HEADINGS = new Set([
+  'overview',
+  'introduction',
+  'readme',
+  'abstract',
+  'summary',
+  'table of contents',
+  'installation',
+  'getting started',
+  'quick start',
+  'quickstart',
+  'license',
+  'changelog',
+  'contributing',
+  'usage',
+  'features',
+]);
+
+function normalizeForComparison(text: string | null | undefined): string {
+  if (!text || !text.trim()) return '';
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function cleanSnippetLine(rawLine: string): string {
+  if (!rawLine || !rawLine.trim()) return '';
+  let text = rawLine.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  text = text.replace(/<[^>]+>/g, ' ');
+  text = text.replace(/^\s*(?:#{1,6}\s+|>+\s*|[-*+]\s+)/, '');
+  text = text.replace(/\*\*|__|`/g, '');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function isInformativeCandidate(candidate: string, normalizedTitle: string): boolean {
+  if (!candidate || candidate.length < 16) return false;
+  const lower = candidate.toLowerCase();
+  if (GENERIC_SECTION_HEADINGS.has(lower)) return false;
+  if (/^[\s|:\-=*_]+$/.test(candidate) || /^https?:\/\/\S+$/i.test(candidate)) return false;
+  if (
+    lower.startsWith('manually submitted url (') ||
+    lower.startsWith('github repository queued for inspection')
+  ) {
+    return false;
+  }
+  if (normalizedTitle && normalizedTitle === normalizeForComparison(candidate)) {
+    return false;
+  }
+  return true;
+}
+
+function takeFirstCleanSentences(text: string, maxLen = 165): string {
+  const parts = text.split(/(?<=[.!?])\s+|(?<=[。！？])/);
+  let selected = '';
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (!selected) {
+      selected = trimmed;
+      if (selected.length >= 50) break;
+    } else if (selected.length + 1 + trimmed.length <= maxLen) {
+      selected = `${selected} ${trimmed}`;
+      break;
+    } else {
+      break;
+    }
+  }
+  const result = selected || text;
+  if (result.length <= maxLen) return result;
+  let cut = result.lastIndexOf(' ', maxLen - 3);
+  if (cut < Math.floor(maxLen / 2)) {
+    cut = maxLen - 3;
+  }
+  return `${result.slice(0, cut).trim()}...`;
+}
+
+function extractFirstInformativeSentence(source: string | null | undefined, title: string): string {
+  if (!source || !source.trim()) return '';
+  const normalizedTitle = normalizeForComparison(title);
+  const withoutCode = source.replace(/```[\s\S]*?```/g, '\n');
+  const lines = withoutCode.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const cleaned = cleanSnippetLine(rawLine);
+    if (!isInformativeCandidate(cleaned, normalizedTitle)) {
+      continue;
+    }
+    const sentence = takeFirstCleanSentences(cleaned, 165);
+    if (isInformativeCandidate(sentence, normalizedTitle)) {
+      return sentence;
+    }
+  }
+  return '';
+}
+
+export function extractInformativeSnippet(
+  rawSummary: string | null | undefined,
+  rawContent: string | null | undefined,
+  title: string
+): string {
+  const fromSummary = extractFirstInformativeSentence(rawSummary, title);
+  if (fromSummary) return fromSummary;
+  return extractFirstInformativeSentence(rawContent, title);
+}
+
 function buildOneLiner(
   item: VerifiableItem,
+  meta: Record<string, unknown>,
   stars: number,
   hnPoints: number,
   upvotes: number,
+  detectedFiles: string[],
   securityReport: SecurityReport
 ): string {
-  if (item.rawSummary && item.rawSummary.trim()) {
-    const summary = item.rawSummary.replace(/\s+/g, ' ').trim();
-    return summary.length > 165 ? `${summary.slice(0, 162)}...` : summary;
+  const extracted = extractInformativeSnippet(item.rawSummary, item.rawContent, item.title);
+  if (extracted) {
+    return extracted;
   }
   if (stars > 0) {
-    return `${item.title} (${stars} GitHub stars) — ${item.contentType} signal with ${securityReport.risk_level} security risk.`;
+    const lang = typeof meta.language === 'string' ? meta.language.trim() : '';
+    const langPart = lang && lang.toLowerCase() !== 'null' ? ` · ${lang}` : '';
+    const filesPart =
+      detectedFiles.length > 0 ? ` (${detectedFiles.slice(0, 3).join(', ')})` : '';
+    return `${item.title} (${stars} GitHub stars${langPart})${filesPart} — ${item.contentType} signal with ${securityReport.risk_level} security risk.`;
   }
   if (hnPoints > 0) {
-    return `${item.title} (${hnPoints} HN points) — community-validated developer signal.`;
+    const comments = toInt(meta.hn_comments);
+    const commentsPart = comments > 0 ? `, ${comments} comments` : '';
+    return `${item.title} (${hnPoints} HN points${commentsPart}) — community-validated developer signal.`;
   }
   if (upvotes > 0) {
-    return `${item.title} (${upvotes} Hugging Face upvotes) — high-traction research paper.`;
+    const arxivId = typeof meta.arxivId === 'string' ? meta.arxivId.trim() : '';
+    const arxivPart = arxivId ? ` · arXiv:${arxivId}` : '';
+    return `${item.title} (${upvotes} Hugging Face upvotes${arxivPart}) — high-traction research paper.`;
   }
-  return `${item.title} — captured for engineering verification.`;
+  return `${item.title} (${item.contentType} · ${item.provenance}) — queued for engineering verification.`;
 }
 
 function buildHighlights(
@@ -351,7 +464,7 @@ export function analyzeItemHeuristically(
   }
 
   return {
-    oneLiner: buildOneLiner(item, stars, hnPoints, upvotes, securityReport),
+    oneLiner: buildOneLiner(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport),
     verdict,
     score,
     highlights: buildHighlights(
@@ -387,12 +500,18 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
   if (lower.startsWith('zh')) {
     languageInstruction =
       'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in crisp, natural technical ' +
-      'Simplified Chinese (简体中文) tailored for staff engineers. Preserve original English technical nouns, ' +
-      'identifiers, and proper names verbatim (e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). ' +
+      'Simplified Chinese (简体中文) tailored for staff engineers. ' +
+      '`oneLiner` MUST be a crisp, compelling 1-2 sentence Chinese hook (30-65 Chinese characters) that clearly states ' +
+      'what concrete problem it solves plus its key technical highlight, mechanism, or benchmark/metric; ' +
+      'explicitly FORBIDDEN to use vague boilerplate like "这是一个开发者工具" or repeat the title verbatim. ' +
+      '`highlights` MUST contain 2-4 concrete, specific engineering takeaways (each <= 35 Chinese characters), ' +
+      'preserving original English technical nouns, identifiers, and proper names verbatim ' +
+      '(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). ' +
       "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
   } else if (lower.startsWith('en')) {
     languageInstruction =
-      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in concise, natural technical English. ';
+      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in concise, natural technical English. ' +
+      '`oneLiner` should be a compelling 1-2 sentence hook stating the concrete problem solved plus a technical highlight or metric (never repeat the title verbatim). ';
   } else {
     languageInstruction =
       `Output language: Write \`oneLiner\`, \`highlights\`, \`fitScenarios\`, and \`securitySummary\` in crisp, natural technical ${normalizedLang} ` +
@@ -410,7 +529,7 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
     "(verdict 'must_read', score >= 80). " +
     languageInstruction +
     "Return ONLY valid JSON with keys: oneLiner (string), verdict ('must_read'|'skim'|'skip'), " +
-    'score (int 0-100), highlights (array of 3-4 concise strings), fitScenarios (string), ' +
+    'score (int 0-100), highlights (array of 2-4 concise strings), fitScenarios (string), ' +
     'tags (array of 3-5 lowercase tags), securitySummary (string).'
   );
 }

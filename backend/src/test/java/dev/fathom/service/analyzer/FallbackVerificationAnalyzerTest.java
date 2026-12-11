@@ -176,6 +176,10 @@ class FallbackVerificationAnalyzerTest {
         assertThat(zhPrompt)
                 .contains("Simplified Chinese")
                 .contains("简体中文")
+                .contains("30-65")
+                .contains("这是一个开发者工具")
+                .contains("2-4")
+                .contains("35")
                 .contains("SKILL.md")
                 .contains("MCP")
                 .contains("Worktree")
@@ -203,5 +207,34 @@ class FallbackVerificationAnalyzerTest {
                 .contains("verdict")
                 .contains("score")
                 .contains("tags");
+    }
+
+    @Test
+    void heuristicFallbackExtractsCleanestInformativeSentenceFromRawContentWhenSummaryMissingOrGeneric() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+
+        ItemEntity item = new ItemEntity();
+        item.setId(6L);
+        item.setCanonicalUrl("https://github.com/acme/worktree-mcp");
+        item.setContentType("harness");
+        item.setProvenance("github_radar");
+        item.setTitle("Worktree MCP Harness");
+        item.setRawSummary("Worktree MCP Harness"); // Repeats title verbatim
+        item.setRawContent("""
+                # Worktree MCP Harness
+                ![CI](https://img.shields.io/badge/ci-passing-green)
+                https://github.com/acme/worktree-mcp
+
+                ## Overview
+                Runs isolated git worktree sandboxes for parallel coding agents with 3x lower merge-conflict overhead.
+                """);
+        item.setMetadataJson(Map.of("stars", 420, "language", "TypeScript"));
+
+        ItemAnalysisEntity analysis = analyzer.analyze(item);
+        assertThat(analysis.getModelName()).isEqualTo("heuristic-v1");
+        assertThat(analysis.getOneLiner())
+                .contains("isolated git worktree sandboxes")
+                .contains("3x lower merge-conflict overhead")
+                .doesNotContain("img.shields.io");
     }
 }

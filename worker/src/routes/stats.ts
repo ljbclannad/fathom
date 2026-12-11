@@ -1,6 +1,135 @@
 import { Hono } from 'hono';
-import { getSql, toIsoOrNull } from '../db';
-import { PACK_CATALOG, type AppEnv, type PackStat, type SourceStat, type StatsSummary } from '../types';
+import { getSql, toIsoOrNull, type SqlClient } from '../db';
+import {
+  PACK_CATALOG,
+  type AppEnv,
+  type PackStat,
+  type SourceStat,
+  type StatsSummary,
+  type TagStat,
+} from '../types';
+
+export const DEFAULT_TAG_STATS_DAYS = 7;
+export const DEFAULT_TAG_STATS_LIMIT = 10;
+export const MAX_TAG_STATS_LIMIT = 30;
+export const MIN_WINDOW_TAG_COUNT = 3;
+export const GENERIC_FILLER_TAGS = new Set(['article', 'repo', 'release', 'github', 'news']);
+
+export function normalizeTagStatsDays(raw: string | number | null | undefined): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_TAG_STATS_DAYS;
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return DEFAULT_TAG_STATS_DAYS;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed) || Math.trunc(parsed) <= 0) {
+    return DEFAULT_TAG_STATS_DAYS;
+  }
+  return Math.min(Math.trunc(parsed), 36500);
+}
+
+export function normalizeTagStatsLimit(raw: string | number | null | undefined): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_TAG_STATS_LIMIT;
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return DEFAULT_TAG_STATS_LIMIT;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_TAG_STATS_LIMIT;
+  }
+  return Math.max(1, Math.min(Math.trunc(parsed), MAX_TAG_STATS_LIMIT));
+}
+
+export function selectTopTags(
+  rows: Array<{ tag?: unknown; count?: unknown }>,
+  limit: number
+): TagStat[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const rawTag = typeof row.tag === 'string' ? row.tag.trim().toLowerCase() : '';
+    const count = Number(row.count ?? 0);
+    if (!rawTag || !Number.isFinite(count) || count <= 0) {
+      continue;
+    }
+    counts.set(rawTag, (counts.get(rawTag) ?? 0) + Math.trunc(count));
+  }
+
+  let hasTechnical = false;
+  for (const tag of counts.keys()) {
+    if (!GENERIC_FILLER_TAGS.has(tag)) {
+      hasTechnical = true;
+      break;
+    }
+  }
+
+  return Array.from(counts.entries())
+    .filter(([tag]) => !hasTechnical || !GENERIC_FILLER_TAGS.has(tag))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, Math.max(1, limit))
+    .map(([tag, count]) => ({ tag, count }));
+}
+
+function countTechnicalTags(rows: Array<{ tag?: unknown; count?: unknown }>): number {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const rawTag = typeof row.tag === 'string' ? row.tag.trim().toLowerCase() : '';
+    const count = Number(row.count ?? 0);
+    if (rawTag && Number.isFinite(count) && count > 0 && !GENERIC_FILLER_TAGS.has(rawTag)) {
+      seen.add(rawTag);
+    }
+  }
+  return seen.size;
+}
+
+export async function queryTagStats(
+  sql: SqlClient,
+  options?: { days?: string | number | null; limit?: string | number | null }
+): Promise<TagStat[]> {
+  const days = normalizeTagStatsDays(options?.days);
+  const limit = normalizeTagStatsLimit(options?.limit);
+
+  const windowRows = (await sql.query(
+    `
+      SELECT
+        LOWER(TRIM(t.tag)) AS tag,
+        COUNT(DISTINCT i.id)::int AS count
+      FROM items i
+      INNER JOIN item_analyses a ON a.item_id = i.id
+      CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t(tag)
+      WHERE (a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
+        AND TRIM(t.tag) <> ''
+        AND COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')
+      GROUP BY LOWER(TRIM(t.tag))
+      ORDER BY count DESC, tag ASC
+    `,
+    [days]
+  )) as Array<{ tag?: unknown; count?: unknown }>;
+
+  if (countTechnicalTags(windowRows) >= MIN_WINDOW_TAG_COUNT) {
+    return selectTopTags(windowRows, limit);
+  }
+
+  const allTimeRows = (await sql.query(
+    `
+      SELECT
+        LOWER(TRIM(t.tag)) AS tag,
+        COUNT(DISTINCT i.id)::int AS count
+      FROM items i
+      INNER JOIN item_analyses a ON a.item_id = i.id
+      CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t(tag)
+      WHERE (a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
+        AND TRIM(t.tag) <> ''
+      GROUP BY LOWER(TRIM(t.tag))
+      ORDER BY count DESC, tag ASC
+    `,
+    []
+  )) as Array<{ tag?: unknown; count?: unknown }>;
+
+  return selectTopTags(allTimeRows, limit);
+}
 
 export const statsRoutes = new Hono<AppEnv>();
 
@@ -149,4 +278,13 @@ statsRoutes.get('/summary', async (c) => {
   };
 
   return c.json(summary);
+});
+
+statsRoutes.get('/tags', async (c) => {
+  const sql = getSql(c.env);
+  const tags = await queryTagStats(sql, {
+    days: c.req.query('days'),
+    limit: c.req.query('limit'),
+  });
+  return c.json(tags);
 });

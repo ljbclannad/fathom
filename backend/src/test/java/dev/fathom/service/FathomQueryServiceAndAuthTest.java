@@ -13,6 +13,7 @@ import dev.fathom.dto.ApiDtos.MarkReadRequest;
 import dev.fathom.dto.ApiDtos.MarkReadResponse;
 import dev.fathom.dto.ApiDtos.NoteDto;
 import dev.fathom.dto.ApiDtos.StatsSummaryDto;
+import dev.fathom.dto.ApiDtos.TagStatDto;
 import dev.fathom.dto.ApiDtos.UpdateNoteRequest;
 import dev.fathom.entity.ItemAnalysisEntity;
 import dev.fathom.entity.ItemEntity;
@@ -404,6 +405,177 @@ class FathomQueryServiceAndAuthTest {
     }
 
     @Test
+    void filtersByExactTagCaseInsensitivelyAndPaginatesWithOffsetAndLimit() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity src = new SourceEntity();
+        src.setId(1L);
+        src.setPackCode("ai_agent");
+        src.setName("Agent Radar");
+
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ItemEntity i1 = new ItemEntity();
+        i1.setId(301L);
+        i1.setSourceId(1L);
+        i1.setTitle("MCP Harness 1");
+        i1.setPublishedAt(now.minusHours(1));
+
+        ItemEntity i2 = new ItemEntity();
+        i2.setId(302L);
+        i2.setSourceId(1L);
+        i2.setTitle("MCP Server 2");
+        i2.setPublishedAt(now.minusHours(2));
+
+        ItemEntity i3 = new ItemEntity();
+        i3.setId(303L);
+        i3.setSourceId(1L);
+        i3.setTitle("MCP Tool 3");
+        i3.setPublishedAt(now.minusHours(3));
+
+        ItemEntity i4 = new ItemEntity();
+        i4.setId(304L);
+        i4.setSourceId(1L);
+        i4.setTitle("Substring Tag Item");
+        i4.setPublishedAt(now.minusHours(4));
+
+        ItemAnalysisEntity a1 = new ItemAnalysisEntity();
+        a1.setItemId(301L);
+        a1.setVerdict("must_read");
+        a1.setScore(95);
+        a1.setTagsJson(List.of("MCP", "harness"));
+
+        ItemAnalysisEntity a2 = new ItemAnalysisEntity();
+        a2.setItemId(302L);
+        a2.setVerdict("must_read");
+        a2.setScore(88);
+        a2.setTagsJson(List.of("mcp", "agent"));
+
+        ItemAnalysisEntity a3 = new ItemAnalysisEntity();
+        a3.setItemId(303L);
+        a3.setVerdict("skim");
+        a3.setScore(72);
+        a3.setTagsJson(List.of("mcp"));
+
+        ItemAnalysisEntity a4 = new ItemAnalysisEntity();
+        a4.setItemId(304L);
+        a4.setVerdict("must_read");
+        a4.setScore(99);
+        a4.setTagsJson(List.of("mcp-server", "evals"));
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(src));
+        when(itemMapper.selectList(any())).thenReturn(List.of(i1, i2, i3, i4));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(a1, a2, a3, a4));
+
+        // Exact case-insensitive match for tag="Mcp" excludes "mcp-server"
+        List<ItemCardDto> tagPage1 = service.listFeed(
+                null, null, null, null, null, null,
+                null, null, 2, null, "score",
+                null, false, "Mcp", 0
+        );
+        assertThat(tagPage1).extracting(ItemCardDto::id).containsExactly(301L, 302L);
+
+        // Page 2 via offset=2, limit=2
+        List<ItemCardDto> tagPage2 = service.listFeed(
+                null, null, null, null, null, null,
+                null, null, 2, null, "score",
+                null, false, "mcp", 2
+        );
+        assertThat(tagPage2).extracting(ItemCardDto::id).containsExactly(303L);
+
+        // Out-of-range offset returns empty cleanly
+        List<ItemCardDto> tagPage3 = service.listFeed(
+                null, null, null, null, null, null,
+                null, null, 2, null, "score",
+                null, false, "mcp", 10
+        );
+        assertThat(tagPage3).isEmpty();
+
+        // Negative offset clamps to 0 and limit clamps to 1..100
+        assertThat(FathomQueryService.normalizeFeedLimit(null)).isEqualTo(40);
+        assertThat(FathomQueryService.normalizeFeedLimit(0)).isEqualTo(1);
+        assertThat(FathomQueryService.normalizeFeedLimit(250)).isEqualTo(100);
+        assertThat(FathomQueryService.normalizeFeedOffset(null)).isEqualTo(0);
+        assertThat(FathomQueryService.normalizeFeedOffset(-5)).isEqualTo(0);
+    }
+
+    @Test
+    void aggregatesTrendingTagsExcludesFillersAndFallsBackToAllTimeWhenWindowSparse() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ItemEntity recent1 = new ItemEntity();
+        recent1.setId(401L);
+        recent1.setPublishedAt(now.minusDays(1));
+
+        ItemEntity recent2 = new ItemEntity();
+        recent2.setId(402L);
+        recent2.setPublishedAt(now.minusDays(2));
+
+        ItemEntity recentSkip = new ItemEntity();
+        recentSkip.setId(403L);
+        recentSkip.setPublishedAt(now.minusDays(1));
+
+        ItemEntity old1 = new ItemEntity();
+        old1.setId(404L);
+        old1.setPublishedAt(now.minusDays(20));
+
+        ItemEntity old2 = new ItemEntity();
+        old2.setId(405L);
+        old2.setPublishedAt(now.minusDays(25));
+
+        ItemAnalysisEntity a1 = new ItemAnalysisEntity();
+        a1.setItemId(401L);
+        a1.setVerdict("must_read");
+        a1.setTagsJson(List.of("MCP", "mcp", "article", "github"));
+
+        ItemAnalysisEntity a2 = new ItemAnalysisEntity();
+        a2.setItemId(402L);
+        a2.setVerdict("skim");
+        a2.setTagsJson(List.of("agent", "repo", "news"));
+
+        ItemAnalysisEntity aSkip = new ItemAnalysisEntity();
+        aSkip.setItemId(403L);
+        aSkip.setVerdict("skip");
+        aSkip.setTagsJson(List.of("pr-fluff", "release"));
+
+        ItemAnalysisEntity aOld1 = new ItemAnalysisEntity();
+        aOld1.setItemId(404L);
+        aOld1.setVerdict("must_read");
+        aOld1.setTagsJson(List.of("mcp", "evals", "harness"));
+
+        ItemAnalysisEntity aOld2 = new ItemAnalysisEntity();
+        aOld2.setItemId(405L);
+        aOld2.setVerdict("must_read");
+        aOld2.setTagsJson(List.of("evals", "skill-md"));
+
+        when(itemMapper.selectList(any())).thenReturn(List.of(recent1, recent2, recentSkip, old1, old2));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(a1, a2, aSkip, aOld1, aOld2));
+
+        // 7-day window only has 2 technical tags (mcp, agent) -> falls back gracefully to all-time!
+        // Generic filler tags (article, repo, release, github, news) and skip items are excluded.
+        List<TagStatDto> fallbackStats = service.getTagStats(0, 10);
+        assertThat(fallbackStats).containsExactly(
+                new TagStatDto("evals", 2),
+                new TagStatDto("mcp", 2),
+                new TagStatDto("agent", 1),
+                new TagStatDto("harness", 1),
+                new TagStatDto("skill-md", 1)
+        );
+
+        // When window itself has >= 3 technical tags (days=30), respects limit clamping (max 30)
+        List<TagStatDto> top2 = service.getTagStats(30, 2);
+        assertThat(top2).containsExactly(
+                new TagStatDto("evals", 2),
+                new TagStatDto("mcp", 2)
+        );
+        assertThat(FathomQueryService.normalizeTagStatsDays(null)).isEqualTo(7);
+        assertThat(FathomQueryService.normalizeTagStatsDays(0)).isEqualTo(7);
+        assertThat(FathomQueryService.normalizeTagStatsLimit(null)).isEqualTo(10);
+        assertThat(FathomQueryService.normalizeTagStatsLimit(99)).isEqualTo(30);
+    }
+
+    @Test
     void enforcesRoleAuthorizationMatrixAcrossAnonymousUserAndAdmin() throws Exception {
         FathomProperties props = new FathomProperties();
         AdminTokenService tokenService = new AdminTokenService(props, new ObjectMapper());
@@ -421,6 +593,7 @@ class FathomQueryServiceAndAuthTest {
                 "/api/items",
                 "/api/items/10",
                 "/api/stats/summary",
+                "/api/stats/tags",
                 "/api/sources",
                 "/api/sources/opml/export",
                 "/api/packs",
@@ -476,6 +649,7 @@ class FathomQueryServiceAndAuthTest {
                 new String[]{"POST", "/api/sources/1/fetch"},
                 new String[]{"PATCH", "/api/packs/ai_agent"},
                 new String[]{"POST", "/api/items/ingest"},
+                new String[]{"POST", "/api/items/reanalyze-batch"},
                 new String[]{"POST", "/api/items/10/ask"},
                 new String[]{"POST", "/api/items/10/reanalyze"},
                 new String[]{"POST", "/api/digests/generate"}

@@ -12,6 +12,7 @@ import { askAboutItem, generateDigest, listDigests } from '../analyzer/qaAndDige
 import {
   ingestManualUrl,
   mapSourceRow,
+  reanalyzeBatch,
   reanalyzeItemById,
   runFetchCycle,
 } from '../collectors/pipeline';
@@ -481,6 +482,30 @@ itemActionRoutes.post('/ingest', requireAdmin, async (c) => {
       400
     );
   }
+});
+
+itemActionRoutes.post('/reanalyze-batch', requireAdmin, async (c) => {
+  let body: { limit?: number; minScore?: number; onlyNonChinese?: boolean } = {};
+  try {
+    const text = await c.req.text();
+    if (text.trim()) {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as { limit?: number; minScore?: number; onlyNonChinese?: boolean };
+      } else {
+        return c.json({ error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400);
+      }
+    }
+  } catch {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON request body.' }, 400);
+  }
+
+  const result = await reanalyzeBatch(c.env, {
+    limit: typeof body.limit === 'number' ? body.limit : undefined,
+    minScore: typeof body.minScore === 'number' ? body.minScore : undefined,
+    onlyNonChinese: typeof body.onlyNonChinese === 'boolean' ? body.onlyNonChinese : undefined,
+  });
+  return c.json(result);
 });
 
 itemActionRoutes.post('/:id/reanalyze', requireAdmin, async (c) => {

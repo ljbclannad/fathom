@@ -38,6 +38,7 @@ public class ItemController {
             @RequestParam(required = false) String contentType,
             @RequestParam(required = false) String verdict,
             @RequestParam(required = false) String riskLevel,
+            @RequestParam(required = false) String tag,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Boolean bookmarked,
             @RequestParam(required = false) Boolean bookmarkedOnly,
@@ -46,17 +47,20 @@ public class ItemController {
             @RequestParam(required = false) String days,
             @RequestParam(required = false) Boolean excludeSkip,
             @RequestParam(required = false, defaultValue = "score") String sort,
-            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) Integer offset,
             HttpServletRequest request) {
         Boolean effectiveBookmarkedOnly = Boolean.TRUE.equals(bookmarkedOnly) || Boolean.TRUE.equals(bookmarked) ? Boolean.TRUE : null;
         Boolean effectiveUnreadOnly = Boolean.TRUE.equals(unreadOnly) || Boolean.TRUE.equals(unread) ? Boolean.TRUE : null;
         Integer effectiveDays = parsePositiveInt(days);
         Boolean effectiveExcludeSkip = Boolean.TRUE.equals(excludeSkip) ? Boolean.TRUE : null;
+        int effectiveLimit = FathomQueryService.normalizeFeedLimit(limit);
+        int effectiveOffset = FathomQueryService.normalizeFeedOffset(offset);
         Long userId = AuthContext.getUserId(request);
         return queryService.listFeed(
                 pack, sourceId, contentType, verdict, riskLevel, q,
-                effectiveBookmarkedOnly, effectiveUnreadOnly, limit, userId, sort,
-                effectiveDays, effectiveExcludeSkip
+                effectiveBookmarkedOnly, effectiveUnreadOnly, effectiveLimit, userId, sort,
+                effectiveDays, effectiveExcludeSkip, tag, effectiveOffset
         );
     }
 
@@ -99,6 +103,14 @@ public class ItemController {
         return queryService.getItemDetail(saved.getId(), userId)
                 .map(dto -> ResponseEntity.status(HttpStatus.CREATED).body(dto))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build());
+    }
+
+    @PostMapping("/reanalyze-batch")
+    public ReanalyzeBatchResponse reanalyzeBatch(@RequestBody(required = false) ReanalyzeBatchRequest request) {
+        Integer limit = request != null ? request.limit() : null;
+        Integer minScore = request != null ? request.minScore() : null;
+        Boolean onlyNonChinese = request != null ? request.onlyNonChinese() : null;
+        return orchestrator.reanalyzeBatch(limit, minScore, onlyNonChinese);
     }
 
     @PostMapping("/{id}/reanalyze")

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { signJwt } from '../src/auth';
 import { app } from '../src/index';
 import type { WorkerEnv } from '../src/types';
 
@@ -130,6 +131,36 @@ describe('worker entrypoint routing & middleware', () => {
       env
     );
     expect(reanalyzeRes.status).toBe(401);
+
+    // Static POST /api/items/reanalyze-batch -> requireAdmin (401 anonymous, 403 USER)
+    const batchAnonRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/reanalyze-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 5, minScore: 50, onlyNonChinese: true }),
+      }),
+      env
+    );
+    expect(batchAnonRes.status).toBe(401);
+    expect(((await batchAnonRes.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
+
+    const userJwt = await signJwt(
+      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      env.FATHOM_AUTH_JWT_SECRET!
+    );
+    const batchUserRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/reanalyze-batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${userJwt.token}`,
+        },
+        body: JSON.stringify({ limit: 5 }),
+      }),
+      env
+    );
+    expect(batchUserRes.status).toBe(403);
+    expect(((await batchUserRes.json()) as { error: string }).error).toBe('FORBIDDEN');
   });
 
   it('returns JSON 404 for unknown /api/* routes and delegates non-API paths to ASSETS', async () => {

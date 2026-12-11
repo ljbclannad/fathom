@@ -16,12 +16,17 @@ import type {
 
 export type ItemSortMode = 'score' | 'latest';
 
+export const DEFAULT_FEED_LIMIT = 40;
+export const MAX_FEED_LIMIT = 100;
+export const MAX_EXTENDED_LIMIT = 300;
+
 export interface ItemListFilter {
   pack?: string | null;
   sourceId?: number | null;
   contentType?: string | null;
   verdict?: string | null;
   riskLevel?: string | null;
+  tag?: string | null;
   q?: string | null;
   bookmarkedOnly?: boolean;
   unreadOnly?: boolean;
@@ -29,6 +34,39 @@ export interface ItemListFilter {
   excludeSkip?: boolean;
   sort?: string | null;
   limit?: number;
+  offset?: number;
+  allowExtendedLimit?: boolean;
+}
+
+export function normalizeFeedLimit(
+  raw: string | number | null | undefined,
+  maxLimit = MAX_FEED_LIMIT
+): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_FEED_LIMIT;
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return DEFAULT_FEED_LIMIT;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_FEED_LIMIT;
+  }
+  return Math.max(1, Math.min(Math.trunc(parsed), maxLimit));
+}
+
+export function normalizeFeedOffset(raw: string | number | null | undefined): number {
+  if (raw === undefined || raw === null) {
+    return 0;
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return 0;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+  return Math.max(0, Math.trunc(parsed));
 }
 
 export function normalizeItemSort(raw: string | null | undefined): ItemSortMode {
@@ -216,6 +254,14 @@ export async function queryItemCards(
     );
   }
 
+  const tag = filter.tag?.trim();
+  if (tag && tag.toLowerCase() !== 'all') {
+    const p = nextParam(tag);
+    conditions.push(
+      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE LOWER(t) = LOWER(${p}))`
+    );
+  }
+
   if (filter.bookmarkedOnly && userId !== null) {
     conditions.push(`n.is_bookmarked = TRUE`);
   }
@@ -242,9 +288,11 @@ export async function queryItemCards(
     conditions.push(`(${searchClauses.join(' OR ')})`);
   }
 
-  const rawLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 100;
-  const max = rawLimit <= 0 ? 100 : Math.min(Math.floor(rawLimit), 300);
+  const maxCap = filter.allowExtendedLimit ? MAX_EXTENDED_LIMIT : MAX_FEED_LIMIT;
+  const max = normalizeFeedLimit(filter.limit, maxCap);
+  const safeOffset = normalizeFeedOffset(filter.offset);
   const limitParam = nextParam(max);
+  const offsetParam = nextParam(safeOffset);
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const orderBySql = buildItemOrderByClause(filter.sort);
@@ -282,6 +330,7 @@ export async function queryItemCards(
     ${whereSql}
     ${orderBySql}
     LIMIT ${limitParam}
+    OFFSET ${offsetParam}
   `;
 
   const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
@@ -408,8 +457,8 @@ itemRoutes.get('/', async (c) => {
   const sourceId = sourceIdRaw ? parsePositiveInt(sourceIdRaw) : null;
   const daysRaw = c.req.query('days');
   const days = daysRaw ? parsePositiveInt(daysRaw) : null;
-  const limitRaw = c.req.query('limit');
-  const limit = limitRaw ? Number(limitRaw) : 100;
+  const limit = normalizeFeedLimit(c.req.query('limit'));
+  const offset = normalizeFeedOffset(c.req.query('offset'));
 
   const bookmarkedOnly =
     parseBoolParam(c.req.query('bookmarked')) || parseBoolParam(c.req.query('bookmarkedOnly'));
@@ -425,13 +474,15 @@ itemRoutes.get('/', async (c) => {
       contentType: c.req.query('contentType'),
       verdict: c.req.query('verdict'),
       riskLevel: c.req.query('riskLevel'),
+      tag: c.req.query('tag'),
       q: c.req.query('q'),
       bookmarkedOnly,
       unreadOnly,
       days,
       excludeSkip,
       sort: c.req.query('sort'),
-      limit: Number.isFinite(limit) ? limit : 100,
+      limit,
+      offset,
     },
     user?.id ?? null
   );
