@@ -18,6 +18,7 @@ export default {
       },
       colors: {
         canvas: 'rgb(var(--layer-canvas) / <alpha-value>)',
+        rail: 'rgb(var(--layer-rail) / <alpha-value>)',
         surface: 'rgb(var(--layer-card) / <alpha-value>)',
         elevated: 'rgb(var(--fill-muted) / <alpha-value>)',
         ink: 'rgb(var(--foreground) / <alpha-value>)',

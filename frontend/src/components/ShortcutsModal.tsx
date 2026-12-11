@@ -25,6 +25,7 @@ export function ShortcutsModal({ onClose }: { onClose: () => void }) {
       title: t('shortcuts.groupSearchHelp'),
       items: [
         { keys: ['/'], description: t('shortcuts.focusSearch') },
+        { keys: ['['], description: t('shortcuts.toggleSidebar') },
         { keys: ['?'], description: t('shortcuts.toggleModal') },
         { keys: ['Esc'], description: t('shortcuts.clearFocus') },
       ],

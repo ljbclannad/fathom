@@ -6,20 +6,20 @@ export function VerdictBadge({ verdict }: { verdict?: string }) {
   const v = (verdict || 'skim').toLowerCase();
   if (v === 'must_read') {
     return (
-      <span className="inline-flex items-center rounded-md border border-sem-green/25 bg-sem-green/[0.08] px-2 py-0.5 text-xs font-medium text-sem-green">
+      <span className="inline-flex items-center rounded border border-sem-green/25 bg-sem-green/[0.08] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-green">
         {t('badge.verdict.must_read')}
       </span>
     );
   }
   if (v === 'skip') {
     return (
-      <span className="inline-flex items-center rounded-md border border-sem-red/25 bg-sem-red/[0.08] px-2 py-0.5 text-xs font-medium text-sem-red">
+      <span className="inline-flex items-center rounded border border-sem-red/25 bg-sem-red/[0.08] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-red">
         {t('badge.verdict.skip')}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-md border border-sem-amber/25 bg-sem-amber/[0.08] px-2 py-0.5 text-xs font-medium text-sem-amber">
+    <span className="inline-flex items-center rounded border border-sem-amber/25 bg-sem-amber/[0.08] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-amber">
       {t('badge.verdict.skim')}
     </span>
   );
@@ -37,7 +37,7 @@ export function ProvenanceBadge({ provenance }: { provenance?: string }) {
   };
   const label = labels[key] || provenance || t('badge.provenance.default');
   return (
-    <span className="inline-flex items-center rounded-md border border-line bg-elevated px-2 py-0.5 text-xs font-medium text-muted">
+    <span className="inline-flex items-center rounded border border-line bg-elevated px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted">
       {label}
     </span>
   );
@@ -55,7 +55,7 @@ export function ContentTypeBadge({ type }: { type?: string }) {
   };
   const label = labels[key] || type || t('badge.type.default');
   return (
-    <span className="inline-flex items-center rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-ink">
+    <span className="inline-flex items-center rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-ink">
       {label}
     </span>
   );
@@ -66,25 +66,25 @@ export function SecurityBadge({ riskLevel, hasSkillMd }: { riskLevel?: string; h
   const r = (riskLevel || 'low').toLowerCase();
   if (r === 'high') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-sem-red/30 bg-sem-red/[0.08] px-2 py-0.5 text-xs font-medium text-sem-red">
-        <ShieldAlert className="h-3.5 w-3.5" />
+      <span className="inline-flex items-center gap-1 rounded border border-sem-red/30 bg-sem-red/[0.08] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-red">
+        <ShieldAlert className="h-3 w-3" />
         <span>{t('badge.risk.high')}</span>
-        {hasSkillMd && <span className="font-mono text-[11px]">SKILL.md</span>}
+        {hasSkillMd && <span className="font-mono text-[10px]">SKILL.md</span>}
       </span>
     );
   }
   if (r === 'medium') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-sem-amber/30 bg-sem-amber/[0.08] px-2 py-0.5 text-xs font-medium text-sem-amber">
-        <ShieldQuestion className="h-3.5 w-3.5" />
+      <span className="inline-flex items-center gap-1 rounded border border-sem-amber/30 bg-sem-amber/[0.08] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-amber">
+        <ShieldQuestion className="h-3 w-3" />
         <span>{t('badge.risk.medium')}</span>
-        {hasSkillMd && <span className="font-mono text-[11px]">SKILL.md</span>}
+        {hasSkillMd && <span className="font-mono text-[10px]">SKILL.md</span>}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-sem-green/25 bg-sem-green/[0.07] px-2 py-0.5 text-xs font-medium text-sem-green">
-      <ShieldCheck className="h-3.5 w-3.5" />
+    <span className="inline-flex items-center gap-1 rounded border border-sem-green/25 bg-sem-green/[0.07] px-1.5 py-0.5 text-[11px] font-medium leading-none text-sem-green">
+      <ShieldCheck className="h-3 w-3" />
       <span>{hasSkillMd ? t('badge.risk.skillVerified') : t('badge.risk.low')}</span>
     </span>
   );

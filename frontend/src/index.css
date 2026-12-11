@@ -4,12 +4,13 @@
 
 :root {
   --layer-canvas: 255 255 255;
+  --layer-rail: 250 250 250;
   --layer-card: 255 255 255;
   --fill-muted: 245 245 245;
   --foreground: 23 23 23;
   --foreground-muted: 115 115 115;
   --border-line: #e5e5e5;
-  --selected: 31 31 31;
+  --selected: 23 23 23;
   --selected-foreground: 250 250 250;
   --accent-blue: 37 99 235;
   --semantic-green: 22 163 74;
@@ -18,13 +19,14 @@
 }
 
 .dark {
-  --layer-canvas: 17 17 17;
+  --layer-canvas: 14 14 14;
+  --layer-rail: 20 20 20;
   --layer-card: 28 28 28;
-  --fill-muted: 38 38 38;
+  --fill-muted: 36 36 36;
   --foreground: 250 250 250;
   --foreground-muted: 163 163 163;
   --border-line: rgba(255, 255, 255, 0.1);
-  --selected: 229 229 229;
+  --selected: 250 250 250;
   --selected-foreground: 23 23 23;
   --accent-blue: 59 130 246;
   --semantic-green: 34 197 94;
@@ -41,6 +43,26 @@
   body {
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
+}
+
+/* Subtle thin scrollbars for independent RSS panes */
+.fathom-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-line) transparent;
+}
+
+.fathom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.fathom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fathom-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-line);
+  border-radius: 9999px;
 }
 
 /* Signature dotted editorial link */

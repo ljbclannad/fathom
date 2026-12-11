@@ -183,12 +183,14 @@ export function DigestPage() {
       {/* Page Header & Admin Digest Generator Toolbar */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t('digest.title')}</h1>
-          <p className="mt-1 text-sm text-muted">{t('digest.subtitle')}</p>
+          <h2 className="text-xl font-bold tracking-tight text-ink">{t('digest.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+            {t('digest.subtitle')}
+          </p>
         </div>
 
         {/* Admin Toolbar */}
-        <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-2">
+        <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-rail p-2">
           <div
             className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs font-medium"
             role="group"
@@ -389,7 +391,7 @@ export function DigestPage() {
                         {activeDigest.topItems.map((top) => (
                           <div
                             key={`${activeDigest.id}-${top.itemId}`}
-                            className="flex items-start gap-3.5 rounded-card border border-line bg-canvas p-3.5 transition-colors hover:border-ink/25"
+                            className="flex items-start gap-3.5 rounded-card border border-line bg-rail p-3.5 transition-colors hover:border-ink/25"
                           >
                             <ScoreDial score={top.score} />
                             <div className="min-w-0 flex-1 space-y-1.5">

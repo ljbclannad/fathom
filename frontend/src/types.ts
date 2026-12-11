@@ -54,10 +54,19 @@ export interface ItemDetail extends ItemCard {
   rawContent: string;
 }
 
+export type SourceType =
+  | 'rss'
+  | 'github_release'
+  | 'github_search'
+  | 'hn'
+  | 'hf_papers'
+  | 'web_index'
+  | string;
+
 export interface SourceItem {
   id: number;
   packCode: string;
-  sourceType: string;
+  sourceType: SourceType;
   name: string;
   endpoint: string;
   configJson: Record<string, unknown>;

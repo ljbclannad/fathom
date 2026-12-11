@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowLeft,
+  ArrowUp,
   Bookmark,
   CheckCircle2,
   Circle,
@@ -207,6 +208,11 @@ export function ItemDetailPage() {
   const forks = typeof item.metadata?.forks === 'number' ? item.metadata.forks : null;
   const language = typeof item.metadata?.language === 'string' ? item.metadata.language : '';
   const license = typeof item.metadata?.license === 'string' ? item.metadata.license : '';
+  const hfUpvotes = typeof item.metadata?.upvotes === 'number' ? item.metadata.upvotes : null;
+  const arxivId = typeof item.metadata?.arxivId === 'string' ? item.metadata.arxivId : '';
+  const arxivUrl = typeof item.metadata?.arxivUrl === 'string' ? item.metadata.arxivUrl : '';
+  const organization =
+    typeof item.metadata?.organization === 'string' ? item.metadata.organization : '';
   const security = item.analysis?.securityReport;
 
   return (
@@ -316,9 +322,16 @@ export function ItemDetailPage() {
               </time>
             </div>
 
-            {/* GitHub Hard Metrics Strip */}
-            {(stars !== null || forks !== null || language || license || detectedFiles.length > 0) && (
-              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-elevated px-3.5 py-2.5 font-mono text-xs tabular-nums">
+            {/* GitHub & HF Papers Hard Metrics Strip */}
+            {(stars !== null ||
+              forks !== null ||
+              language ||
+              license ||
+              hfUpvotes !== null ||
+              arxivId ||
+              organization ||
+              detectedFiles.length > 0) && (
+              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-rail px-3.5 py-2.5 font-mono text-xs tabular-nums">
                 {stars !== null && (
                   <span className="inline-flex items-center gap-1 text-ink">
                     <Star className="h-3.5 w-3.5 text-sem-amber" />
@@ -330,6 +343,23 @@ export function ItemDetailPage() {
                     <GitFork className="h-3.5 w-3.5" />
                     {t('detail.forks', { count: forks.toLocaleString() })}
                   </span>
+                )}
+                {hfUpvotes !== null && hfUpvotes > 0 && (
+                  <span className="inline-flex items-center gap-1 text-ink">
+                    <ArrowUp className="h-3.5 w-3.5" />
+                    {t('feed.hfUpvotes', { count: hfUpvotes })}
+                  </span>
+                )}
+                {organization && <span className="text-muted">{organization}</span>}
+                {arxivId && arxivUrl && (
+                  <a
+                    href={arxivUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="fathom-link text-ink"
+                  >
+                    arXiv:{arxivId}
+                  </a>
                 )}
                 {language && (
                   <span className="inline-flex items-center gap-1 text-muted">

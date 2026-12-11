@@ -11,12 +11,12 @@ export const STARTER_PACKS: StarterPackMeta[] = [
   {
     code: 'ai_agent',
     label: {
-      'zh-CN': 'AI Agent / Skill',
-      en: 'AI Agent / Skill',
+      'zh-CN': 'AI Agent · Skill',
+      en: 'AI Agent · Skill',
     },
     shortLabel: {
-      'zh-CN': 'AI Agent / Skill',
-      en: 'AI Agent / Skill',
+      'zh-CN': 'AI Agent · Skill',
+      en: 'AI Agent · Skill',
     },
     description: {
       'zh-CN': '追踪 Agent 框架、SKILL.md 技能生态与 Harness 工程工具链的官方发布与实践。',
@@ -26,27 +26,27 @@ export const STARTER_PACKS: StarterPackMeta[] = [
   {
     code: 'ai_engineering',
     label: {
-      'zh-CN': 'AI 工程实践',
+      'zh-CN': 'AI Engineering',
       en: 'AI Engineering',
     },
     shortLabel: {
-      'zh-CN': 'AI 工程实践',
+      'zh-CN': 'AI Engineering',
       en: 'AI Engineering',
     },
     description: {
-      'zh-CN': '一线 AI 工程师博客、模型评测、上下文工程与生产级 LLM 系统架构文章。',
-      en: 'First-hand AI engineering essays, evals, context engineering, and production LLM systems.',
+      'zh-CN': '一线 AI 实验室博客、HF 每日论文、上下文工程与生产级 LLM 系统架构文章。',
+      en: 'Frontier AI lab blogs, HF Daily Papers, context engineering, and production LLM systems.',
     },
   },
   {
     code: 'oss_design',
     label: {
-      'zh-CN': 'Show HN / 开源设计',
-      en: 'Show HN / OSS',
+      'zh-CN': 'Show HN · OSS',
+      en: 'Show HN · OSS',
     },
     shortLabel: {
-      'zh-CN': 'Show HN / 开源',
-      en: 'Show HN / OSS',
+      'zh-CN': 'Show HN · OSS',
+      en: 'Show HN · OSS',
     },
     description: {
       'zh-CN': '精选 Show HN 高热发布、独立开发者工具与优秀开源软件的交互与架构设计。',
