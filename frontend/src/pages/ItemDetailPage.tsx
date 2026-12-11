@@ -579,12 +579,14 @@ export function ItemDetailPage() {
                 {item.analysis.tags?.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {item.analysis.tags.map((tag) => (
-                      <span
+                      <Link
                         key={tag}
-                        className="rounded bg-elevated px-2 py-0.5 font-mono text-[11px] text-muted"
+                        to={`/?tag=${encodeURIComponent(tag)}`}
+                        title={t('feed.filterByTagTitle', { tag })}
+                        className="rounded border border-line bg-elevated px-2 py-0.5 font-mono text-[11px] text-muted transition-colors hover:border-ink/30 hover:bg-surface hover:text-ink"
                       >
                         #{tag}
-                      </span>
+                      </Link>
                     ))}
                   </div>
                 )}

@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FileUp,
+  Languages,
   Loader2,
   Play,
   Plus,
@@ -29,7 +30,13 @@ import {
   getPackShortLabel,
   STARTER_PACKS,
 } from '../lib/packs';
-import type { FeedProbeResult, FetchRunSummary, OpmlImportResponse, SourceItem } from '../types';
+import type {
+  FeedProbeResult,
+  FetchRunSummary,
+  OpmlImportResponse,
+  ReanalyzeBatchResponse,
+  SourceItem,
+} from '../types';
 
 export function SourcesPage() {
   const { isAdmin, requireAdmin } = useAuth();
@@ -39,6 +46,7 @@ export function SourcesPage() {
   const [opmlOpen, setOpmlOpen] = useState(false);
   const [packFilter, setPackFilter] = useState('all');
   const [lastRun, setLastRun] = useState<FetchRunSummary | null>(null);
+  const [reanalyzeResult, setReanalyzeResult] = useState<ReanalyzeBatchResponse | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Smart Feed Auto-Probe state
@@ -96,6 +104,21 @@ export function SourcesPage() {
       setLastRun(summary);
       invalidateAll();
       void queryClient.invalidateQueries({ queryKey: ['items'] });
+    },
+  });
+
+  const reanalyzeBatchMutation = useMutation({
+    mutationFn: () => api.reanalyzeBatch({ limit: 8, minScore: 50, onlyNonChinese: true }),
+    onSuccess: (res) => {
+      setReanalyzeResult(res);
+      setNotice(null);
+      void queryClient.invalidateQueries({ queryKey: ['items'] });
+      void queryClient.invalidateQueries({ queryKey: ['stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['item'] });
+    },
+    onError: (err) => {
+      setReanalyzeResult(null);
+      setNotice(err instanceof ApiError ? err.message : t('admin.reanalyzeBatchError'));
     },
   });
 
@@ -202,6 +225,25 @@ export function SourcesPage() {
 
               <button
                 type="button"
+                onClick={() => requireAdmin(() => reanalyzeBatchMutation.mutate())}
+                disabled={reanalyzeBatchMutation.isPending}
+                title={t('admin.reanalyzeBatchTitle')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50"
+              >
+                {reanalyzeBatchMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Languages className="h-3.5 w-3.5 text-muted" />
+                )}
+                <span>
+                  {reanalyzeBatchMutation.isPending
+                    ? t('admin.reanalyzeBatchRunning')
+                    : t('admin.reanalyzeBatchBtn')}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
                 disabled={fetchNowMutation.isPending}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -255,6 +297,37 @@ export function SourcesPage() {
           {lastRun.errors.length > 0 && (
             <ul className="mt-2 list-disc pl-4 text-sem-red">
               {lastRun.errors.slice(0, 4).map((e, i) => (
+                <li key={i}>{e}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {reanalyzeResult && (
+        <div className="rounded-card border border-line bg-elevated p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-ink">
+              {reanalyzeResult.updated === 0 && reanalyzeResult.remaining === 0
+                ? t('admin.reanalyzeBatchEmpty')
+                : reanalyzeResult.remaining > 0
+                  ? t('admin.reanalyzeBatchProgress', {
+                      updated: reanalyzeResult.updated,
+                      remaining: reanalyzeResult.remaining,
+                    })
+                  : t('admin.reanalyzeBatchDone', { updated: reanalyzeResult.updated })}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReanalyzeResult(null)}
+              className="text-muted hover:text-ink"
+            >
+              {t('common.dismiss')}
+            </button>
+          </div>
+          {reanalyzeResult.errors.length > 0 && (
+            <ul className="mt-2 list-disc pl-4 text-sem-red">
+              {reanalyzeResult.errors.slice(0, 4).map((e, i) => (
                 <li key={i}>{e}</li>
               ))}
             </ul>

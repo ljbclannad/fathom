@@ -13,8 +13,11 @@ import type {
   Note,
   OpmlImportResponse,
   PackSummary,
+  ReanalyzeBatchRequest,
+  ReanalyzeBatchResponse,
   SourceItem,
   StatsSummary,
+  TagStat,
   WebhookItem,
   WebhookTestResult,
   WebhookUpsertPayload,
@@ -96,6 +99,13 @@ export const api = {
   getHealth: () => request<HealthStatus>('/health'),
 
   getStatsSummary: () => request<StatsSummary>('/stats/summary'),
+
+  getTrendingTags: (params?: { days?: number; limit?: number }) => {
+    const search = new URLSearchParams();
+    search.set('days', String(params?.days ?? 7));
+    search.set('limit', String(params?.limit ?? 10));
+    return request<TagStat[]>(`/stats/tags?${search.toString()}`);
+  },
 
   getAuthMe: () => request<AuthStatus>('/auth/me'),
 
@@ -189,12 +199,15 @@ export const api = {
     contentType?: string;
     verdict?: string;
     riskLevel?: string;
+    tag?: string;
     q?: string;
     bookmarked?: boolean;
     unreadOnly?: boolean;
     days?: '1' | '3' | '7' | '30' | 'all';
     excludeSkip?: boolean;
     sort?: 'score' | 'latest';
+    limit?: number;
+    offset?: number;
   }) => {
     const search = new URLSearchParams();
     if (params.pack && params.pack !== 'all') search.set('pack', params.pack);
@@ -204,12 +217,19 @@ export const api = {
     if (params.contentType && params.contentType !== 'all') search.set('contentType', params.contentType);
     if (params.verdict && params.verdict !== 'all') search.set('verdict', params.verdict);
     if (params.riskLevel && params.riskLevel !== 'all') search.set('riskLevel', params.riskLevel);
+    if (params.tag && params.tag.trim()) search.set('tag', params.tag.trim());
     if (params.q && params.q.trim()) search.set('q', params.q.trim());
     if (params.bookmarked) search.set('bookmarked', 'true');
     if (params.unreadOnly) search.set('unreadOnly', 'true');
     if (params.days && params.days !== 'all') search.set('days', params.days);
     if (params.excludeSkip && params.verdict !== 'skip') search.set('excludeSkip', 'true');
     search.set('sort', params.sort ?? 'score');
+    if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+      search.set('limit', String(params.limit));
+    }
+    if (typeof params.offset === 'number' && Number.isFinite(params.offset) && params.offset >= 0) {
+      search.set('offset', String(params.offset));
+    }
     const qs = search.toString();
     return request<ItemCard[]>(`/items${qs ? `?${qs}` : ''}`);
   },
@@ -237,6 +257,12 @@ export const api = {
   reanalyzeItem: (id: number) =>
     request<ItemDetail>(`/items/${id}/reanalyze`, {
       method: 'POST',
+    }),
+
+  reanalyzeBatch: (payload?: ReanalyzeBatchRequest) =>
+    request<ReanalyzeBatchResponse>('/items/reanalyze-batch', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     }),
 
   updateNote: (

@@ -28,6 +28,7 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
+import { getCardSummary } from '../lib/signals';
 import type { ItemCard } from '../types';
 import {
   ContentTypeBadge,
@@ -49,10 +50,14 @@ export function SplitPreviewPane({
   item,
   onToggleBookmark,
   onToggleRead,
+  activeTag,
+  onTagClick,
 }: {
   item: ItemCard | null;
   onToggleBookmark: (item: ItemCard) => void;
   onToggleRead: (item: ItemCard) => void;
+  activeTag?: string;
+  onTagClick?: (tag: string) => void;
 }) {
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
@@ -360,7 +365,7 @@ export function SplitPreviewPane({
                     )}
                   </div>
                   <p className="text-sm font-medium leading-relaxed text-ink">
-                    {active.analysis.oneLiner}
+                    {getCardSummary(active, 400)}
                   </p>
                 </div>
               </div>
@@ -378,14 +383,43 @@ export function SplitPreviewPane({
 
               {active.analysis.tags?.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  {active.analysis.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[11px] text-muted"
-                    >
-                      #{tag}
-                    </span>
-                  ))}
+                  {active.analysis.tags.map((tag) => {
+                    const isActive =
+                      Boolean(activeTag) &&
+                      activeTag!.toLowerCase() === tag.toLowerCase();
+                    if (onTagClick) {
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => onTagClick(tag)}
+                          aria-pressed={isActive}
+                          title={
+                            isActive
+                              ? t('feed.clearTagTitle', { tag })
+                              : t('feed.filterByTagTitle', { tag })
+                          }
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
+                            isActive
+                              ? 'border-selected bg-selected text-selected-ink'
+                              : 'border-line bg-surface text-muted hover:border-ink/30 hover:bg-elevated hover:text-ink'
+                          }`}
+                        >
+                          #{tag}
+                        </button>
+                      );
+                    }
+                    return (
+                      <Link
+                        key={tag}
+                        to={`/?tag=${encodeURIComponent(tag)}`}
+                        title={t('feed.filterByTagTitle', { tag })}
+                        className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[11px] text-muted transition-colors hover:border-ink/30 hover:bg-elevated hover:text-ink"
+                      >
+                        #{tag}
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
 
