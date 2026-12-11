@@ -153,6 +153,8 @@ export function SourcesPage() {
       github_release: t('sources.type.github_release'),
       github_search: t('sources.type.github_search'),
       hn: t('sources.type.hn'),
+      hf_papers: t('sources.type.hf_papers'),
+      web_index: t('sources.type.web_index'),
     };
     return map[sourceType] || sourceType;
   };
@@ -931,6 +933,8 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
                 <option value="github_release">{t('sources.type.github_release')}</option>
                 <option value="github_search">{t('sources.type.github_search')}</option>
                 <option value="hn">{t('sources.type.hn')}</option>
+                <option value="hf_papers">{t('sources.type.hf_papers')}</option>
+                <option value="web_index">{t('sources.type.web_index')}</option>
               </select>
             </div>
           </div>
@@ -963,7 +967,13 @@ function AddSourceModal({ onClose }: { onClose: () => void }) {
                   ? 'https://example.dev/feed.xml'
                   : sourceType === 'github_release'
                     ? 'owner/repo'
-                    : 'topic:agent-skills stars:>=10'
+                    : sourceType === 'hf_papers'
+                      ? 'https://huggingface.co/api/daily_papers'
+                      : sourceType === 'web_index'
+                        ? 'https://www.anthropic.com/engineering'
+                        : sourceType === 'hn'
+                          ? 'agentic coding'
+                          : 'topic:agent-skills stars:>=10'
               }
               className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink outline-none focus:border-ink"
             />
