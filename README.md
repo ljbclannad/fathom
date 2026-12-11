@@ -32,6 +32,8 @@ Traditional RSS readers drown you in unread counts with zero verification, while
 - **OPML 2.0 Import & Export**: Migrate effortlessly from Feedly, Inoreader, or NetNewsWire with automatic duplicate skipping (`POST /api/sources/opml/import`) and one-click OPML backup (`GET /api/sources/opml/export`).
 - **Sidebar Unread Stats & Batch Mark-Read**: Real-time unread counters across all signals, Starter Packs, and individual feeds (`GET /api/stats/summary`), plus scoped batch mark-read (`POST /api/items/mark-read`) and optional auto-mark-read on open.
 - **Compact & Card Views + Keyboard Shortcuts**: Switch seamlessly between high-density RSS rows and rich signal cards; triage hands-free with `j` / `k` (next/prev), `o` / `Enter` (open), `m` (toggle read), `b` (bookmark), `/` (search), and `?` (shortcuts help).
+- **Curated AI-Filtered RSS 2.0 Output (`GET /api/feed.xml`)**: Export Fathom's AI-verified high-signal stream into any external RSS reader (supports `?pack=`, `?minScore=75`, and `?limit=30`, excluding `skip` noise).
+- **Installable Mobile PWA**: Install Fathom to your home screen on iOS, Android, or desktop (`manifest.webmanifest` + Service Worker app-shell caching) with mobile-friendly collapsible filters and quick AI presets.
 
 ### AI Verification, Skill Security & Digests
 - **Deterministic Skill & Security Scanner**: Prompt-injection-proof static rule engine inspecting `SKILL.md` and raw content for pipe-to-shell RCE (`curl | sh`, `wget | bash`), credential/env exfiltration, destructive `rm -rf`, obfuscated Base64 execution, and prompt-injection overrides.
