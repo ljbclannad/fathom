@@ -50,7 +50,7 @@ export function SplitPreviewPane({
   onToggleBookmark: (item: ItemCard) => void;
   onToggleRead: (item: ItemCard) => void;
 }) {
-  const { isAdmin, requireAdmin, openLoginModal } = useAuth();
+  const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const [contentTab, setContentTab] = useState<'reader' | 'skill'>('reader');
   const [question, setQuestion] = useState('');
@@ -151,43 +151,47 @@ export function SplitPreviewPane({
       {/* Sticky Preview Toolbar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-canvas px-5 py-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onToggleRead(item)}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-              item.note.isRead
-                ? 'border-line bg-elevated text-ink'
-                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-            }`}
-            title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-          >
-            {item.note.isRead ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
-            ) : (
-              <Circle className="h-3.5 w-3.5" />
-            )}
-            <span>{item.note.isRead ? t('feed.read') : t('feed.unread')}</span>
-          </button>
+          {isAuthenticated && (
+            <>
+              <button
+                type="button"
+                onClick={() => onToggleRead(item)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                  item.note.isRead
+                    ? 'border-line bg-elevated text-ink'
+                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                }`}
+                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+              >
+                {item.note.isRead ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
+                ) : (
+                  <Circle className="h-3.5 w-3.5" />
+                )}
+                <span>{item.note.isRead ? t('feed.read') : t('feed.unread')}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onToggleBookmark(item)}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-              item.note.isBookmarked
-                ? 'border-selected bg-selected text-selected-ink'
-                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-            }`}
-            title={
-              item.note.isBookmarked
-                ? t('feed.removeBookmarkTitle')
-                : t('feed.bookmarkToLibraryTitle')
-            }
-          >
-            <Bookmark
-              className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`}
-            />
-            <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => onToggleBookmark(item)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                  item.note.isBookmarked
+                    ? 'border-selected bg-selected text-selected-ink'
+                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                }`}
+                title={
+                  item.note.isBookmarked
+                    ? t('feed.removeBookmarkTitle')
+                    : t('feed.bookmarkToLibraryTitle')
+                }
+              >
+                <Bookmark
+                  className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`}
+                />
+                <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
+              </button>
+            </>
+          )}
 
           <a
             href={active.canonicalUrl}
@@ -441,15 +445,19 @@ export function SplitPreviewPane({
           <div className="flex items-center justify-between gap-3 text-xs text-muted">
             <span className="flex items-center gap-1.5">
               <Lock className="h-3.5 w-3.5" />
-              <span>{t('preview.quickAskLoginHint')}</span>
+              <span>
+                {isAuthenticated ? t('preview.quickAskAdminOnly') : t('preview.quickAskLoginHint')}
+              </span>
             </span>
-            <button
-              type="button"
-              onClick={openLoginModal}
-              className="shrink-0 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated"
-            >
-              {t('nav.adminLogin')}
-            </button>
+            {!isAuthenticated && (
+              <button
+                type="button"
+                onClick={openLoginModal}
+                className="shrink-0 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated"
+              >
+                {t('nav.signIn')}
+              </button>
+            )}
           </div>
         ) : (
           <form onSubmit={handleAskSubmit} className="flex items-center gap-2">

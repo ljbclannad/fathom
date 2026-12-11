@@ -44,13 +44,16 @@ const zhCN = {
   'nav.ingestUrl': '收录链接',
   'nav.fetchNow': '立即抓取',
   'nav.fetching': '抓取中…',
-  'nav.admin': '已登录',
-  'nav.adminLogin': '站长登录',
+  'nav.admin': '站长',
+  'nav.adminLogin': '登录',
+  'nav.signIn': '登录',
+  'nav.signOut': '退出登录',
+  'nav.adminBadge': '站长',
   'nav.adminStatusOn': '站长权限已开启',
   'nav.adminStatusOff': '访客只读模式',
   'nav.tagline': '信号已验证 · 信息流提纯',
-  'nav.adminActiveTitle': '管理员已登录，点击退出',
-  'nav.adminLoginTitle': '登录管理员以执行写操作',
+  'nav.adminActiveTitle': '点击退出登录',
+  'nav.adminLoginTitle': '登录以管理个人收藏、已读状态与笔记',
   'nav.shortcutsTitle': '快捷键指南 (?)',
   'nav.shortcutsAria': '打开快捷键指南',
   'nav.primaryNavAria': '主导航',
@@ -63,17 +66,25 @@ const zhCN = {
   'nav.collapsePackAria': '收起主题包订阅源',
   'nav.readerScopeTitle': '精读与笔记',
 
-  // Admin Login Modal
-  'auth.modalTitle': '登录管理员',
-  'auth.modalDescBefore': '所有访客均可自由浏览。输入 ',
-  'auth.modalDescAfter':
-    ' 后，可手动收录链接、管理订阅与 OPML、发起 AI 问答、生成简报及标记已读。',
+  // Auth & Login Modal
+  'auth.modalTitle': '登录 Fathom',
+  'auth.modalSubtitle': '登录后可保存个人云端收藏、已读进度与 Markdown 阅读笔记。',
+  'auth.continueWithGithub': '使用 GitHub 登录',
+  'auth.githubDisabledNote': '未启用 GitHub OAuth：请在 .env 中配置 FATHOM_GITHUB_OAUTH_CLIENT_ID 与 FATHOM_GITHUB_OAUTH_CLIENT_SECRET。',
+  'auth.adminSectionTitle': '站长密码登录',
+  'auth.modalDescBefore': '自托管实例或本地开发可直接使用 ',
+  'auth.modalDescAfter': ' 登录站长账号，管理订阅源、触发抓取与推送配置。',
+  'auth.signedInUserUpgradeNote': '当前已以 @{username} 登录。如需管理订阅源、抓取或 AI 问答，请使用站长密码登录。',
   'auth.passwordLabel': '管理员密码',
   'auth.passwordPlaceholder': 'fathom-admin（开发环境默认）',
   'auth.verifying': '验证中…',
-  'auth.signIn': '立即登录',
-  'auth.signInAsAdmin': '登录管理员',
+  'auth.signIn': '登录',
+  'auth.signInAsAdmin': '站长密码登录',
   'auth.authFailed': '密码验证失败，请确认后重试。',
+  'auth.oauthError.access_denied': '你取消了 GitHub 授权登录。',
+  'auth.oauthError.invalid_state': 'GitHub 登录状态已失效或过期，请重新尝试登录。',
+  'auth.oauthError.oauth_not_configured': '后端尚未配置 GitHub OAuth，请联系站长或使用站长密码登录。',
+  'auth.oauthError.default': 'GitHub 登录失败（{reason}），请稍后重试。',
 
   // Quick Ingest Modal
   'ingest.modalTitle': '收录链接',
@@ -197,7 +208,8 @@ const zhCN = {
   'preview.aiCardTitle': 'AI 验货卡',
   'preview.loadingContent': '正在加载完整正文快照…',
   'preview.quickAskPlaceholder': '向 AI 提问关于这篇文章的问题…',
-  'preview.quickAskLoginHint': '登录管理员后可在此直接向 AI 提问。',
+  'preview.quickAskLoginHint': '站长登录后可在此直接向 AI 提问。',
+  'preview.quickAskAdminOnly': '文章 AI 问答仅限站长账号使用。',
   'preview.securityFindingsCount': '检出 {count} 项安全提示，建议查看全屏详情',
 
   // Shortcuts Modal
@@ -215,7 +227,7 @@ const zhCN = {
   'shortcuts.toggleSidebar': '折叠 / 展开左侧订阅栏',
   'shortcuts.toggleModal': '打开或关闭快捷键说明',
   'shortcuts.clearFocus': '取消聚焦或关闭弹窗',
-  'shortcuts.footer': '光标不在输入框时生效；标记已读与收藏需先登录站长账号。',
+  'shortcuts.footer': '光标不在输入框时生效；标记已读与收藏需先登录账号。',
 
   // Item Detail Page
   'detail.notFound': '未找到该信号条目。',
@@ -244,7 +256,8 @@ const zhCN = {
   'detail.fitScenarios': '适用场景',
   'detail.askAiTitle': '文章 AI 问答',
   'detail.clearChat': '清空记录',
-  'detail.askLoginHint': '登录管理员后，可围绕本文与仓库正文发起 AI 追问。',
+  'detail.askLoginHint': '站长登录后，可围绕本文与仓库正文发起 AI 追问。',
+  'detail.askAdminOnlyHint': '当前账号为普通用户，文章 AI 问答仅限站长账号使用。',
   'detail.qaYou': '提问',
   'detail.askEmptyHint': '基于已抓取的正文、README 与仓库信息，直接追问技术细节。',
   'detail.askPlaceholder': '围绕这篇文章提个问题…',
@@ -258,8 +271,9 @@ const zhCN = {
   'detail.securityCleanAfter': ' 命令及提示词注入模式，未检出风险项。',
   'detail.notesTitle': '个人笔记',
   'detail.notesPlaceholderAdmin': '用 Markdown 记录你的思考、架构权衡或后续实验计划…',
-  'detail.notesPlaceholderGuest': '登录管理员后即可编辑并保存 Markdown 笔记。',
-  'detail.notesExportHint': '可在「收藏」页一键导出 Markdown',
+  'detail.notesPlaceholderGuest': '登录后即可编辑并保存个人 Markdown 笔记。',
+  'detail.notesGuestPrompt': '登录后可保存个人收藏、已读状态与阅读笔记',
+  'detail.notesExportHint': '可在「收藏与笔记」页一键导出 Markdown',
   'detail.saveNote': '立即保存',
 
   // Sources & OPML Page
@@ -362,7 +376,8 @@ const zhCN = {
   'digest.openOriginalTitle': '打开原文链接',
   'digest.webhookTitle': '推送通知',
   'digest.webhookDesc': '配置接收通道，将每日简报自动推送到飞书、Slack、Discord 或自定义 Webhook。',
-  'digest.webhookLoginHint': '登录管理员后，即可管理推送通道并发送测试消息。',
+  'digest.webhookLoginHint': '站长登录后，即可管理推送通道并发送测试消息。',
+  'digest.webhookAdminOnlyHint': '当前账号为普通用户，推送通道管理仅限站长账号使用。',
   'digest.webhookNameLabel': '通道名称',
   'digest.webhookNamePlaceholder': '例如：飞书研发群机器人',
   'digest.webhookProviderLabel': '通知平台',
@@ -391,6 +406,10 @@ const zhCN = {
   'library.title': '收藏与笔记',
   'library.subtitle': '集中管理已收藏的高价值信号与个人工程笔记，支持一键导出 Markdown。',
   'library.exportMarkdown': '导出 Markdown',
+  'library.exporting': '导出中…',
+  'library.exportError': '导出失败，请重试。',
+  'library.guestTitle': '登录后管理你的云端收藏与阅读笔记',
+  'library.guestDesc': '支持使用 GitHub 账号一键登录，收藏列表、已读状态与 Markdown 笔记按账号独立保存。',
   'library.searchPlaceholder': '搜索已收藏的标题、摘要或笔记…',
   'library.allPacks': '全部主题包',
   'library.emptyTitle': '收藏夹暂时为空',
@@ -443,11 +462,14 @@ const en: Record<TranslationKey, string> = {
   'nav.fetching': 'Fetching…',
   'nav.admin': 'Admin',
   'nav.adminLogin': 'Sign in',
+  'nav.signIn': 'Sign in',
+  'nav.signOut': 'Sign out',
+  'nav.adminBadge': 'Admin',
   'nav.adminStatusOn': 'Admin access active',
   'nav.adminStatusOff': 'Guest read-only',
   'nav.tagline': 'Signal, verified.',
-  'nav.adminActiveTitle': 'Admin signed in — click to sign out',
-  'nav.adminLoginTitle': 'Sign in as Admin for write actions',
+  'nav.adminActiveTitle': 'Click to sign out',
+  'nav.adminLoginTitle': 'Sign in to save bookmarks, read status, and notes',
   'nav.shortcutsTitle': 'Keyboard shortcuts (?)',
   'nav.shortcutsAria': 'Open keyboard shortcuts',
   'nav.primaryNavAria': 'Primary navigation',
@@ -460,17 +482,25 @@ const en: Record<TranslationKey, string> = {
   'nav.collapsePackAria': 'Collapse pack feeds',
   'nav.readerScopeTitle': 'Reader & Notes',
 
-  // Admin Login Modal
-  'auth.modalTitle': 'Admin sign in',
-  'auth.modalDescBefore': 'Reading is open to everyone. Enter ',
-  'auth.modalDescAfter':
-    ' to ingest URLs, manage feeds & OPML, ask AI, generate digests, and mark items read.',
+  // Auth & Login Modal
+  'auth.modalTitle': 'Sign in to Fathom',
+  'auth.modalSubtitle': 'Save personal cloud bookmarks, read progress, and Markdown notes across sessions.',
+  'auth.continueWithGithub': 'Continue with GitHub',
+  'auth.githubDisabledNote': 'GitHub OAuth is not configured. Set FATHOM_GITHUB_OAUTH_CLIENT_ID and FATHOM_GITHUB_OAUTH_CLIENT_SECRET in .env to enable it.',
+  'auth.adminSectionTitle': 'Admin password login',
+  'auth.modalDescBefore': 'For local or self-hosted owners, sign in with ',
+  'auth.modalDescAfter': ' to manage feeds, trigger syncs, ask AI, and configure webhooks.',
+  'auth.signedInUserUpgradeNote': 'Signed in as @{username}. Enter the admin password below if you need admin controls.',
   'auth.passwordLabel': 'Admin password',
   'auth.passwordPlaceholder': 'fathom-admin (default in dev)',
   'auth.verifying': 'Verifying…',
   'auth.signIn': 'Sign in',
-  'auth.signInAsAdmin': 'Sign in as Admin',
+  'auth.signInAsAdmin': 'Admin password login',
   'auth.authFailed': 'Authentication failed. Check your password and try again.',
+  'auth.oauthError.access_denied': 'GitHub sign-in was cancelled.',
+  'auth.oauthError.invalid_state': 'GitHub sign-in session expired or became invalid. Please try again.',
+  'auth.oauthError.oauth_not_configured': 'GitHub OAuth is not configured on the backend. Use Admin password login instead.',
+  'auth.oauthError.default': 'GitHub sign-in failed ({reason}). Please try again.',
 
   // Quick Ingest Modal
   'ingest.modalTitle': 'Ingest URL',
@@ -597,6 +627,7 @@ const en: Record<TranslationKey, string> = {
   'preview.loadingContent': 'Loading full article snapshot…',
   'preview.quickAskPlaceholder': 'Ask AI about this item…',
   'preview.quickAskLoginHint': 'Sign in as Admin to ask grounded AI questions here.',
+  'preview.quickAskAdminOnly': 'Ask AI is available to Admin accounts only.',
   'preview.securityFindingsCount': '{count} security notice(s) found — inspect full report',
 
   // Shortcuts Modal
@@ -615,7 +646,7 @@ const en: Record<TranslationKey, string> = {
   'shortcuts.toggleModal': 'Toggle shortcuts sheet',
   'shortcuts.clearFocus': 'Clear focus or close modal',
   'shortcuts.footer':
-    'Active when no text field is focused. Read and bookmark actions require Admin sign-in.',
+    'Active when no text field is focused. Read and bookmark actions require signing in.',
 
   // Item Detail Page
   'detail.notFound': 'Signal not found.',
@@ -646,6 +677,8 @@ const en: Record<TranslationKey, string> = {
   'detail.clearChat': 'Clear',
   'detail.askLoginHint':
     'Sign in as Admin to ask grounded AI questions about this article or repository.',
+  'detail.askAdminOnlyHint':
+    'Signed in as a standard user. Ask AI is restricted to Admin accounts.',
   'detail.qaYou': 'You',
   'detail.askEmptyHint':
     "Ask follow-up questions grounded in this item's captured content and metadata.",
@@ -663,7 +696,8 @@ const en: Record<TranslationKey, string> = {
   'detail.notesTitle': 'Personal notes',
   'detail.notesPlaceholderAdmin':
     'Capture takeaways, architectural tradeoffs, or follow-up experiments in Markdown…',
-  'detail.notesPlaceholderGuest': 'Sign in as Admin to save personal Markdown notes.',
+  'detail.notesPlaceholderGuest': 'Sign in to save personal Markdown notes.',
+  'detail.notesGuestPrompt': 'Sign in to save personal bookmarks, read status, and reading notes.',
   'detail.notesExportHint': 'Exportable as Markdown in Library',
   'detail.saveNote': 'Save note',
 
@@ -776,6 +810,8 @@ const en: Record<TranslationKey, string> = {
     'Deliver daily digests automatically to Feishu, Slack, Discord, or custom JSON webhooks.',
   'digest.webhookLoginHint':
     'Sign in as Admin to configure notification channels and send test pushes.',
+  'digest.webhookAdminOnlyHint':
+    'Signed in as a standard user. Notification channel management is restricted to Admin accounts.',
   'digest.webhookNameLabel': 'Channel name',
   'digest.webhookNamePlaceholder': 'e.g. Feishu Engineering Bot',
   'digest.webhookProviderLabel': 'Platform',
@@ -805,6 +841,11 @@ const en: Record<TranslationKey, string> = {
   'library.subtitle':
     'Saved signals, verified highlights, and personal engineering notes ready for Markdown export.',
   'library.exportMarkdown': 'Export Markdown',
+  'library.exporting': 'Exporting…',
+  'library.exportError': 'Export failed. Please try again.',
+  'library.guestTitle': 'Sign in to manage your cloud bookmarks and reading notes',
+  'library.guestDesc':
+    'Continue with GitHub to sync personal bookmarks, read state, and Markdown notes privately to your account.',
   'library.searchPlaceholder': 'Search saved items and personal notes…',
   'library.allPacks': 'All Starter Packs',
   'library.emptyTitle': 'Your library is empty',

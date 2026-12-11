@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Download, ExternalLink, Search } from 'lucide-react';
+import { Download, ExternalLink, Loader2, LogIn, Search } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
 import {
@@ -14,16 +15,64 @@ import {
 import { FathomMascot } from '../components/FathomMascot';
 
 export function LibraryPage() {
+  const { isAuthenticated, checking, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const [pack, setPack] = useState('all');
   const [search, setSearch] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const { data: items = [], isLoading } = useQuery({
     queryKey: ['library', { pack, search }],
     queryFn: () => api.listLibrary({ pack, q: search }),
+    enabled: isAuthenticated,
   });
 
-  const exportHref = api.libraryExportUrl({ pack, q: search });
+  const handleExportMarkdown = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await api.downloadLibraryMarkdown({ pack, q: search });
+    } catch {
+      setExportError(t('library.exportError'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (!checking && !isAuthenticated) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-ink">{t('library.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+            {t('library.subtitle')}
+          </p>
+        </div>
+
+        <div className="rounded-card border border-line bg-surface px-6 py-12 text-center">
+          <div className="mx-auto flex max-w-md flex-col items-center">
+            <FathomMascot variant="reading" size="lg" />
+            <h3 className="mt-5 text-base font-bold tracking-tight text-ink">
+              {t('library.guestTitle')}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-muted sm:text-sm">
+              {t('library.guestDesc')}
+            </p>
+            <button
+              type="button"
+              onClick={openLoginModal}
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>{t('nav.signIn')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -35,15 +84,26 @@ export function LibraryPage() {
           </p>
         </div>
 
-        <a
-          href={exportHref}
-          download
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
+        <button
+          type="button"
+          onClick={handleExportMarkdown}
+          disabled={exporting || isLoading}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>{t('library.exportMarkdown')}</span>
-        </a>
+          {exporting ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="h-3.5 w-3.5" />
+          )}
+          <span>{exporting ? t('library.exporting') : t('library.exportMarkdown')}</span>
+        </button>
       </div>
+
+      {exportError && (
+        <div className="rounded-card border border-sem-red/30 bg-sem-red/[0.06] px-4 py-2.5 text-xs text-sem-red">
+          {exportError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
         <div className="relative sm:col-span-8">
@@ -70,7 +130,7 @@ export function LibraryPage() {
         </select>
       </div>
 
-      {isLoading ? (
+      {checking || isLoading ? (
         <div className="space-y-3">
           {[1, 2].map((n) => (
             <div

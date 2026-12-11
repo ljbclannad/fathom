@@ -6,6 +6,7 @@ import dev.fathom.entity.UserEntity;
 import dev.fathom.service.UserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,7 @@ public class GitHubOAuthService {
     private final String tokenUrl;
     private final String userApiUrl;
 
+    @Autowired
     public GitHubOAuthService(FathomProperties properties,
                               AdminTokenService tokenService,
                               UserService userService,

@@ -33,7 +33,7 @@ const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
 };
 
 export function DigestPage() {
-  const { isAdmin, requireAdmin, openLoginModal } = useAuth();
+  const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
 
@@ -190,61 +190,63 @@ export function DigestPage() {
         </div>
 
         {/* Admin Toolbar */}
-        <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-rail p-2">
-          <div
-            className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs font-medium"
-            role="group"
-            aria-label={t('digest.windowAria')}
-          >
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-rail p-2">
+            <div
+              className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs font-medium"
+              role="group"
+              aria-label={t('digest.windowAria')}
+            >
+              <button
+                type="button"
+                onClick={() => setHours(24)}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  hours === 24 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {t('digest.window24h')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHours(168)}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  hours === 168 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {t('digest.window7d')}
+              </button>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted hover:text-ink">
+              <input
+                type="checkbox"
+                checked={alsoPush}
+                onChange={(e) => setAlsoPush(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-line accent-ink"
+              />
+              <span>{t('digest.alsoPush')}</span>
+            </label>
+
             <button
               type="button"
-              onClick={() => setHours(24)}
-              className={`rounded-md px-2.5 py-1 transition-colors ${
-                hours === 24 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
-              }`}
+              onClick={() => requireAdmin(() => generateMutation.mutate())}
+              disabled={generateMutation.isPending}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {t('digest.window24h')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setHours(168)}
-              className={`rounded-md px-2.5 py-1 transition-colors ${
-                hours === 168 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
-              }`}
-            >
-              {t('digest.window7d')}
+              {generateMutation.isPending ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>{t('digest.generating')}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('digest.generateNow')}</span>
+                </>
+              )}
             </button>
           </div>
-
-          <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted hover:text-ink">
-            <input
-              type="checkbox"
-              checked={alsoPush}
-              onChange={(e) => setAlsoPush(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-line accent-ink"
-            />
-            <span>{t('digest.alsoPush')}</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => requireAdmin(() => generateMutation.mutate())}
-            disabled={generateMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {generateMutation.isPending ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>{t('digest.generating')}</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{t('digest.generateNow')}</span>
-              </>
-            )}
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Generation Feedback */}
@@ -295,15 +297,17 @@ export function DigestPage() {
               <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted">
                 {t('digest.emptyDesc')}
               </p>
-              <button
-                type="button"
-                onClick={() => requireAdmin(() => generateMutation.mutate())}
-                disabled={generateMutation.isPending}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{t('digest.generateFirst')}</span>
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => requireAdmin(() => generateMutation.mutate())}
+                  disabled={generateMutation.isPending}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('digest.generateFirst')}</span>
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -470,14 +474,20 @@ export function DigestPage() {
                 <div className="flex items-start gap-2.5">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
                   <div className="space-y-2.5">
-                    <p className="leading-relaxed text-muted">{t('digest.webhookLoginHint')}</p>
-                    <button
-                      type="button"
-                      onClick={openLoginModal}
-                      className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
-                    >
-                      {t('auth.signInAsAdmin')}
-                    </button>
+                    <p className="leading-relaxed text-muted">
+                      {isAuthenticated
+                        ? t('digest.webhookAdminOnlyHint')
+                        : t('digest.webhookLoginHint')}
+                    </p>
+                    {!isAuthenticated && (
+                      <button
+                        type="button"
+                        onClick={openLoginModal}
+                        className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
+                      >
+                        {t('nav.signIn')}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

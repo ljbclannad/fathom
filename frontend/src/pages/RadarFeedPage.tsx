@@ -54,7 +54,7 @@ const RISKS = ['low', 'medium', 'high'] as const;
 export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { isAdmin, requireAdmin, loginModalOpen } = useAuth();
+  const { isAuthenticated, isAdmin, requireAuth, loginModalOpen } = useAuth();
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
   const {
@@ -181,7 +181,8 @@ export function RadarFeedPage() {
   });
 
   const handleToggleBookmark = (item: ItemCard) => {
-    requireAdmin(() =>
+    if (!isAuthenticated) return;
+    requireAuth(() =>
       toggleNoteMutation.mutate({
         id: item.id,
         isBookmarked: !item.note.isBookmarked,
@@ -190,7 +191,8 @@ export function RadarFeedPage() {
   };
 
   const handleToggleRead = (item: ItemCard) => {
-    requireAdmin(() =>
+    if (!isAuthenticated) return;
+    requireAuth(() =>
       toggleNoteMutation.mutate({
         id: item.id,
         isRead: !item.note.isRead,
@@ -245,8 +247,9 @@ export function RadarFeedPage() {
       }
 
       if (e.key === 'm') {
+        if (!isAuthenticated) return;
         e.preventDefault();
-        requireAdmin(() =>
+        requireAuth(() =>
           toggleNoteMutation.mutate({
             id: activeItem.id,
             isRead: !activeItem.note.isRead,
@@ -256,8 +259,9 @@ export function RadarFeedPage() {
       }
 
       if (e.key === 'b') {
+        if (!isAuthenticated) return;
         e.preventDefault();
-        requireAdmin(() =>
+        requireAuth(() =>
           toggleNoteMutation.mutate({
             id: activeItem.id,
             isBookmarked: !activeItem.note.isBookmarked,
@@ -272,7 +276,8 @@ export function RadarFeedPage() {
     items,
     selectedIndex,
     navigate,
-    requireAdmin,
+    isAuthenticated,
+    requireAuth,
     toggleNoteMutation,
     loginModalOpen,
     ingestOpen,
@@ -339,21 +344,25 @@ export function RadarFeedPage() {
             <span className="text-muted">{t('hero.todayLabel')}</span>
             <span className="font-mono font-semibold tabular-nums text-ink">{todayItems}</span>
           </div>
-          <span className="h-3 w-px bg-line" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={() => setUnreadOnly(true)}
-            className="inline-flex items-center gap-1.5 transition-opacity hover:opacity-80"
-          >
-            <span className="text-muted">{t('hero.unreadLabel')}</span>
-            <span className="font-mono font-semibold tabular-nums text-ink">{unreadCount}</span>
-          </button>
+          {isAuthenticated && (
+            <>
+              <span className="h-3 w-px bg-line" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => setUnreadOnly(true)}
+                className="inline-flex items-center gap-1.5 transition-opacity hover:opacity-80"
+              >
+                <span className="text-muted">{t('hero.unreadLabel')}</span>
+                <span className="font-mono font-semibold tabular-nums text-ink">{unreadCount}</span>
+              </button>
+            </>
+          )}
           <span className="h-3 w-px bg-line" aria-hidden="true" />
           <button
             type="button"
             onClick={() => {
               setVerdictFilter('must_read');
-              if (mustReadUnread > 0) setUnreadOnly(true);
+              if (isAuthenticated && mustReadUnread > 0) setUnreadOnly(true);
             }}
             className="inline-flex items-center gap-1.5 transition-opacity hover:opacity-80"
           >
@@ -462,26 +471,28 @@ export function RadarFeedPage() {
             className="h-8 w-full rounded-md border border-line bg-rail pl-8 pr-3 text-xs text-ink outline-none focus:border-ink focus:bg-canvas"
           />
         </div>
-        <div className="inline-flex h-8 items-center rounded-md border border-line bg-rail p-0.5 sm:hidden">
-          <button
-            type="button"
-            onClick={() => setUnreadOnly(true)}
-            className={`rounded px-2 py-0.5 text-xs font-medium ${
-              unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
-            }`}
-          >
-            {t('feed.unreadOnly')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setUnreadOnly(false)}
-            className={`rounded px-2 py-0.5 text-xs font-medium ${
-              !unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
-            }`}
-          >
-            {t('feed.all')}
-          </button>
-        </div>
+        {isAuthenticated && (
+          <div className="inline-flex h-8 items-center rounded-md border border-line bg-rail p-0.5 sm:hidden">
+            <button
+              type="button"
+              onClick={() => setUnreadOnly(true)}
+              className={`rounded px-2 py-0.5 text-xs font-medium ${
+                unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
+              }`}
+            >
+              {t('feed.unreadOnly')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUnreadOnly(false)}
+              className={`rounded px-2 py-0.5 text-xs font-medium ${
+                !unreadOnly ? 'bg-selected text-selected-ink' : 'text-muted'
+              }`}
+            >
+              {t('feed.all')}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Inline Pill Filters: Content Type / Verdict / Risk / Clear */}
@@ -653,6 +664,7 @@ export function RadarFeedPage() {
                 <SplitListRow
                   key={item.id}
                   item={item}
+                  isAuthenticated={isAuthenticated}
                   selected={selectedItem?.id === item.id}
                   onSelect={() => {
                     setSelectedIndex(idx);
@@ -680,18 +692,22 @@ export function RadarFeedPage() {
                     </kbd>
                     <span>{t('feed.keyHintOpen')}</span>
                   </span>
-                  <span className="inline-flex items-center gap-1">
-                    <kbd className="rounded border border-line bg-elevated px-1 py-0.5 font-mono text-[10px] text-ink">
-                      m
-                    </kbd>
-                    <span>{t('feed.keyHintRead')}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <kbd className="rounded border border-line bg-elevated px-1 py-0.5 font-mono text-[10px] text-ink">
-                      b
-                    </kbd>
-                    <span>{t('feed.keyHintBookmark')}</span>
-                  </span>
+                  {isAuthenticated && (
+                    <>
+                      <span className="inline-flex items-center gap-1">
+                        <kbd className="rounded border border-line bg-elevated px-1 py-0.5 font-mono text-[10px] text-ink">
+                          m
+                        </kbd>
+                        <span>{t('feed.keyHintRead')}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <kbd className="rounded border border-line bg-elevated px-1 py-0.5 font-mono text-[10px] text-ink">
+                          b
+                        </kbd>
+                        <span>{t('feed.keyHintBookmark')}</span>
+                      </span>
+                    </>
+                  )}
                 </div>
                 <span className="font-mono tabular-nums">
                   {t('feed.shownCount', { count: items.length })}
@@ -731,6 +747,7 @@ export function RadarFeedPage() {
             <CompactSignalRow
               key={item.id}
               item={item}
+              isAuthenticated={isAuthenticated}
               selected={idx === selectedIndex}
               onSelect={() => setSelectedIndex(idx)}
               setRef={(el) => registerItemRef(item.id, el)}
@@ -745,6 +762,7 @@ export function RadarFeedPage() {
             <CardSignalRow
               key={item.id}
               item={item}
+              isAuthenticated={isAuthenticated}
               selected={idx === selectedIndex}
               onSelect={() => setSelectedIndex(idx)}
               setRef={(el) => registerItemRef(item.id, el)}
@@ -774,18 +792,22 @@ export function RadarFeedPage() {
               </kbd>
               <span>{t('feed.keyHintOpen')}</span>
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
-                m
-              </kbd>
-              <span>{t('feed.keyHintRead')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
-                b
-              </kbd>
-              <span>{t('feed.keyHintBookmark')}</span>
-            </span>
+            {isAuthenticated && (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                    m
+                  </kbd>
+                  <span>{t('feed.keyHintRead')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                    b
+                  </kbd>
+                  <span>{t('feed.keyHintBookmark')}</span>
+                </span>
+              </>
+            )}
             <span className="inline-flex items-center gap-1.5">
               <kbd className="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink">
                 [
@@ -804,12 +826,14 @@ export function RadarFeedPage() {
 
 function SplitListRow({
   item,
+  isAuthenticated,
   selected,
   onSelect,
   onDoubleClick,
   setRef,
 }: {
   item: ItemCard;
+  isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
   onDoubleClick: () => void;
@@ -820,6 +844,7 @@ function SplitListRow({
   const security = item.analysis?.securityReport;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
   const hfUpvotes = typeof item.metadata?.upvotes === 'number' ? item.metadata.upvotes : null;
+  const showReadState = isAuthenticated && item.note.isRead;
 
   const scoreTone =
     score >= 80
@@ -837,7 +862,7 @@ function SplitListRow({
         selected
           ? 'bg-elevated'
           : 'bg-canvas hover:bg-rail'
-      } ${item.note.isRead && !selected ? 'opacity-75' : ''}`}
+      } ${showReadState && !selected ? 'opacity-75' : ''}`}
     >
       {/* Active left bar when selected */}
       {selected && (
@@ -850,18 +875,20 @@ function SplitListRow({
       {/* Top Metadata Row: Unread dot + Source + Provenance + Time */}
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
         <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              item.note.isRead ? 'bg-transparent' : 'bg-ink'
-            }`}
-            title={item.note.isRead ? t('feed.read') : t('feed.unread')}
-          />
+          {isAuthenticated && (
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                item.note.isRead ? 'bg-transparent' : 'bg-ink'
+              }`}
+              title={item.note.isRead ? t('feed.read') : t('feed.unread')}
+            />
+          )}
           <span className="truncate font-medium text-ink/85">{item.sourceName}</span>
           <ProvenanceBadge provenance={item.provenance} />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {item.note.isBookmarked && (
+          {isAuthenticated && item.note.isBookmarked && (
             <Bookmark className="h-3 w-3 fill-current text-ink" aria-label={t('feed.saved')} />
           )}
           <time
@@ -878,7 +905,7 @@ function SplitListRow({
       {/* Title */}
       <h3
         className={`mt-1.5 line-clamp-2 text-[14px] leading-snug tracking-tight ${
-          item.note.isRead ? 'font-medium text-ink/85' : 'font-semibold text-ink'
+          showReadState ? 'font-medium text-ink/85' : 'font-semibold text-ink'
         }`}
       >
         {item.title}
@@ -920,6 +947,7 @@ function SplitListRow({
 
 function CardSignalRow({
   item,
+  isAuthenticated,
   selected,
   onSelect,
   setRef,
@@ -927,6 +955,7 @@ function CardSignalRow({
   onToggleRead,
 }: {
   item: ItemCard;
+  isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
   setRef: (el: HTMLElement | null) => void;
@@ -939,13 +968,14 @@ function CardSignalRow({
   const hfUpvotes = typeof item.metadata?.upvotes === 'number' ? item.metadata.upvotes : null;
   const security = item.analysis?.securityReport;
   const highlights = item.analysis?.highlights?.slice(0, 2) ?? [];
+  const showReadState = isAuthenticated && item.note.isRead;
 
   return (
     <article
       ref={setRef}
       onClick={onSelect}
       className={`relative flex flex-col justify-between gap-3 rounded-card border bg-surface p-4 transition-colors ${
-        item.note.isRead ? 'opacity-75' : ''
+        showReadState ? 'opacity-75' : ''
       } ${
         selected
           ? 'border-selected ring-1 ring-selected'
@@ -953,7 +983,7 @@ function CardSignalRow({
       }`}
     >
       {/* Subtle unread indicator bar */}
-      {!item.note.isRead && (
+      {isAuthenticated && !item.note.isRead && (
         <span
           className="absolute bottom-4 left-0 top-4 w-[2px] rounded-r bg-ink"
           aria-hidden="true"
@@ -977,7 +1007,7 @@ function CardSignalRow({
             <Link
               to={`/items/${item.id}`}
               className={`fathom-link block text-[15px] leading-snug tracking-tight ${
-                item.note.isRead ? 'font-medium text-ink/90' : 'font-bold text-ink'
+                showReadState ? 'font-medium text-ink/90' : 'font-bold text-ink'
               }`}
             >
               {item.title}
@@ -1047,42 +1077,46 @@ function CardSignalRow({
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleBookmark();
-            }}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-              item.note.isBookmarked
-                ? 'border-selected bg-selected text-selected-ink'
-                : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-            }`}
-            title={
-              item.note.isBookmarked
-                ? t('feed.removeBookmarkTitle')
-                : t('feed.bookmarkToLibraryTitle')
-            }
-          >
-            <Bookmark className={`h-3 w-3 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
-            <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
-          </button>
+          {isAuthenticated && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBookmark();
+                }}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  item.note.isBookmarked
+                    ? 'border-selected bg-selected text-selected-ink'
+                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
+                }`}
+                title={
+                  item.note.isBookmarked
+                    ? t('feed.removeBookmarkTitle')
+                    : t('feed.bookmarkToLibraryTitle')
+                }
+              >
+                <Bookmark className={`h-3 w-3 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
+                <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleRead();
-            }}
-            className="inline-flex items-center justify-center rounded-md border border-line bg-surface p-1.5 text-muted transition-colors hover:bg-elevated hover:text-ink"
-            title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-          >
-            {item.note.isRead ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
-            ) : (
-              <Circle className="h-3.5 w-3.5" />
-            )}
-          </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleRead();
+                }}
+                className="inline-flex items-center justify-center rounded-md border border-line bg-surface p-1.5 text-muted transition-colors hover:bg-elevated hover:text-ink"
+                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+              >
+                {item.note.isRead ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
+                ) : (
+                  <Circle className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
+          )}
 
           <a
             href={item.canonicalUrl}
@@ -1102,6 +1136,7 @@ function CardSignalRow({
 
 function CompactSignalRow({
   item,
+  isAuthenticated,
   selected,
   onSelect,
   setRef,
@@ -1109,6 +1144,7 @@ function CompactSignalRow({
   onToggleRead,
 }: {
   item: ItemCard;
+  isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
   setRef: (el: HTMLElement | null) => void;
@@ -1117,6 +1153,7 @@ function CompactSignalRow({
 }) {
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? item.analysis.score : 0;
+  const showReadState = isAuthenticated && item.note.isRead;
   const scoreTone =
     score >= 80
       ? 'border-sem-green/30 bg-sem-green/[0.07] text-sem-green'
@@ -1129,16 +1166,18 @@ function CompactSignalRow({
       ref={setRef}
       onClick={onSelect}
       className={`group flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-colors ${
-        item.note.isRead ? 'opacity-70' : ''
+        showReadState ? 'opacity-70' : ''
       } ${selected ? 'bg-elevated ring-1 ring-inset ring-selected' : 'hover:bg-rail'}`}
     >
       {/* Unread Dot */}
-      <span
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-          item.note.isRead ? 'bg-transparent' : 'bg-ink'
-        }`}
-        title={item.note.isRead ? t('feed.read') : t('feed.unread')}
-      />
+      {isAuthenticated && (
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            item.note.isRead ? 'bg-transparent' : 'bg-ink'
+          }`}
+          title={item.note.isRead ? t('feed.read') : t('feed.unread')}
+        />
+      )}
 
       {/* Verdict Pill */}
       <div className="hidden shrink-0 sm:block">
@@ -1151,7 +1190,7 @@ function CompactSignalRow({
           <Link
             to={`/items/${item.id}`}
             className={`fathom-link truncate text-[13.5px] ${
-              item.note.isRead ? 'font-normal text-ink/85' : 'font-semibold text-ink'
+              showReadState ? 'font-normal text-ink/85' : 'font-semibold text-ink'
             }`}
           >
             {item.title}
@@ -1195,39 +1234,47 @@ function CompactSignalRow({
 
       {/* Quick Actions */}
       <div className="flex shrink-0 items-center gap-0.5">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleBookmark();
-          }}
-          className={`rounded-md p-1.5 transition-colors ${
-            item.note.isBookmarked
-              ? 'text-ink'
-              : 'text-muted opacity-65 hover:bg-elevated hover:text-ink hover:opacity-100'
-          }`}
-          title={
-            item.note.isBookmarked ? t('feed.removeBookmarkTitle') : t('feed.bookmarkShortTitle')
-          }
-        >
-          <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
-        </button>
+        {isAuthenticated && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBookmark();
+              }}
+              className={`rounded-md p-1.5 transition-colors ${
+                item.note.isBookmarked
+                  ? 'text-ink'
+                  : 'text-muted opacity-65 hover:bg-elevated hover:text-ink hover:opacity-100'
+              }`}
+              title={
+                item.note.isBookmarked
+                  ? t('feed.removeBookmarkTitle')
+                  : t('feed.bookmarkShortTitle')
+              }
+            >
+              <Bookmark
+                className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`}
+              />
+            </button>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleRead();
-          }}
-          className="rounded-md p-1.5 text-muted opacity-65 transition-colors hover:bg-elevated hover:text-ink hover:opacity-100"
-          title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-        >
-          {item.note.isRead ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
-          ) : (
-            <Circle className="h-3.5 w-3.5" />
-          )}
-        </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleRead();
+              }}
+              className="rounded-md p-1.5 text-muted opacity-65 transition-colors hover:bg-elevated hover:text-ink hover:opacity-100"
+              title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+            >
+              {item.note.isRead ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
+              ) : (
+                <Circle className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </>
+        )}
 
         <a
           href={item.canonicalUrl}

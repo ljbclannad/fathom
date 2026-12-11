@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
+import { useAuth } from './auth';
 import { useI18n } from './i18n';
 
 export type ViewMode = 'split' | 'cards' | 'compact';
@@ -60,6 +61,7 @@ function resolveInitialSidebarCollapsed(): boolean {
 }
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated } = useAuth();
   const { t } = useI18n();
   const queryClient = useQueryClient();
 
@@ -93,6 +95,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => !prev);
   }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setUnreadOnly(false);
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!bannerMessage) return;

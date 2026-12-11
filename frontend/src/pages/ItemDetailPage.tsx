@@ -15,6 +15,7 @@ import {
   GitFork,
   Loader2,
   Lock,
+  LogIn,
   MessageSquareText,
   RefreshCw,
   Save,
@@ -49,7 +50,7 @@ interface QaEntry {
 
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { requireAdmin, isAdmin, openLoginModal } = useAuth();
+  const { isAuthenticated, isAdmin, requireAuth, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
 
@@ -110,9 +111,9 @@ export function ItemDetailPage() {
     },
   });
 
-  // Gentle auto-mark-as-read for authenticated admin readers
+  // Gentle auto-mark-as-read for authenticated readers (both GitHub users and admins)
   useEffect(() => {
-    if (!isAdmin || !autoMarkRead || !item) return;
+    if (!isAuthenticated || !autoMarkRead || !item) return;
     if (item.note.isRead) {
       autoMarkedIdRef.current = item.id;
       return;
@@ -126,7 +127,7 @@ export function ItemDetailPage() {
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, autoMarkRead, item?.id, item?.note.isRead]);
+  }, [isAuthenticated, autoMarkRead, item?.id, item?.note.isRead]);
 
   const reanalyzeMutation = useMutation({
     mutationFn: () => api.reanalyzeItem(item!.id),
@@ -228,61 +229,65 @@ export function ItemDetailPage() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setAutoMarkRead((v) => !v)}
-              className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                autoMarkRead
-                  ? 'border-line bg-elevated text-ink'
-                  : 'border-line bg-surface text-muted hover:text-ink'
-              }`}
-              title={t('detail.autoReadTitle')}
-            >
-              {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
-            </button>
+          {isAuthenticated && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAutoMarkRead((v) => !v)}
+                className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  autoMarkRead
+                    ? 'border-line bg-elevated text-ink'
+                    : 'border-line bg-surface text-muted hover:text-ink'
+                }`}
+                title={t('detail.autoReadTitle')}
+              >
+                {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  requireAuth(() => {
+                    autoMarkedIdRef.current = item.id;
+                    noteMutation.mutate({ isRead: !item.note.isRead });
+                  })
+                }
+                disabled={noteMutation.isPending}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  item.note.isRead
+                    ? 'border-line bg-elevated text-ink'
+                    : 'border-line bg-surface text-ink hover:bg-elevated'
+                }`}
+              >
+                {item.note.isRead ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
+                ) : (
+                  <Circle className="h-3.5 w-3.5 text-muted" />
+                )}
+                <span>{item.note.isRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  requireAuth(() =>
+                    noteMutation.mutate({ isBookmarked: !item.note.isBookmarked })
+                  )
+                }
+                disabled={noteMutation.isPending}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  item.note.isBookmarked
+                    ? 'border-selected bg-selected text-selected-ink'
+                    : 'border-line bg-surface text-ink hover:bg-elevated'
+                }`}
+              >
+                <Bookmark
+                  className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`}
+                />
+                <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
+              </button>
+            </>
           )}
-
-          <button
-            type="button"
-            onClick={() =>
-              requireAdmin(() => {
-                autoMarkedIdRef.current = item.id;
-                noteMutation.mutate({ isRead: !item.note.isRead });
-              })
-            }
-            disabled={noteMutation.isPending}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-              item.note.isRead
-                ? 'border-line bg-elevated text-ink'
-                : 'border-line bg-surface text-ink hover:bg-elevated'
-            }`}
-          >
-            {item.note.isRead ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
-            ) : (
-              <Circle className="h-3.5 w-3.5 text-muted" />
-            )}
-            <span>{item.note.isRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              requireAdmin(() =>
-                noteMutation.mutate({ isBookmarked: !item.note.isBookmarked })
-              )
-            }
-            disabled={noteMutation.isPending}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-              item.note.isBookmarked
-                ? 'border-selected bg-selected text-selected-ink'
-                : 'border-line bg-surface text-ink hover:bg-elevated'
-            }`}
-          >
-            <Bookmark className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`} />
-            <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
-          </button>
 
           <a
             href={item.canonicalUrl}
@@ -461,17 +466,19 @@ export function ItemDetailPage() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => requireAdmin(() => reanalyzeMutation.mutate())}
-                disabled={reanalyzeMutation.isPending}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50"
-                title={t('detail.reanalyzeTitle')}
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${reanalyzeMutation.isPending ? 'animate-spin' : ''}`}
-                />
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => requireAdmin(() => reanalyzeMutation.mutate())}
+                  disabled={reanalyzeMutation.isPending}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50"
+                  title={t('detail.reanalyzeTitle')}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${reanalyzeMutation.isPending ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              )}
             </div>
 
             {item.analysis && (
@@ -540,14 +547,18 @@ export function ItemDetailPage() {
                 <div className="flex items-start gap-2.5">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
                   <div className="space-y-2.5">
-                    <p className="leading-relaxed text-muted">{t('detail.askLoginHint')}</p>
-                    <button
-                      type="button"
-                      onClick={openLoginModal}
-                      className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
-                    >
-                      {t('auth.signInAsAdmin')}
-                    </button>
+                    <p className="leading-relaxed text-muted">
+                      {isAuthenticated ? t('detail.askAdminOnlyHint') : t('detail.askLoginHint')}
+                    </p>
+                    {!isAuthenticated && (
+                      <button
+                        type="button"
+                        onClick={openLoginModal}
+                        className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
+                      >
+                        {t('nav.signIn')}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -681,38 +692,52 @@ export function ItemDetailPage() {
           <div className="rounded-card border border-line bg-surface p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold tracking-tight text-ink">{t('detail.notesTitle')}</h2>
-              {savedNotice && (
+              {isAuthenticated && savedNotice && (
                 <span className="text-xs font-medium text-sem-green">{t('common.saved')}</span>
               )}
             </div>
-            <textarea
-              rows={5}
-              value={noteDraft}
-              onChange={(e) => setNoteDraft(e.target.value)}
-              placeholder={
-                isAdmin ? t('detail.notesPlaceholderAdmin') : t('detail.notesPlaceholderGuest')
-              }
-              className="mt-2.5 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-ink outline-none focus:border-ink"
-            />
-            <div className="mt-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs text-muted">{t('detail.notesExportHint')}</span>
-              <button
-                type="button"
-                onClick={() =>
-                  requireAdmin(() =>
-                    noteMutation.mutate({
-                      noteMarkdown: noteDraft,
-                      isBookmarked: item.note.isBookmarked || noteDraft.trim().length > 0,
-                    })
-                  )
-                }
-                disabled={noteMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                <Save className="h-3.5 w-3.5" />
-                <span>{noteMutation.isPending ? t('common.saving') : t('detail.saveNote')}</span>
-              </button>
-            </div>
+            {!isAuthenticated ? (
+              <div className="mt-3 rounded-lg border border-line bg-elevated p-3.5 text-xs">
+                <p className="leading-relaxed text-muted">{t('detail.notesGuestPrompt')}</p>
+                <button
+                  type="button"
+                  onClick={openLoginModal}
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>{t('nav.signIn')}</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                <textarea
+                  rows={5}
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder={t('detail.notesPlaceholderAdmin')}
+                  className="mt-2.5 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-ink outline-none focus:border-ink"
+                />
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted">{t('detail.notesExportHint')}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      requireAuth(() =>
+                        noteMutation.mutate({
+                          noteMarkdown: noteDraft,
+                          isBookmarked: item.note.isBookmarked || noteDraft.trim().length > 0,
+                        })
+                      )
+                    }
+                    disabled={noteMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{noteMutation.isPending ? t('common.saving') : t('detail.saveNote')}</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </aside>
       </div>

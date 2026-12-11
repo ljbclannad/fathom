@@ -37,7 +37,7 @@ Traditional RSS readers drown you in unread counts with zero verification, while
 - **AI Verification Scorecard (+ Zero-Key Fallback)**: Connects to any OpenAI-compatible `/chat/completions` endpoint (**OpenAI, DeepSeek, OpenRouter, Gemini OpenAI endpoint, or local Ollama**) for structured `must_read` / `skim` / `skip` verdicts and 0–100 scores—falling back seamlessly to a deterministic heuristic analyzer when `FATHOM_LLM_API_KEY` is blank.
 - **Grounded Article & Repo Q&A**: Ask follow-up questions inside any item's reader panel (`POST /api/items/{id}/ask`), grounded in captured content, metadata, and `SKILL.md` (with deterministic extractive fallback when no LLM key is configured).
 - **Daily Digest & Multi-Channel Webhook Push**: Synthesize 24h or 7d editorial briefings (`GET /api/digests`, `POST /api/digests/generate`, plus optional cron scheduling) and push to **Feishu, Slack, Discord, or Generic JSON webhooks** with one-click test delivery (`/api/webhooks`).
-- **Public Read-Only + Admin Auth**: Visitors can browse feeds, scorecards, library notes, and daily digests freely; write operations, AI Q&A, source management, and webhook endpoints (`GET/POST/DELETE /api/webhooks`) require Admin Bearer JWT authentication via `POST /api/auth/login`.
+- **Multi-User GitHub OAuth + Admin Auth**: Visitors can browse feeds, scorecards, and daily digests freely in read-only mode; signing in with **GitHub OAuth** unlocks per-user cloud bookmarks, read/unread state, Markdown notes, and private library export; Admin-only operations (sources, sync, URL ingest, AI Q&A, digest generation, and `/api/webhooks`) require either an allowlisted GitHub admin login (`FATHOM_ADMIN_GITHUB_LOGINS`) or Admin password login (`POST /api/auth/login`).
 
 ---
 
@@ -137,6 +137,23 @@ Run Fathom as a fast public read-only showcase with near-zero cost:
 
 ---
 
+### GitHub OAuth Setup (Multi-User Bookmarks & Notes)
+
+Enable one-click GitHub login so every reader gets isolated cloud bookmarks, read progress, and Markdown notes:
+
+1. **Create a GitHub OAuth App**: Open GitHub **Settings → Developer settings → OAuth Apps → New OAuth App**, set **Homepage URL** to your frontend URL (e.g. `http://localhost:3000` or `https://fathom.yourdomain.com`), and set **Authorization callback URL** to `<domain>/api/auth/github/callback` (e.g. `http://localhost:3000/api/auth/github/callback` or `https://api.fathom.yourdomain.com/api/auth/github/callback`).
+2. **Configure `.env`**: Copy the **Client ID** and generated **Client Secret** into `.env`:
+   ```env
+   FATHOM_GITHUB_OAUTH_CLIENT_ID=Ov23li...
+   FATHOM_GITHUB_OAUTH_CLIENT_SECRET=your-client-secret
+   FATHOM_GITHUB_OAUTH_CALLBACK_URL=http://localhost:3000/api/auth/github/callback
+   FATHOM_FRONTEND_BASE_URL=http://localhost:3000
+   FATHOM_ADMIN_GITHUB_LOGINS=your-github-username
+   ```
+3. **Restart / Rebuild**: Run `docker compose up -d --build` (or restart the Spring Boot backend). The login dialog will automatically activate **Continue with GitHub**, while keeping Admin password login available underneath.
+
+---
+
 ## Configuration Reference
 
 All runtime variables and provider presets are documented in [`.env.example`](./.env.example):
@@ -146,7 +163,12 @@ All runtime variables and provider presets are documented in [`.env.example`](./
 | `FATHOM_PORT` | `3000` | Host port mapped to Nginx frontend (`:80`) |
 | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/fathom` | PostgreSQL JDBC URL (works with local Docker, Neon, or Supabase) |
 | `FATHOM_ADMIN_PASSWORD` | `fathom-admin` | Password unlocking admin mutations (`POST /api/auth/login`) |
-| `FATHOM_AUTH_JWT_SECRET` | *(dev default)* | Secret signing Admin HS256 JWT tokens (set a 32+ char value in prod) |
+| `FATHOM_AUTH_JWT_SECRET` | *(dev default)* | Secret signing HS256 JWT tokens & OAuth state (set a 32+ char value in prod) |
+| `FATHOM_GITHUB_OAUTH_CLIENT_ID` | *(empty)* | GitHub OAuth App Client ID (enables multi-user GitHub login when paired with secret) |
+| `FATHOM_GITHUB_OAUTH_CLIENT_SECRET` | *(empty)* | GitHub OAuth App Client Secret |
+| `FATHOM_GITHUB_OAUTH_CALLBACK_URL` | `http://localhost:3000/api/auth/github/callback` | GitHub OAuth callback URL matching your OAuth App settings |
+| `FATHOM_ADMIN_GITHUB_LOGINS` | *(empty)* | Comma-separated GitHub usernames automatically granted `ADMIN` role |
+| `FATHOM_FRONTEND_BASE_URL` | `http://localhost:3000` | Frontend origin where OAuth callback redirects with `#auth_token=...` |
 | `FATHOM_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,...` | Comma-separated allowed browser origins (add Cloudflare Pages domain) |
 | `FATHOM_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (OpenAI / DeepSeek / OpenRouter / Ollama) |
 | `FATHOM_LLM_API_KEY` | *(empty)* | API key; leave empty for built-in deterministic fallback analyzer & Q&A |

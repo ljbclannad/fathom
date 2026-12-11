@@ -97,8 +97,26 @@ export interface FetchRunSummary {
   errors: string[];
 }
 
+export interface UserProfile {
+  id: number;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  role: 'ADMIN' | 'USER' | string;
+}
+
+export interface LoginResponse {
+  token: string;
+  user: UserProfile;
+  expiresInSeconds: number;
+  expiresAt: string;
+  authenticated: boolean;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
+  githubOAuthEnabled: boolean;
+  user: UserProfile | null;
   role: string;
   expiresAt: string | null;
 }

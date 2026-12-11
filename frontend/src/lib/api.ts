@@ -7,6 +7,7 @@ import type {
   ItemAskResponse,
   ItemCard,
   ItemDetail,
+  LoginResponse,
   MarkReadRequest,
   MarkReadResponse,
   Note,
@@ -19,19 +20,30 @@ import type {
   WebhookUpsertPayload,
 } from '../types';
 
-const TOKEN_STORAGE_KEY = 'fathom_admin_token';
+const TOKEN_STORAGE_KEY = 'fathom_auth_token';
+const LEGACY_TOKEN_STORAGE_KEY = 'fathom_admin_token';
 
 export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_STORAGE_KEY);
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  if (token) return token;
+  const legacy = localStorage.getItem(LEGACY_TOKEN_STORAGE_KEY);
+  if (legacy) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, legacy);
+    localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+    return legacy;
+  }
+  return null;
 }
 
 export function setStoredToken(token: string | null): void {
   if (token) {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
   } else {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
   }
 }
 
@@ -87,14 +99,13 @@ export const api = {
 
   getAuthMe: () => request<AuthStatus>('/auth/me'),
 
+  githubLoginUrl: () => `${API_BASE}/auth/github/login`,
+
   login: async (password: string) => {
-    const res = await request<{ token: string; expiresAt: string; authenticated: boolean }>(
-      '/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ password }),
-      }
-    );
+    const res = await request<LoginResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
     setStoredToken(res.token);
     return res;
   },
@@ -245,6 +256,33 @@ export const api = {
     if (params.q && params.q.trim()) search.set('q', params.q.trim());
     const qs = search.toString();
     return `${API_BASE}/library/export${qs ? `?${qs}` : ''}`;
+  },
+
+  downloadLibraryMarkdown: async (params: { pack?: string; q?: string }) => {
+    const url = api.libraryExportUrl(params);
+    const headers = new Headers();
+    const token = getStoredToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    const response = await fetch(url, { headers });
+    if (!response.ok) {
+      throw new ApiError(response.status, `Export failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename =
+      match?.[1] || `fathom-library-${new Date().toISOString().slice(0, 10)}.md`;
+
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
   },
 
   listDigests: () => request<DigestItem[]>('/digests'),

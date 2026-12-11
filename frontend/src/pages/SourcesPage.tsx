@@ -32,7 +32,7 @@ import {
 import type { FeedProbeResult, FetchRunSummary, OpmlImportResponse, SourceItem } from '../types';
 
 export function SourcesPage() {
-  const { requireAdmin } = useAuth();
+  const { isAdmin, requireAdmin } = useAuth();
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
@@ -180,35 +180,41 @@ export function SourcesPage() {
             <span>{t('sources.exportOpml')}</span>
           </a>
 
-          <button
-            type="button"
-            onClick={() => requireAdmin(() => setOpmlOpen(true))}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>{t('sources.importOpml')}</span>
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => requireAdmin(() => setOpmlOpen(true))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{t('sources.importOpml')}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => requireAdmin(() => setAddOpen(true))}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('sources.addManual')}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => requireAdmin(() => setAddOpen(true))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t('sources.addManual')}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
-            disabled={fetchNowMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${fetchNowMutation.isPending ? 'animate-spin' : ''}`}
-            />
-            <span>{fetchNowMutation.isPending ? t('sources.fetching') : t('sources.fetchNow')}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => requireAdmin(() => fetchNowMutation.mutate())}
+                disabled={fetchNowMutation.isPending}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${fetchNowMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {fetchNowMutation.isPending ? t('sources.fetching') : t('sources.fetchNow')}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -256,8 +262,9 @@ export function SourcesPage() {
         </div>
       )}
 
-      {/* Smart Auto-Probe RSS Discovery Panel */}
-      <section className="rounded-card border border-line bg-surface p-5">
+      {/* Smart Auto-Probe RSS Discovery Panel (Admin only) */}
+      {isAdmin && (
+        <section className="rounded-card border border-line bg-surface p-5">
         <div className="flex items-center gap-2">
           <Radar className="h-4 w-4 text-ink" />
           <h2 className="text-sm font-bold tracking-tight text-ink">{t('sources.probeTitle')}</h2>
@@ -411,7 +418,8 @@ export function SourcesPage() {
             )}
           </div>
         )}
-      </section>
+        </section>
+      )}
 
       {/* Starter Pack Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -428,25 +436,37 @@ export function SourcesPage() {
                   </h2>
                   <p className="mt-0.5 font-mono text-[11px] text-muted">{pack.code}</p>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={pack.enabled}
-                  onClick={() =>
-                    requireAdmin(() =>
-                      togglePackMutation.mutate({ code: pack.code, enabled: !pack.enabled })
-                    )
-                  }
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                    pack.enabled ? 'bg-selected' : 'bg-line'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface transition ${
-                      pack.enabled ? 'translate-x-4' : 'translate-x-0'
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={pack.enabled}
+                    onClick={() =>
+                      requireAdmin(() =>
+                        togglePackMutation.mutate({ code: pack.code, enabled: !pack.enabled })
+                      )
+                    }
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                      pack.enabled ? 'bg-selected' : 'bg-line'
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface transition ${
+                        pack.enabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                ) : (
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                      pack.enabled
+                        ? 'border-sem-green/25 bg-sem-green/[0.06] text-sem-green'
+                        : 'border-line bg-elevated text-muted'
+                    }`}
+                  >
+                    {pack.enabled ? t('sources.statusActive') : t('sources.statusPaused')}
+                  </span>
+                )}
               </div>
               <p className="mt-2.5 text-xs leading-relaxed text-muted">
                 {getPackDescription(pack.code, locale, pack.subtitle)}
@@ -493,19 +513,19 @@ export function SourcesPage() {
               <th className="px-4 py-3 font-medium">{t('sources.colPackType')}</th>
               <th className="px-4 py-3 font-medium">{t('sources.colStatus')}</th>
               <th className="px-4 py-3 font-medium">{t('sources.colLastFetched')}</th>
-              <th className="px-4 py-3 text-right font-medium">{t('sources.colActions')}</th>
+              {isAdmin && <th className="px-4 py-3 text-right font-medium">{t('sources.colActions')}</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
             {isLoading ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-xs text-muted">
+                <td colSpan={isAdmin ? 5 : 4} className="px-4 py-8 text-center text-xs text-muted">
                   {t('sources.loading')}
                 </td>
               </tr>
             ) : sources.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-xs text-muted">
+                <td colSpan={isAdmin ? 5 : 4} className="px-4 py-8 text-center text-xs text-muted">
                   {t('sources.empty')}
                 </td>
               </tr>
@@ -554,38 +574,40 @@ export function SourcesPage() {
                       ? formatDateTime(src.lastFetchedAt, locale)
                       : t('sources.neverFetched')}
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          requireAdmin(() =>
-                            toggleSourceMutation.mutate({ id: src.id, enabled: !src.enabled })
-                          )
-                        }
-                        className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-muted hover:bg-elevated hover:text-ink"
-                      >
-                        {src.enabled ? t('common.pause') : t('common.enable')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => requireAdmin(() => fetchOneMutation.mutate(src.id))}
-                        disabled={fetchOneMutation.isPending}
-                        className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50"
-                        title={t('sources.fetchOneTitle')}
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => requireAdmin(() => deleteSourceMutation.mutate(src.id))}
-                        className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-sem-red"
-                        title={t('sources.deleteSourceTitle')}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </td>
+                  {isAdmin && (
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requireAdmin(() =>
+                              toggleSourceMutation.mutate({ id: src.id, enabled: !src.enabled })
+                            )
+                          }
+                          className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-muted hover:bg-elevated hover:text-ink"
+                        >
+                          {src.enabled ? t('common.pause') : t('common.enable')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requireAdmin(() => fetchOneMutation.mutate(src.id))}
+                          disabled={fetchOneMutation.isPending}
+                          className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50"
+                          title={t('sources.fetchOneTitle')}
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requireAdmin(() => deleteSourceMutation.mutate(src.id))}
+                          className="rounded-lg border border-line bg-canvas p-1.5 text-muted hover:bg-elevated hover:text-sem-red"
+                          title={t('sources.deleteSourceTitle')}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
