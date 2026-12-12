@@ -58,9 +58,27 @@ import { SplitPreviewPane } from '../components/SplitPreviewPane';
 const PULSE_COLLAPSED_KEY = 'fathom_pulse_collapsed';
 const HIDE_SKIP_STORAGE_KEY = 'fathom_hide_skip';
 const GROUP_RELEASES_STORAGE_KEY = 'fathom_group_releases';
+const FEED_DAYS_STORAGE_KEY = 'fathom_feed_days_v2';
 const PAGE_SIZE = 40;
 
 type TimeWindow = 'all' | '1' | '3' | '7' | '30';
+
+const DEFAULT_TIME_WINDOW: TimeWindow = '1';
+
+function parseTimeWindow(value: string | null): TimeWindow | null {
+  if (value === 'all' || value === '1' || value === '3' || value === '7' || value === '30') {
+    return value;
+  }
+  return null;
+}
+
+function loadSavedTimeWindow(): TimeWindow {
+  try {
+    return parseTimeWindow(localStorage.getItem(FEED_DAYS_STORAGE_KEY)) ?? DEFAULT_TIME_WINDOW;
+  } catch {
+    return DEFAULT_TIME_WINDOW;
+  }
+}
 
 const TIME_WINDOWS: Array<{
   value: '1' | '3' | '7' | 'all';
@@ -116,11 +134,9 @@ export function RadarFeedPage() {
   const pack = sourceId !== null ? 'all' : packParam;
   const verdict = searchParams.get('verdict') || 'all';
   const activeTag = (searchParams.get('tag') || '').trim();
-  const daysParam = searchParams.get('days');
-  const days: TimeWindow =
-    daysParam === '1' || daysParam === '3' || daysParam === '7' || daysParam === '30'
-      ? daysParam
-      : 'all';
+  const [savedDays, setSavedDays] = useState<TimeWindow>(loadSavedTimeWindow);
+  const urlDays = parseTimeWindow(searchParams.get('days'));
+  const days: TimeWindow = urlDays ?? savedDays;
   const sort: 'score' | 'latest' = searchParams.get('sort') === 'latest' ? 'latest' : 'score';
 
   const [contentType, setContentType] = useState('all');
@@ -553,8 +569,14 @@ export function RadarFeedPage() {
   };
 
   const setTimeWindow = (next: TimeWindow) => {
+    setSavedDays(next);
+    try {
+      localStorage.setItem(FEED_DAYS_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
     const params = new URLSearchParams(searchParams);
-    if (next === 'all') {
+    if (next === DEFAULT_TIME_WINDOW) {
       params.delete('days');
     } else {
       params.set('days', next);
@@ -594,7 +616,7 @@ export function RadarFeedPage() {
     setSearch('');
     const params = new URLSearchParams(searchParams);
     params.delete('verdict');
-    params.delete('days');
+    params.set('days', 'all');
     params.delete('tag');
     setSearchParams(params);
   };
