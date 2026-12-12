@@ -45,6 +45,13 @@ const MAX_REDIRECTS = 3;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const USER_AGENT = 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)';
 
+export const SHORT_CONTENT_THRESHOLD = 320;
+export const MAX_ENRICHMENTS_PER_FEED = 5;
+export const MAX_ENRICHED_CONTENT_CHARS = 6_000;
+const ENRICH_TIMEOUT_MS = 5_500;
+const MAX_ENRICH_HTML_BYTES = 512 * 1024;
+const HTML_TAG_DETECT_REGEX = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?\/?>/;
+
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
@@ -410,6 +417,202 @@ export function parseFeedXml(
   return parsed.items;
 }
 
+export type ArticleHtmlFetcher = (url: string) => Promise<string | null>;
+
+function extractMetaDescriptionsFromHtml(html: string): string {
+  let desc = '';
+  let ogDesc = '';
+  const metaRegex = /<meta\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = metaRegex.exec(html)) !== null) {
+    const attrs = parseHtmlTagAttributes(match[0]);
+    const name = (attrs.name ?? '').toLowerCase();
+    const property = (attrs.property ?? '').toLowerCase();
+    const content = (attrs.content ?? '').replace(/\s+/g, ' ').trim();
+    if (!content) continue;
+    if (name === 'description' && !desc) {
+      desc = content;
+    } else if ((property === 'og:description' || name === 'og:description') && !ogDesc) {
+      ogDesc = content;
+    }
+  }
+  if (!desc) return ogDesc;
+  if (!ogDesc) return desc;
+  if (ogDesc.toLowerCase().includes(desc.toLowerCase())) return ogDesc;
+  if (desc.toLowerCase().includes(ogDesc.toLowerCase())) return desc;
+  return `${desc} ${ogDesc}`;
+}
+
+function stripNoisyHtmlBlocks(html: string): string {
+  let cleaned = html.replace(/<!--[\s\S]*?-->/g, ' ');
+  const noisyBlockRegex =
+    /<(script|style|noscript|nav|header|footer|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = cleaned.replace(noisyBlockRegex, ' ');
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  return cleaned;
+}
+
+function longestTagBlockText(html: string, tagName: 'article' | 'main'): string {
+  const regex = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'gi');
+  let best = '';
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    const text = stripHtmlTags(match[1]);
+    if (text.length > best.length) {
+      best = text;
+    }
+  }
+  return best;
+}
+
+function extractParagraphsText(html: string): string {
+  const regex = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+  const parts: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    const text = stripHtmlTags(match[1]);
+    if (text) parts.push(text);
+  }
+  return parts.join(' ');
+}
+
+export function extractArticleTextFromHtml(html: string | null | undefined): string {
+  if (!html || !html.trim()) return '';
+  if (!HTML_TAG_DETECT_REGEX.test(html)) return '';
+
+  try {
+    const metaDescription = extractMetaDescriptionsFromHtml(html);
+    const cleanedHtml = stripNoisyHtmlBlocks(html);
+
+    const articleText = longestTagBlockText(cleanedHtml, 'article');
+    const mainText = longestTagBlockText(cleanedHtml, 'main');
+
+    let selected = '';
+    if (articleText.length >= 120) {
+      selected = articleText;
+    } else if (mainText.length > articleText.length) {
+      selected = mainText;
+    } else if (articleText.length > 0) {
+      selected = articleText;
+    } else {
+      const paragraphText = extractParagraphsText(cleanedHtml);
+      const pieces: string[] = [];
+      if (
+        metaDescription &&
+        !paragraphText.toLowerCase().includes(metaDescription.toLowerCase())
+      ) {
+        pieces.push(metaDescription);
+      }
+      if (paragraphText) {
+        pieces.push(paragraphText);
+      }
+      selected = pieces.join(' ');
+    }
+
+    const normalized = selected.replace(/\s+/g, ' ').trim();
+    if (!normalized) return '';
+    return truncateText(normalized, MAX_ENRICHED_CONTENT_CHARS);
+  } catch {
+    return '';
+  }
+}
+
+async function defaultArticleHtmlFetcher(rawUrl: string): Promise<string | null> {
+  try {
+    const safeUrl = validateSafeHttpUrl(rawUrl);
+    const response = await fetch(safeUrl.toString(), {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.5',
+      },
+      signal: AbortSignal.timeout(ENRICH_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+
+    const rawContentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const mediaType = rawContentType.split(';')[0].trim();
+    if (mediaType && mediaType !== 'text/html' && mediaType !== 'application/xhtml+xml') {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+
+    return await readLimitedText(response, MAX_ENRICH_HTML_BYTES);
+  } catch {
+    return null;
+  }
+}
+
+function isValidHttpLink(rawUrl: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export async function enrichShortSignals(
+  signals: CollectedSignal[],
+  fetcher: ArticleHtmlFetcher = defaultArticleHtmlFetcher
+): Promise<CollectedSignal[]> {
+  if (!signals || signals.length === 0) return [];
+
+  const candidateIndices: number[] = [];
+  for (let i = 0; i < signals.length; i++) {
+    if (candidateIndices.length >= MAX_ENRICHMENTS_PER_FEED) break;
+    const item = signals[i];
+    const existingLen = (item.rawContent ?? '').length;
+    if (existingLen < SHORT_CONTENT_THRESHOLD && isValidHttpLink(item.canonicalUrl)) {
+      candidateIndices.push(i);
+    }
+  }
+
+  if (candidateIndices.length === 0) {
+    return signals;
+  }
+
+  const enriched = signals.slice();
+  await Promise.all(
+    candidateIndices.map(async (idx) => {
+      const item = signals[idx];
+      const existingContent = item.rawContent ?? '';
+      try {
+        const html = await fetcher(item.canonicalUrl);
+        if (!html) return;
+        const extracted = extractArticleTextFromHtml(html);
+        if (extracted.length > existingContent.length) {
+          const preservedSummary =
+            item.rawSummary && item.rawSummary.trim()
+              ? item.rawSummary
+              : truncateText(extracted, 400);
+          enriched[idx] = {
+            ...item,
+            rawSummary: preservedSummary,
+            rawContent: extracted,
+            metadata: {
+              ...item.metadata,
+              content_enriched: true,
+            },
+          };
+        }
+      } catch {
+        // Best-effort enrichment must never fail feed collection.
+      }
+    })
+  );
+
+  return enriched;
+}
+
 export async function collectRss(
   source: SourceItem,
   _env?: Partial<WorkerEnv>
@@ -431,7 +634,8 @@ export async function collectRss(
     throw new Error(`RSS fetch failed with HTTP ${response.status} for ${source.endpoint}`);
   }
   const xml = await response.text();
-  return parseFeedXml(xml, source.name, defaultContentType, provenance, maxItems);
+  const parsed = parseFeedXml(xml, source.name, defaultContentType, provenance, maxItems);
+  return enrichShortSignals(parsed);
 }
 
 function isBlockedIpv4(host: string): boolean {

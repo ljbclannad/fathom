@@ -4,7 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -95,5 +100,109 @@ class CollectorParsingTest {
         assertThat(s.contentType()).isEqualTo("harness");
         assertThat(s.metadata()).containsEntry("hn_points", 185);
         assertThat(s.metadata()).containsEntry("hn_comments", 64);
+    }
+
+    @Test
+    void extractsCleanArticleTextFromHtmlAndDegradesGracefullyOnEmptyOrNonHtml() {
+        String html = """
+                <!doctype html>
+                <html>
+                  <head>
+                    <meta name="description" content="Fallback description" />
+                    <style>.hidden { display: none; }</style>
+                  </head>
+                  <body>
+                    <header><nav>Home Pricing Docs Sign In</nav></header>
+                    <article>
+                      <h1>Introducing GPT-6.3 Astra</h1>
+                      <script>window.__NEXT_DATA__ = { secret: true };</script>
+                      <noscript>Enable JS</noscript>
+                      <p>Today we are releasing GPT-6.3 Astra with a 25% API speed increase and 1/10 cost per task on Terminal-Bench 4.1.</p>
+                      <p>Developers can access the model immediately via the Responses API.</p>
+                    </article>
+                    <footer>Copyright OpenAI Privacy Terms</footer>
+                  </body>
+                </html>
+                """;
+
+        String extracted = RssCollector.extractArticleTextFromHtml(html);
+        assertThat(extracted)
+                .contains("Introducing GPT-6.3 Astra")
+                .contains("25% API speed increase")
+                .contains("Terminal-Bench 4.1")
+                .doesNotContain("__NEXT_DATA__")
+                .doesNotContain("Home Pricing Docs")
+                .doesNotContain("Copyright OpenAI")
+                .doesNotContain("Enable JS");
+
+        // Fallback to meta description + <p> when no <article> or <main> exists
+        String fallbackHtml = """
+                <html>
+                  <head><meta property="og:description" content="Benchmark overview for coding agents." /></head>
+                  <body>
+                    <nav>Navigation links</nav>
+                    <div class="post"><p>Concrete SWE-bench and latency findings.</p></div>
+                  </body>
+                </html>
+                """;
+        String fallbackText = RssCollector.extractArticleTextFromHtml(fallbackHtml);
+        assertThat(fallbackText)
+                .contains("Benchmark overview for coding agents.")
+                .contains("Concrete SWE-bench and latency findings.")
+                .doesNotContain("Navigation links");
+
+        // Graceful degradation on empty / non-HTML inputs
+        assertThat(RssCollector.extractArticleTextFromHtml("")).isEmpty();
+        assertThat(RssCollector.extractArticleTextFromHtml("   ")).isEmpty();
+        assertThat(RssCollector.extractArticleTextFromHtml(null)).isEmpty();
+        assertThat(RssCollector.extractArticleTextFromHtml("{\"error\":\"forbidden\"}")).isEmpty();
+        assertThat(RssCollector.extractArticleTextFromHtml("Plain text without any markup")).isEmpty();
+    }
+
+    @Test
+    void enrichShortSignalsCapsAtFiveAndFailsSilentlyOnErrors() {
+        AtomicInteger fetchCalls = new AtomicInteger();
+        RssCollector collectorWithMockFetcher = new RssCollector(
+                RestClient.builder().build(),
+                url -> {
+                    int call = fetchCalls.incrementAndGet();
+                    if (call == 2) {
+                        throw new RuntimeException("Simulated HTTP 403 Cloudflare block");
+                    }
+                    return Optional.of("<article><p>" + "Detailed technical benchmark analysis for " + url + ". ".repeat(8) + "</p></article>");
+                }
+        );
+
+        List<CollectedSignal> inputs = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            inputs.add(new CollectedSignal(
+                    "https://openai.com/index/post-" + i,
+                    "article",
+                    "official",
+                    "Post " + i,
+                    "OpenAI",
+                    "Short teaser " + i,
+                    "Short teaser " + i,
+                    Map.of("feed_format", "rss"),
+                    OffsetDateTime.now()
+            ));
+        }
+
+        List<CollectedSignal> result = collectorWithMockFetcher.enrichShortSignals(inputs);
+        assertThat(result).hasSize(7);
+        assertThat(fetchCalls.get()).isEqualTo(RssCollector.MAX_ENRICHMENTS_PER_FEED);
+
+        // Item 1 enriched while preserving original rawSummary
+        assertThat(result.get(0).rawContent()).contains("Detailed technical benchmark analysis");
+        assertThat(result.get(0).rawSummary()).isEqualTo("Short teaser 1");
+        assertThat(result.get(0).metadata()).containsEntry("content_enriched", true);
+
+        // Item 2 failed silently and kept original teaser
+        assertThat(result.get(1).rawContent()).isEqualTo("Short teaser 2");
+        assertThat(result.get(1).metadata()).doesNotContainKey("content_enriched");
+
+        // Items 6 & 7 skipped due to max-5 enrichment cap
+        assertThat(result.get(5).rawContent()).isEqualTo("Short teaser 6");
+        assertThat(result.get(6).rawContent()).isEqualTo("Short teaser 7");
     }
 }

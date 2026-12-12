@@ -28,6 +28,8 @@ export interface VerificationResult {
 
 const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
+const FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
+const BENCHMARK_REVIEW_MIN_SCORE = 78;
 
 const TECHNICAL_SIGNAL_MARKERS: readonly string[] = [
   'technical report',
@@ -66,7 +68,78 @@ const TECHNICAL_SIGNAL_MARKERS: readonly string[] = [
   'transformer',
   'moe',
   'mixture-of-experts',
+  'terminal-bench',
+  'swe-bench',
+  'artificial analysis',
+  'cost per task',
+  'cost-per-task',
+  'api speed',
+  'tokens per second',
+  'token cost',
 ];
+
+const NAMED_BENCHMARK_MARKERS: readonly string[] = [
+  'terminal-bench',
+  'swe-bench',
+  'artificial analysis',
+  'livebench',
+  'arc-agi',
+  'gpqa',
+  'humaneval',
+  'aider polyglot',
+];
+
+const STRONG_EVAL_MARKERS: readonly string[] = [
+  'terminal-bench',
+  'swe-bench',
+  'artificial analysis',
+  'cost per task',
+  'cost-per-task',
+  'api speed',
+  'benchmark',
+  'evals',
+  'tokens per second',
+  'tokens/sec',
+  'tok/s',
+  'livebench',
+  'arc-agi',
+  'gpqa',
+  'humaneval',
+];
+
+const SUPPORTING_EVAL_MARKERS: readonly string[] = [
+  'tokens',
+  'token cost',
+  'per million',
+  'latency',
+  'throughput',
+  'evaluation',
+  'speed increase',
+  'cost comparison',
+  'context window',
+  'reasoning effort',
+];
+
+const FRONTIER_GITHUB_ORG_PREFIXES: readonly string[] = [
+  '/openai/',
+  '/anthropics/',
+  '/google-deepmind/',
+  '/deepseek-ai/',
+  '/qwenlm/',
+  '/meta-llama/',
+];
+
+const CORPORATE_PR_TITLE_REGEX =
+  /\bhow\b.*\band\s+(?:openai|anthropic|google|deepmind|meta|deepseek|qwen)\b|\bpartners?\s+with\b|\bpartnerships?\b|\bacquires?\b|\bacquisition\b|\bboard\b|\bpolicy\b(?!\s+(?:gradient|optimization|learning|iteration|network|search|distillation))|\bfunding\b|\bhiring\b|\bcareers?\b|\bautomotive\b|\bretail\b|\benterprise\s+case\s+study\b|\bcustomer\s+story\b|\bcase\s+study\b|\binvesting\s+in\b|\bhonoring\b|\bcelebrating\b|\bsponsor(?:ing|ship)?\b|\bphilanthrop\w*\b|\bnonprofit\b|\bsummit\b|\bfireside\s+chat\b|\bpress\s+release\b|\bwebinar\b|\baward\b|\bnew\s+office\b/i;
+
+const LAUNCH_VERB_REGEX =
+  /\b(?:introducing|announcing|releasing|launching|unveiling|meet)\b/i;
+
+const FRONTIER_MODEL_REGEX =
+  /\b(?:gpt[0-9a-z.-]*|claude|gemini|deepseek[0-9a-z.-]*|qwen[0-9a-z.-]*|llama[0-9a-z.-]*|codex|o[1-9](?:-[a-z0-9.]+)?)\b/i;
+
+const FLAGSHIP_ARTIFACT_REGEX =
+  /\b(?:flagship\s+model|system\s+card|technical\s+report|model\s+card)\b/i;
 
 const PR_FLUFF_MARKERS: readonly string[] = [
   'investing in',
@@ -92,6 +165,7 @@ const PR_FLUFF_MARKERS: readonly string[] = [
   'fireside chat',
   'press release',
   'customer story',
+  'case study',
   'pricing plan',
   'enterprise plan',
   'subscription plan',
@@ -118,8 +192,110 @@ function toStringList(value: unknown): string[] {
 function buildSignalCorpus(item: VerifiableItem): string {
   const title = item.title ?? '';
   const summary = item.rawSummary ?? '';
-  const content = (item.rawContent ?? '').slice(0, 1500);
+  const content = (item.rawContent ?? '').slice(0, 4500);
   return `${title} ${summary} ${content}`.toLowerCase();
+}
+
+function isFrontierLabUrl(canonicalUrl: string | null | undefined): boolean {
+  if (!canonicalUrl || !canonicalUrl.trim()) return false;
+  try {
+    const parsed = new URL(canonicalUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (!host) return false;
+    if (
+      host === 'openai.com' ||
+      host.endsWith('.openai.com') ||
+      host === 'anthropic.com' ||
+      host.endsWith('.anthropic.com') ||
+      host === 'deepmind.google' ||
+      host.endsWith('.deepmind.google') ||
+      host === 'blog.google' ||
+      host.endsWith('.blog.google') ||
+      host === 'ai.google.dev' ||
+      host.endsWith('.ai.google.dev') ||
+      host === 'ai.meta.com' ||
+      host === 'llama.com' ||
+      host.endsWith('.llama.com') ||
+      host.includes('deepseek') ||
+      host.includes('qwen')
+    ) {
+      return true;
+    }
+    if (host === 'github.com' || host.endsWith('.github.com')) {
+      return FRONTIER_GITHUB_ORG_PREFIXES.some((prefix) => path.startsWith(prefix));
+    }
+    return false;
+  } catch {
+    const lower = canonicalUrl.toLowerCase();
+    return (
+      lower.includes('openai.com') ||
+      lower.includes('anthropic.com') ||
+      lower.includes('deepmind.google') ||
+      lower.includes('blog.google') ||
+      lower.includes('deepseek') ||
+      lower.includes('qwen')
+    );
+  }
+}
+
+function isEngineeringBlogUrl(canonicalUrl: string | null | undefined): boolean {
+  if (!canonicalUrl || !canonicalUrl.trim()) return false;
+  try {
+    const host = new URL(canonicalUrl.trim()).hostname.toLowerCase();
+    return host === 'simonwillison.net' || host.endsWith('.simonwillison.net');
+  } catch {
+    return false;
+  }
+}
+
+export function isCorporatePrOrCustomerTitle(title: string | null | undefined): boolean {
+  if (!title || !title.trim()) return false;
+  return CORPORATE_PR_TITLE_REGEX.test(title);
+}
+
+export function isFrontierModelLaunch(
+  title: string | null | undefined,
+  canonicalUrl: string | null | undefined,
+  provenance: string | null | undefined
+): boolean {
+  if (!title || !title.trim()) return false;
+  const prov = (provenance ?? '').trim().toLowerCase();
+  const isOfficialLabSource = isFrontierLabUrl(canonicalUrl) || prov === 'official';
+  if (!isOfficialLabSource) return false;
+  if (isCorporatePrOrCustomerTitle(title)) return false;
+  if (FLAGSHIP_ARTIFACT_REGEX.test(title)) return true;
+  return LAUNCH_VERB_REGEX.test(title) && FRONTIER_MODEL_REGEX.test(title);
+}
+
+export function isHandsOnBenchmarkReview(
+  title: string | null | undefined,
+  rawSummary: string | null | undefined,
+  rawContent: string | null | undefined,
+  canonicalUrl: string | null | undefined,
+  provenance: string | null | undefined
+): boolean {
+  if (isCorporatePrOrCustomerTitle(title)) return false;
+  const contentSlice = (rawContent ?? '').slice(0, 6000);
+  const corpus = `${title ?? ''} ${rawSummary ?? ''} ${contentSlice}`.toLowerCase();
+  if (!corpus.trim()) return false;
+
+  const namedCount = countDistinctMatches(corpus, NAMED_BENCHMARK_MARKERS);
+  const strongCount = countDistinctMatches(corpus, STRONG_EVAL_MARKERS);
+  const supportingCount = countDistinctMatches(corpus, SUPPORTING_EVAL_MARKERS);
+  const totalCount = strongCount + supportingCount;
+
+  const prov = (provenance ?? '').trim().toLowerCase();
+  const isEngineeringSource =
+    prov === 'engineering_blog' || prov === 'official' || isEngineeringBlogUrl(canonicalUrl);
+
+  if (isEngineeringSource && namedCount >= 1 && totalCount >= 2) {
+    return true;
+  }
+  if (strongCount >= 2 && totalCount >= 3) {
+    return true;
+  }
+  return isEngineeringSource && strongCount >= 1 && totalCount >= 3;
 }
 
 function countDistinctMatches(corpus: string, markers: readonly string[]): number {
@@ -284,11 +460,20 @@ function buildHighlights(
   upvotes: number,
   detectedFiles: string[],
   securityReport: SecurityReport,
-  isLikelyPrFluff: boolean
+  isLikelyPrFluff: boolean,
+  frontierLaunch: boolean,
+  benchmarkReview: boolean
 ): string[] {
   const highlights: string[] = [
     `Provenance classified as ${item.provenance} (${item.contentType}).`,
   ];
+  if (frontierLaunch) {
+    highlights.push('Official frontier model launch or flagship release signal.');
+  } else if (benchmarkReview) {
+    highlights.push(
+      'Hands-on engineering evaluation with concrete benchmark, speed, or cost-per-task metrics.'
+    );
+  }
   if (stars > 0) {
     const lang = typeof meta.language === 'string' ? meta.language.trim() : '';
     highlights.push(
@@ -334,7 +519,9 @@ function buildHighlights(
 function inferTags(
   item: VerifiableItem,
   meta: Record<string, unknown>,
-  securityReport: SecurityReport
+  securityReport: SecurityReport,
+  frontierLaunch: boolean,
+  benchmarkReview: boolean
 ): string[] {
   const tags = new Set<string>();
   if (item.contentType) tags.add(item.contentType.toLowerCase());
@@ -348,7 +535,8 @@ function inferTags(
   if (corpus.includes('show hn')) tags.add('show-hn');
   if (corpus.includes('system card')) tags.add('system-card');
   if (corpus.includes('technical report')) tags.add('technical-report');
-  if (corpus.includes('benchmark')) tags.add('benchmarks');
+  if (corpus.includes('benchmark') || benchmarkReview) tags.add('benchmarks');
+  if (frontierLaunch) tags.add('model-launch');
   if ('arxivId' in meta || toInt(meta.upvotes) > 0) tags.add('paper');
   if (securityReport.has_skill_md) tags.add('skill-md');
   const lang = typeof meta.language === 'string' ? meta.language.trim().toLowerCase() : '';
@@ -396,8 +584,26 @@ export function analyzeItemHeuristically(
   const technicalMatches = countDistinctMatches(signalCorpus, TECHNICAL_SIGNAL_MARKERS);
   const prFluffMatches = countDistinctMatches(signalCorpus, PR_FLUFF_MARKERS);
   const hasPaperSignal = upvotes > 0 || 'arxivId' in meta;
+  const highRisk = securityReport.risk_level === 'high';
+  const frontierLaunch = isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance);
+  const benchmarkReview =
+    !frontierLaunch &&
+    isHandsOnBenchmarkReview(
+      item.title,
+      item.rawSummary,
+      item.rawContent,
+      item.canonicalUrl,
+      item.provenance
+    );
+  const corporatePrTitle = !frontierLaunch && isCorporatePrOrCustomerTitle(item.title);
+  const effectivePrFluffMatches = prFluffMatches + (corporatePrTitle ? 1 : 0);
   const isLikelyPrFluff =
-    prFluffMatches > 0 && technicalMatches === 0 && stars < 50 && upvotes < 15;
+    !frontierLaunch &&
+    !benchmarkReview &&
+    effectivePrFluffMatches > 0 &&
+    (technicalMatches === 0 || (corporatePrTitle && technicalMatches <= 1)) &&
+    stars < 50 &&
+    upvotes < 15;
 
   let score = 58;
   const prov = (item.provenance || '').toLowerCase();
@@ -428,7 +634,7 @@ export function analyzeItemHeuristically(
 
   if (isLikelyPrFluff) {
     score -= 34;
-  } else if (prFluffMatches > 0 && technicalMatches === 1 && stars < 50 && upvotes < 15) {
+  } else if (effectivePrFluffMatches > 0 && technicalMatches === 1 && stars < 50 && upvotes < 15) {
     score -= 16;
   }
 
@@ -444,17 +650,25 @@ export function analyzeItemHeuristically(
     score += 4;
   }
 
-  if (securityReport.risk_level === 'high') {
+  if (highRisk) {
     score -= 18;
   } else if (securityReport.risk_level === 'medium') {
     score -= 6;
   }
 
+  if (!highRisk && frontierLaunch) {
+    score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
+  } else if (!highRisk && benchmarkReview) {
+    score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
+  }
+
   score = Math.max(15, Math.min(97, score));
 
   let verdict: 'must_read' | 'skim' | 'skip';
-  if (securityReport.risk_level === 'high' && score < 65) {
+  if (highRisk && score < 65) {
     verdict = 'skip';
+  } else if (!highRisk && (frontierLaunch || benchmarkReview)) {
+    verdict = 'must_read';
   } else if (score >= 78) {
     verdict = 'must_read';
   } else if (score >= 55) {
@@ -475,10 +689,12 @@ export function analyzeItemHeuristically(
       upvotes,
       detectedFiles,
       securityReport,
-      isLikelyPrFluff
+      isLikelyPrFluff,
+      frontierLaunch,
+      benchmarkReview
     ),
     fitScenarios: buildFitScenarios(item, securityReport, isLikelyPrFluff),
-    tags: inferTags(item, meta, securityReport),
+    tags: inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview),
     securityReport,
     securitySummary: buildSecuritySummary(securityReport),
     modelName: 'heuristic-v1',
@@ -521,12 +737,20 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
   return (
     'You are Fathom, a rigorous staff-engineer signal verification analyst. ' +
     'Evaluate technical depth, real-world engineering leverage, and security hygiene. ' +
-    'Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, ' +
-    "funding/office press releases, or event-only recaps from AI lab blogs LOW (verdict 'skip', score < 45) " +
-    'when they lack concrete engineering substance. ' +
-    'Boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, ' +
+    'Scoring policy: ' +
+    '1) Major Frontier Model Launches & Core Platform Releases (OpenAI GPT/Codex/o-series, Anthropic Claude/Claude Code, ' +
+    'Google Gemini/DeepMind, DeepSeek, Qwen, Meta Llama — titles like "Introducing GPT-6.3 Astra", "Claude ...", ' +
+    '"DeepSeek-...", "Gemini ...") are HIGH-VALUE (verdict \'must_read\', score 82-96) for AI developers EVEN WHEN the RSS excerpt is brief; ' +
+    'NEVER dismiss a flagship model launch as marketing fluff just because the feed omitted the full blog text. ' +
+    '2) Hands-on Engineering Evaluations & Benchmarks (articles comparing concrete benchmarks like Terminal-Bench, SWE-bench, ' +
+    'or Artificial Analysis, cost-per-task, latency, API speed/limits, or real coding experiments from engineering blogs such as Simon Willison) ' +
+    "are HIGH-VALUE (verdict 'must_read', score 78-92). " +
+    '3) Also boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, ' +
     'Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers ' +
     "(verdict 'must_read', score >= 80). " +
+    "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
+    '("How <Company> and OpenAI..."), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements ' +
+    'from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. ' +
     languageInstruction +
     "Return ONLY valid JSON with keys: oneLiner (string), verdict ('must_read'|'skim'|'skip'), " +
     'score (int 0-100), highlights (array of 2-4 concise strings), fitScenarios (string), ' +
@@ -537,7 +761,7 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
 function buildUserPrompt(item: VerifiableItem, securityReport: SecurityReport): string {
   const rawExcerpt = item.rawContent || item.rawSummary || '';
   const excerpt = rawExcerpt.length > 4500 ? rawExcerpt.slice(0, 4500) : rawExcerpt;
-  return [
+  const lines = [
     `Title: ${item.title}`,
     `URL: ${item.canonicalUrl}`,
     `Content Type: ${item.contentType}`,
@@ -548,7 +772,13 @@ function buildUserPrompt(item: VerifiableItem, securityReport: SecurityReport): 
     `Summary: ${item.rawSummary ?? ''}`,
     'Content Excerpt:',
     excerpt,
-  ].join('\n');
+  ];
+  if (excerpt.length < 250) {
+    lines.push(
+      'Note: Feed excerpt is brief; evaluate importance using title, provenance, and URL without penalizing major model launches for short RSS teasers.'
+    );
+  }
+  return lines.join('\n');
 }
 
 function stripCodeFences(text: string): string {
@@ -616,13 +846,31 @@ export async function analyzeItem(
       typeof rawOneLiner === 'string' && rawOneLiner.trim() ? rawOneLiner.trim() : item.title;
 
     const rawVerdict = String(parsed.verdict ?? 'skim').toLowerCase();
-    const verdict: 'must_read' | 'skim' | 'skip' =
+    let verdict: 'must_read' | 'skim' | 'skip' =
       rawVerdict === 'must_read' || rawVerdict === 'skim' || rawVerdict === 'skip'
         ? rawVerdict
         : 'skim';
 
     const rawScore = toInt(parsed.score);
-    const score = Math.max(0, Math.min(100, rawScore || 65));
+    let score = Math.max(0, Math.min(100, rawScore || 65));
+
+    const highRisk = securityReport.risk_level === 'high';
+    if (!highRisk && isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance)) {
+      score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
+      verdict = 'must_read';
+    } else if (
+      !highRisk &&
+      isHandsOnBenchmarkReview(
+        item.title,
+        item.rawSummary,
+        item.rawContent,
+        item.canonicalUrl,
+        item.provenance
+      )
+    ) {
+      score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
+      verdict = 'must_read';
+    }
 
     const highlights = Array.isArray(parsed.highlights)
       ? parsed.highlights

@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   discoverFeedLinks,
+  enrichShortSignals,
   exportOpml,
+  extractArticleTextFromHtml,
+  MAX_ENRICHMENTS_PER_FEED,
   parseFeedMetadataAndItems,
   parseFeedXml,
   parseOpml,
@@ -23,6 +26,8 @@ import {
   analyzeItemHeuristically,
   buildSystemPrompt,
   extractInformativeSnippet,
+  isFrontierModelLaunch,
+  isHandsOnBenchmarkReview,
   normalizeAnalysisLanguage,
 } from '../src/analyzer/verifier';
 import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
@@ -651,5 +656,247 @@ describe('GitHub Releases prerelease noise filtering', () => {
     expect(parsed.map((s) => s.metadata.release_tag)).toEqual(['v2.0.0-rc.3', 'v1.8.0']);
     expect(parsed[0].metadata.prerelease).toBe(true);
     expect(parsed[1].metadata.prerelease).toBe(false);
+  });
+});
+
+describe('Short-RSS enrichment & frontier model / benchmark scoring safeguards', () => {
+  it('extracts clean <article> text, strips <script>/<nav>/<footer>, and degrades gracefully on empty/non-HTML input', async () => {
+    const html = `<!doctype html>
+      <html>
+        <head>
+          <meta name="description" content="Fallback description" />
+          <style>.hidden { display: none; }</style>
+        </head>
+        <body>
+          <header><nav>Home Pricing Docs Sign In</nav></header>
+          <article>
+            <h1>Introducing GPT-6.3 Astra</h1>
+            <script>window.__NEXT_DATA__ = { secret: true };</script>
+            <noscript>Enable JS</noscript>
+            <p>Today we are releasing GPT-6.3 Astra with a 25% API speed increase and 1/10 cost per task on Terminal-Bench 4.1.</p>
+            <p>Developers can access the model immediately via the Responses API.</p>
+          </article>
+          <footer>Copyright OpenAI Privacy Terms</footer>
+        </body>
+      </html>`;
+
+    const extracted = extractArticleTextFromHtml(html);
+    expect(extracted).toContain('Introducing GPT-6.3 Astra');
+    expect(extracted).toContain('25% API speed increase');
+    expect(extracted).toContain('Terminal-Bench 4.1');
+    expect(extracted).not.toContain('__NEXT_DATA__');
+    expect(extracted).not.toContain('Home Pricing Docs');
+    expect(extracted).not.toContain('Copyright OpenAI');
+    expect(extracted).not.toContain('Enable JS');
+
+    const fallbackHtml = `<html>
+      <head><meta property="og:description" content="Benchmark overview for coding agents." /></head>
+      <body>
+        <nav>Navigation links</nav>
+        <div class="post"><p>Concrete SWE-bench and latency findings.</p></div>
+      </body>
+    </html>`;
+    const fallbackText = extractArticleTextFromHtml(fallbackHtml);
+    expect(fallbackText).toContain('Benchmark overview for coding agents.');
+    expect(fallbackText).toContain('Concrete SWE-bench and latency findings.');
+    expect(fallbackText).not.toContain('Navigation links');
+
+    expect(extractArticleTextFromHtml('')).toBe('');
+    expect(extractArticleTextFromHtml('   ')).toBe('');
+    expect(extractArticleTextFromHtml(null)).toBe('');
+    expect(extractArticleTextFromHtml('{"error":"forbidden"}')).toBe('');
+    expect(extractArticleTextFromHtml('Plain text without any markup')).toBe('');
+
+    // Verify enrichShortSignals caps at MAX_ENRICHMENTS_PER_FEED and fails silently on errors
+    let fetchCalls = 0;
+    const shortSignals = Array.from({ length: 7 }, (_, i) => ({
+      canonicalUrl: `https://openai.com/index/post-${i + 1}`,
+      contentType: 'article',
+      provenance: 'official',
+      title: `Post ${i + 1}`,
+      author: 'OpenAI',
+      rawSummary: `Short teaser ${i + 1}`,
+      rawContent: `Short teaser ${i + 1}`,
+      metadata: { feed_format: 'rss' },
+      publishedAt: '2026-12-12T00:00:00.000Z',
+    }));
+
+    const enriched = await enrichShortSignals(shortSignals, async (url) => {
+      fetchCalls++;
+      if (url.endsWith('/post-2')) {
+        throw new Error('HTTP 403 Cloudflare block');
+      }
+      return `<article><p>Detailed technical benchmark analysis for ${url}. ${'Extra engineering detail. '.repeat(8)}</p></article>`;
+    });
+
+    expect(fetchCalls).toBe(MAX_ENRICHMENTS_PER_FEED);
+    expect(enriched[0].rawContent).toContain('Detailed technical benchmark analysis');
+    expect(enriched[0].rawSummary).toBe('Short teaser 1');
+    expect(enriched[0].metadata.content_enriched).toBe(true);
+    expect(enriched[1].rawContent).toBe('Short teaser 2');
+    expect(enriched[1].metadata.content_enriched).toBeUndefined();
+    expect(enriched[5].rawContent).toBe('Short teaser 6');
+    expect(enriched[6].rawContent).toBe('Short teaser 7');
+  });
+
+  it('scores Introducing GPT-6.3 Astra (78-char teaser) as must_read >= 84 in heuristic and mocked-LLM paths', async () => {
+    const cleanSec = scanSkillSecurity(null, '', false);
+    const astraLaunch = {
+      canonicalUrl: 'https://openai.com/index/introducing-gpt-6-3-astra',
+      contentType: 'article',
+      provenance: 'official',
+      title: 'Introducing GPT-6.3 Astra',
+      author: 'OpenAI',
+      rawSummary:
+        "We're introducing GPT-6.3 Astra, our new flagship model for your hardest work.",
+      rawContent:
+        "We're introducing GPT-6.3 Astra, our new flagship model for your hardest work.",
+      metadata: { feed_format: 'rss' },
+    };
+
+    expect(
+      isFrontierModelLaunch(astraLaunch.title, astraLaunch.canonicalUrl, astraLaunch.provenance)
+    ).toBe(true);
+
+    const heuristic = analyzeItemHeuristically(astraLaunch, cleanSec);
+    expect(heuristic.verdict).toBe('must_read');
+    expect(heuristic.score).toBeGreaterThanOrEqual(84);
+
+    // Mocked LLM returning false-skip (30/skip) on short RSS teaser -> safeguard must lift to >= 84 / must_read
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  oneLiner: 'OpenAI发布旗舰模型 GPT-6.3 Astra。',
+                  verdict: 'skip',
+                  score: 30,
+                  highlights: ['官方旗舰模型发布'],
+                  fitScenarios: 'AI 研发工程师',
+                  tags: ['openai', 'gpt'],
+                  securitySummary: '低风险',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const llmResult = await analyzeItem(astraLaunch, cleanSec, {
+        FATHOM_LLM_API_KEY: 'test-key',
+        FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
+        FATHOM_LLM_MODEL: 'gpt-4o-mini',
+      });
+      expect(llmResult.verdict).toBe('must_read');
+      expect(llmResult.score).toBeGreaterThanOrEqual(84);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('scores Simon Willison GPT-6.3 Astra benchmark writeup as must_read >= 78', async () => {
+    const cleanSec = scanSkillSecurity(null, '', false);
+    const simonPost = {
+      canonicalUrl: 'https://simonwillison.net/2026/Dec/11/gpt-6-3-astra',
+      contentType: 'article',
+      provenance: 'engineering_blog',
+      title: 'GPT-6.3 Astra',
+      author: 'Simon Willison',
+      rawSummary:
+        'Notes on GPT-6.3 Astra: Terminal-Bench 4.1 comparisons vs Gemini 4 Neon & Claude Fable 5.2, 1/10 cost per task, 25% API speed increase.',
+      rawContent:
+        'OpenAI released GPT-6.3 Astra today. On Terminal-Bench 4.1 it compares against Gemini 4 Neon and Claude Fable 5.2 at 1/10 cost per task with a 25% API speed increase. Artificial Analysis highlights token-cost tradeoffs across reasoning tokens.',
+      metadata: { feed_format: 'atom' },
+    };
+
+    expect(
+      isFrontierModelLaunch(simonPost.title, simonPost.canonicalUrl, simonPost.provenance)
+    ).toBe(false);
+    expect(
+      isHandsOnBenchmarkReview(
+        simonPost.title,
+        simonPost.rawSummary,
+        simonPost.rawContent,
+        simonPost.canonicalUrl,
+        simonPost.provenance
+      )
+    ).toBe(true);
+
+    const heuristic = analyzeItemHeuristically(simonPost, cleanSec);
+    expect(heuristic.verdict).toBe('must_read');
+    expect(heuristic.score).toBeGreaterThanOrEqual(78);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  oneLiner: '实测 GPT-6.3 Astra 在 Terminal-Bench 4.1 的性价比与 API 速度。',
+                  verdict: 'skim',
+                  score: 60,
+                  highlights: ['Terminal-Bench 4.1 对比', '单任务成本降至 1/10'],
+                  fitScenarios: '关注模型选型与推理成本的研发工程师',
+                  tags: ['benchmarks', 'llm'],
+                  securitySummary: '低风险',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const llmResult = await analyzeItem(simonPost, cleanSec, {
+        FATHOM_LLM_API_KEY: 'test-key',
+        FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
+        FATHOM_LLM_MODEL: 'gpt-4o-mini',
+      });
+      expect(llmResult.verdict).toBe('must_read');
+      expect(llmResult.score).toBeGreaterThanOrEqual(78);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps corporate customer stories like Mazda + OpenAI out of frontier launches and below 60', () => {
+    const cleanSec = scanSkillSecurity(null, '', false);
+    const mazdaStory = {
+      canonicalUrl: 'https://openai.com/index/how-mazda-and-openai-rethink-automotive-design',
+      contentType: 'article',
+      provenance: 'official',
+      title: 'How Mazda and OpenAI are rethinking automotive design with Astra',
+      author: 'OpenAI',
+      rawSummary:
+        'Mazda design teams are exploring new automotive styling workflows with OpenAI.',
+      rawContent:
+        'Mazda and OpenAI collaborate on automotive styling inspiration and enterprise design workshops.',
+      metadata: { feed_format: 'rss' },
+    };
+
+    expect(
+      isFrontierModelLaunch(mazdaStory.title, mazdaStory.canonicalUrl, mazdaStory.provenance)
+    ).toBe(false);
+    expect(
+      isHandsOnBenchmarkReview(
+        mazdaStory.title,
+        mazdaStory.rawSummary,
+        mazdaStory.rawContent,
+        mazdaStory.canonicalUrl,
+        mazdaStory.provenance
+      )
+    ).toBe(false);
+
+    const heuristic = analyzeItemHeuristically(mazdaStory, cleanSec);
+    expect(heuristic.verdict).not.toBe('must_read');
+    expect(heuristic.score).toBeLessThan(60);
   });
 });

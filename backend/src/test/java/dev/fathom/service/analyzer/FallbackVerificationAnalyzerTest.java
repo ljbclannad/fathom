@@ -6,7 +6,12 @@ import dev.fathom.entity.ItemAnalysisEntity;
 import dev.fathom.entity.ItemEntity;
 import dev.fathom.service.security.SkillSecurityScanner;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
+
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -236,5 +241,146 @@ class FallbackVerificationAnalyzerTest {
                 .contains("isolated git worktree sandboxes")
                 .contains("3x lower merge-conflict overhead")
                 .doesNotContain("img.shields.io");
+    }
+
+    @Test
+    void frontierModelLaunchWithBriefRssTeaserScoresMustReadInBothHeuristicAndMockedLlmPaths() {
+        ItemEntity astraLaunch = new ItemEntity();
+        astraLaunch.setId(7L);
+        astraLaunch.setCanonicalUrl("https://openai.com/index/introducing-gpt-6-3-astra/");
+        astraLaunch.setContentType("article");
+        astraLaunch.setProvenance("official");
+        astraLaunch.setTitle("Introducing GPT-6.3 Astra");
+        astraLaunch.setRawSummary("We're introducing GPT-6.3 Astra, our new flagship model for your hardest work.");
+        astraLaunch.setRawContent("We're introducing GPT-6.3 Astra, our new flagship model for your hardest work.");
+        astraLaunch.setMetadataJson(Map.of("feed_format", "rss"));
+
+        assertThat(VerificationAnalyzer.isFrontierModelLaunch(
+                astraLaunch.getTitle(), astraLaunch.getCanonicalUrl(), astraLaunch.getProvenance()
+        )).isTrue();
+
+        // 1) Heuristic fallback
+        VerificationAnalyzer fallbackAnalyzer = createFallbackAnalyzer();
+        ItemAnalysisEntity heuristicResult = fallbackAnalyzer.analyze(astraLaunch);
+        assertThat(heuristicResult.getVerdict()).isEqualTo("must_read");
+        assertThat(heuristicResult.getScore()).isGreaterThanOrEqualTo(84);
+
+        // 2) Mocked LLM returning a false-skip (30/skip) on the 78-char teaser -> safeguard must lift to >=84 / must_read
+        FathomProperties llmProps = new FathomProperties();
+        llmProps.getLlm().setApiKey("test-key");
+        llmProps.getLlm().setBaseUrl("https://llm.example.test/v1");
+        llmProps.getLlm().setModel("gpt-4o-mini");
+
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://llm.example.test/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {
+                          "choices": [
+                            {
+                              "message": {
+                                "content": "{\\"one_liner\\":\\"OpenAI发布新一代旗舰模型GPT-6.3 Astra。\\",\\"verdict\\":\\"skip\\",\\"score\\":30,\\"highlights\\":[\\"官方旗舰模型发布\\"],\\"fit_scenarios\\":\\"AI研发工程师\\",\\"tags\\":[\\"openai\\",\\"gpt\\"]}"
+                              }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        VerificationAnalyzer llmAnalyzer = new VerificationAnalyzer(
+                llmProps, builder.build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        ItemAnalysisEntity llmResult = llmAnalyzer.analyze(astraLaunch);
+
+        server.verify();
+        assertThat(llmResult.getModelName()).isEqualTo("gpt-4o-mini");
+        assertThat(llmResult.getVerdict()).isEqualTo("must_read");
+        assertThat(llmResult.getScore()).isGreaterThanOrEqualTo(84);
+    }
+
+    @Test
+    void handsOnBenchmarkWriteupFromEngineeringBlogScoresMustRead() {
+        ItemEntity simonPost = new ItemEntity();
+        simonPost.setId(8L);
+        simonPost.setCanonicalUrl("https://simonwillison.net/2026/Dec/11/gpt-6-3-astra/");
+        simonPost.setContentType("article");
+        simonPost.setProvenance("engineering_blog");
+        simonPost.setTitle("GPT-6.3 Astra");
+        simonPost.setAuthor("Simon Willison");
+        simonPost.setRawSummary("Notes on GPT-6.3 Astra: Terminal-Bench 4.1 results vs Gemini 4 Neon and Claude Fable 5.2, 1/10 cost per task, 25% API speed increase.");
+        simonPost.setRawContent(
+                "OpenAI released GPT-6.3 Astra today. On Terminal-Bench 4.1 it compares closely against Gemini 4 Neon and Claude Fable 5.2 " +
+                "at roughly 1/10 cost per task with a 25% API speed increase. Artificial Analysis highlights interesting token-cost tradeoffs across reasoning tokens."
+        );
+        simonPost.setMetadataJson(Map.of("feed_format", "atom"));
+
+        assertThat(VerificationAnalyzer.isFrontierModelLaunch(
+                simonPost.getTitle(), simonPost.getCanonicalUrl(), simonPost.getProvenance()
+        )).isFalse();
+        assertThat(VerificationAnalyzer.isHandsOnBenchmarkReview(
+                simonPost.getTitle(), simonPost.getRawSummary(), simonPost.getRawContent(),
+                simonPost.getCanonicalUrl(), simonPost.getProvenance()
+        )).isTrue();
+
+        // Heuristic fallback
+        VerificationAnalyzer fallbackAnalyzer = createFallbackAnalyzer();
+        ItemAnalysisEntity heuristicResult = fallbackAnalyzer.analyze(simonPost);
+        assertThat(heuristicResult.getVerdict()).isEqualTo("must_read");
+        assertThat(heuristicResult.getScore()).isGreaterThanOrEqualTo(78);
+
+        // Mocked LLM returning 60/skim -> safeguard lifts to >=78 / must_read
+        FathomProperties llmProps = new FathomProperties();
+        llmProps.getLlm().setApiKey("test-key");
+        llmProps.getLlm().setBaseUrl("https://llm.example.test/v1");
+        llmProps.getLlm().setModel("gpt-4o-mini");
+
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://llm.example.test/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {
+                          "choices": [
+                            {
+                              "message": {
+                                "content": "{\\"one_liner\\":\\"实测GPT-6.3 Astra在Terminal-Bench 4.1的性价比与API速度。\\",\\"verdict\\":\\"skim\\",\\"score\\":60,\\"highlights\\":[\\"Terminal-Bench 4.1对比\\",\\"单任务成本降至1/10\\"],\\"fit_scenarios\\":\\"关注模型选型与推理成本的研发工程师\\",\\"tags\\":[\\"benchmarks\\",\\"llm\\"]}"
+                              }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        VerificationAnalyzer llmAnalyzer = new VerificationAnalyzer(
+                llmProps, builder.build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        ItemAnalysisEntity llmResult = llmAnalyzer.analyze(simonPost);
+
+        server.verify();
+        assertThat(llmResult.getVerdict()).isEqualTo("must_read");
+        assertThat(llmResult.getScore()).isGreaterThanOrEqualTo(78);
+    }
+
+    @Test
+    void corporateCustomerStoryWithModelNameIsNotFrontierLaunchAndStaysLow() {
+        ItemEntity mazdaStory = new ItemEntity();
+        mazdaStory.setId(9L);
+        mazdaStory.setCanonicalUrl("https://openai.com/index/how-mazda-and-openai-rethink-automotive-design/");
+        mazdaStory.setContentType("article");
+        mazdaStory.setProvenance("official");
+        mazdaStory.setTitle("How Mazda and OpenAI are rethinking automotive design with Astra");
+        mazdaStory.setRawSummary("Mazda's design studio is exploring new automotive styling workflows with OpenAI.");
+        mazdaStory.setRawContent("Mazda and OpenAI collaborate on automotive styling inspiration and enterprise design workshops.");
+        mazdaStory.setMetadataJson(Map.of("feed_format", "rss"));
+
+        assertThat(VerificationAnalyzer.isFrontierModelLaunch(
+                mazdaStory.getTitle(), mazdaStory.getCanonicalUrl(), mazdaStory.getProvenance()
+        )).isFalse();
+        assertThat(VerificationAnalyzer.isHandsOnBenchmarkReview(
+                mazdaStory.getTitle(), mazdaStory.getRawSummary(), mazdaStory.getRawContent(),
+                mazdaStory.getCanonicalUrl(), mazdaStory.getProvenance()
+        )).isFalse();
+
+        VerificationAnalyzer fallbackAnalyzer = createFallbackAnalyzer();
+        ItemAnalysisEntity analysis = fallbackAnalyzer.analyze(mazdaStory);
+        assertThat(analysis.getVerdict()).isNotEqualTo("must_read");
+        assertThat(analysis.getScore()).isLessThan(60);
     }
 }

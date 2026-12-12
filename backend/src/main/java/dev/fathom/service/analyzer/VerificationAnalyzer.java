@@ -14,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -31,13 +32,84 @@ public class VerificationAnalyzer {
 
     private static final Logger log = LoggerFactory.getLogger(VerificationAnalyzer.class);
 
+    private static final int FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
+    private static final int BENCHMARK_REVIEW_MIN_SCORE = 78;
+
     private static final List<String> TECHNICAL_SIGNAL_MARKERS = List.of(
             "technical report", "system card", "model card", "architecture", "benchmark",
             "evals", "evaluation", "postmortem", "harness", "agent", "skill.md", "agent skill",
             "mcp", "sandbox", "context engineering", "inference", "kernel", "quantization",
             "fine-tuning", "reinforcement learning", "rlhf", "reasoning", "world model",
             "open weights", "open-weights", "arxiv", "ablation", "latency", "throughput",
-            "compiler", "migrating", "tool use", "memory", "transformer", "moe", "mixture-of-experts"
+            "compiler", "migrating", "tool use", "memory", "transformer", "moe", "mixture-of-experts",
+            "terminal-bench", "swe-bench", "artificial analysis", "cost per task", "cost-per-task",
+            "api speed", "tokens per second", "token cost"
+    );
+
+    private static final List<String> NAMED_BENCHMARK_MARKERS = List.of(
+            "terminal-bench", "swe-bench", "artificial analysis", "livebench",
+            "arc-agi", "gpqa", "humaneval", "aider polyglot"
+    );
+
+    private static final List<String> STRONG_EVAL_MARKERS = List.of(
+            "terminal-bench", "swe-bench", "artificial analysis", "cost per task", "cost-per-task",
+            "api speed", "benchmark", "evals", "tokens per second", "tokens/sec", "tok/s",
+            "livebench", "arc-agi", "gpqa", "humaneval"
+    );
+
+    private static final List<String> SUPPORTING_EVAL_MARKERS = List.of(
+            "tokens", "token cost", "per million", "latency", "throughput",
+            "evaluation", "speed increase", "cost comparison", "context window", "reasoning effort"
+    );
+
+    private static final List<String> FRONTIER_GITHUB_ORG_PREFIXES = List.of(
+            "/openai/", "/anthropics/", "/google-deepmind/", "/deepseek-ai/", "/qwenlm/", "/meta-llama/"
+    );
+
+    private static final Pattern CORPORATE_PR_TITLE_PATTERN = Pattern.compile(
+            "\\bhow\\b.*\\band\\s+(?:openai|anthropic|google|deepmind|meta|deepseek|qwen)\\b"
+                    + "|\\bpartners?\\s+with\\b"
+                    + "|\\bpartnerships?\\b"
+                    + "|\\bacquires?\\b"
+                    + "|\\bacquisition\\b"
+                    + "|\\bboard\\b"
+                    + "|\\bpolicy\\b(?!\\s+(?:gradient|optimization|learning|iteration|network|search|distillation))"
+                    + "|\\bfunding\\b"
+                    + "|\\bhiring\\b"
+                    + "|\\bcareers?\\b"
+                    + "|\\bautomotive\\b"
+                    + "|\\bretail\\b"
+                    + "|\\benterprise\\s+case\\s+study\\b"
+                    + "|\\bcustomer\\s+story\\b"
+                    + "|\\bcase\\s+study\\b"
+                    + "|\\binvesting\\s+in\\b"
+                    + "|\\bhonoring\\b"
+                    + "|\\bcelebrating\\b"
+                    + "|\\bsponsor(?:ing|ship)?\\b"
+                    + "|\\bphilanthrop\\w*\\b"
+                    + "|\\bnonprofit\\b"
+                    + "|\\bsummit\\b"
+                    + "|\\bfireside\\s+chat\\b"
+                    + "|\\bpress\\s+release\\b"
+                    + "|\\bwebinar\\b"
+                    + "|\\baward\\b"
+                    + "|\\bnew\\s+office\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern LAUNCH_VERB_PATTERN = Pattern.compile(
+            "\\b(?:introducing|announcing|releasing|launching|unveiling|meet)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern FRONTIER_MODEL_PATTERN = Pattern.compile(
+            "\\b(?:gpt[0-9a-z.-]*|claude|gemini|deepseek[0-9a-z.-]*|qwen[0-9a-z.-]*|llama[0-9a-z.-]*|codex|o[1-9](?:-[a-z0-9.]+)?)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern FLAGSHIP_ARTIFACT_PATTERN = Pattern.compile(
+            "\\b(?:flagship\\s+model|system\\s+card|technical\\s+report|model\\s+card)\\b",
+            Pattern.CASE_INSENSITIVE
     );
 
     private static final List<String> PR_FLUFF_MARKERS = List.of(
@@ -46,7 +118,7 @@ public class VerificationAnalyzer {
             "demo day", "summit", "conference recap", "expanding our office", "new office",
             "joins our board", "board of directors", "human rights", "philanthropy", "nonprofit",
             "climate and nature", "fireside chat", "press release", "customer story",
-            "pricing plan", "enterprise plan", "subscription plan", "try your", "webinar",
+            "case study", "pricing plan", "enterprise plan", "subscription plan", "try your", "webinar",
             "award", "welcomes our new"
     );
 
@@ -112,7 +184,17 @@ public class VerificationAnalyzer {
         int technicalMatches = countDistinctMatches(signalCorpus, TECHNICAL_SIGNAL_MARKERS);
         int prFluffMatches = countDistinctMatches(signalCorpus, PR_FLUFF_MARKERS);
         boolean hasPaperSignal = upvotes > 0 || meta.containsKey("arxivId");
-        boolean isLikelyPrFluff = prFluffMatches > 0 && technicalMatches == 0 && stars < 50 && upvotes < 15;
+        boolean highRisk = "high".equalsIgnoreCase(securityReport.getRiskLevel());
+        boolean frontierLaunch = isFrontierModelLaunch(item.getTitle(), item.getCanonicalUrl(), item.getProvenance());
+        boolean benchmarkReview = !frontierLaunch && isHandsOnBenchmarkReview(
+                item.getTitle(), item.getRawSummary(), item.getRawContent(), item.getCanonicalUrl(), item.getProvenance()
+        );
+        boolean corporatePrTitle = !frontierLaunch && isCorporatePrOrCustomerTitle(item.getTitle());
+        int effectivePrFluffMatches = prFluffMatches + (corporatePrTitle ? 1 : 0);
+        boolean isLikelyPrFluff = !frontierLaunch && !benchmarkReview
+                && effectivePrFluffMatches > 0
+                && (technicalMatches == 0 || (corporatePrTitle && technicalMatches <= 1))
+                && stars < 50 && upvotes < 15;
 
         int score = 58;
         if ("official".equalsIgnoreCase(item.getProvenance())) score += 16;
@@ -142,7 +224,7 @@ public class VerificationAnalyzer {
 
         if (isLikelyPrFluff) {
             score -= 34;
-        } else if (prFluffMatches > 0 && technicalMatches == 1 && stars < 50 && upvotes < 15) {
+        } else if (effectivePrFluffMatches > 0 && technicalMatches == 1 && stars < 50 && upvotes < 15) {
             score -= 16;
         }
 
@@ -154,17 +236,25 @@ public class VerificationAnalyzer {
             score += 4;
         }
 
-        if ("high".equalsIgnoreCase(securityReport.getRiskLevel())) {
+        if (highRisk) {
             score -= 18;
         } else if ("medium".equalsIgnoreCase(securityReport.getRiskLevel())) {
             score -= 6;
         }
 
+        if (!highRisk && frontierLaunch) {
+            score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
+        } else if (!highRisk && benchmarkReview) {
+            score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
+        }
+
         score = Math.max(15, Math.min(97, score));
 
         String verdict;
-        if ("high".equalsIgnoreCase(securityReport.getRiskLevel()) && score < 65) {
+        if (highRisk && score < 65) {
             verdict = "skip";
+        } else if (!highRisk && (frontierLaunch || benchmarkReview)) {
+            verdict = "must_read";
         } else if (score >= 78) {
             verdict = "must_read";
         } else if (score >= 55) {
@@ -174,8 +264,10 @@ public class VerificationAnalyzer {
         }
 
         String oneLiner = buildOneLiner(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport);
-        List<String> highlights = buildHighlights(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport, isLikelyPrFluff);
-        List<String> tags = inferTags(item, meta, securityReport);
+        List<String> highlights = buildHighlights(
+                item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport, isLikelyPrFluff, frontierLaunch, benchmarkReview
+        );
+        List<String> tags = inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview);
         String fitScenarios = buildFitScenarios(item, securityReport, isLikelyPrFluff);
 
         ItemAnalysisEntity analysis = new ItemAnalysisEntity();
@@ -231,8 +323,21 @@ public class VerificationAnalyzer {
         if (!Set.of("must_read", "skim", "skip").contains(rawVerdict)) {
             rawVerdict = "skim";
         }
-        analysis.setVerdict(rawVerdict);
         int score = Math.max(0, Math.min(100, parsed.path("score").asInt(65)));
+        boolean highRisk = "high".equalsIgnoreCase(securityReport.getRiskLevel());
+        if (!highRisk && isFrontierModelLaunch(item.getTitle(), item.getCanonicalUrl(), item.getProvenance())) {
+            score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
+            rawVerdict = "must_read";
+        } else if (!highRisk && isHandsOnBenchmarkReview(
+                item.getTitle(),
+                item.getRawSummary(),
+                item.getRawContent(),
+                item.getCanonicalUrl(),
+                item.getProvenance())) {
+            score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
+            rawVerdict = "must_read";
+        }
+        analysis.setVerdict(rawVerdict);
         analysis.setScore(score);
 
         List<String> highlights = new ArrayList<>();
@@ -295,15 +400,145 @@ public class VerificationAnalyzer {
         }
         return "You are Fathom, a rigorous staff-engineer signal verification analyst. " +
                 "Evaluate technical depth, real-world engineering leverage, and security hygiene. " +
-                "Scoring policy: score pure marketing, corporate PR, partnership/sponsorship/award announcements, " +
-                "funding/office press releases, or event-only recaps from AI lab blogs LOW (verdict 'skip', score < 45) " +
-                "when they lack concrete engineering substance. " +
-                "Boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, " +
-                "Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers " +
-                "(verdict 'must_read', score >= 80). " +
+                "Scoring policy: " +
+                "1) Major Frontier Model Launches & Core Platform Releases (OpenAI GPT/Codex/o-series, Anthropic Claude/Claude Code, " +
+                "Google Gemini/DeepMind, DeepSeek, Qwen, Meta Llama — titles like \"Introducing GPT-6.3 Astra\", \"Claude ...\", " +
+                "\"DeepSeek-...\", \"Gemini ...\") are HIGH-VALUE (verdict 'must_read', score 82-96) for AI developers EVEN WHEN the RSS excerpt is brief; " +
+                "NEVER dismiss a flagship model launch as marketing fluff just because the feed omitted the full blog text. " +
+                "2) Hands-on Engineering Evaluations & Benchmarks (articles comparing concrete benchmarks like Terminal-Bench, SWE-bench, " +
+                "or Artificial Analysis, cost-per-task, latency, API speed/limits, or real coding experiments from engineering blogs such as Simon Willison) " +
+                "are HIGH-VALUE (verdict 'must_read', score 78-92). " +
+                "3) Also boost genuine technical reports, System Cards, architecture deep-dives, postmortems, benchmarks/evals, " +
+                "Agent/Harness/Skill engineering posts, open-weight releases, and high-upvote research papers (verdict 'must_read', score >= 80). " +
+                "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
+                "(\"How <Company> and OpenAI...\"), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements " +
+                "from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. " +
                 languageInstruction +
                 "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
                 "score (int 0-100), highlights (array of 2-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+    }
+
+    public static boolean isCorporatePrOrCustomerTitle(String title) {
+        if (title == null || title.isBlank()) {
+            return false;
+        }
+        return CORPORATE_PR_TITLE_PATTERN.matcher(title).find();
+    }
+
+    public static boolean isFrontierModelLaunch(String title, String canonicalUrl, String provenance) {
+        if (title == null || title.isBlank()) {
+            return false;
+        }
+        boolean isOfficialLabSource = isFrontierLabUrl(canonicalUrl)
+                || "official".equalsIgnoreCase(provenance == null ? "" : provenance.trim());
+        if (!isOfficialLabSource) {
+            return false;
+        }
+        if (isCorporatePrOrCustomerTitle(title)) {
+            return false;
+        }
+        if (FLAGSHIP_ARTIFACT_PATTERN.matcher(title).find()) {
+            return true;
+        }
+        return LAUNCH_VERB_PATTERN.matcher(title).find() && FRONTIER_MODEL_PATTERN.matcher(title).find();
+    }
+
+    public static boolean isHandsOnBenchmarkReview(String title,
+                                                   String rawSummary,
+                                                   String rawContent,
+                                                   String canonicalUrl,
+                                                   String provenance) {
+        if (isCorporatePrOrCustomerTitle(title)) {
+            return false;
+        }
+        String contentSlice = rawContent == null ? "" : (rawContent.length() > 6000 ? rawContent.substring(0, 6000) : rawContent);
+        String corpus = ((title == null ? "" : title) + " "
+                + (rawSummary == null ? "" : rawSummary) + " "
+                + contentSlice).toLowerCase(Locale.ROOT);
+        if (corpus.isBlank()) {
+            return false;
+        }
+
+        int namedCount = countDistinctMatchesStatic(corpus, NAMED_BENCHMARK_MARKERS);
+        int strongCount = countDistinctMatchesStatic(corpus, STRONG_EVAL_MARKERS);
+        int supportingCount = countDistinctMatchesStatic(corpus, SUPPORTING_EVAL_MARKERS);
+        int totalCount = strongCount + supportingCount;
+
+        String prov = provenance == null ? "" : provenance.trim().toLowerCase(Locale.ROOT);
+        boolean isEngineeringSource = "engineering_blog".equals(prov)
+                || "official".equals(prov)
+                || isEngineeringBlogUrl(canonicalUrl);
+
+        if (isEngineeringSource && namedCount >= 1 && totalCount >= 2) {
+            return true;
+        }
+        if (strongCount >= 2 && totalCount >= 3) {
+            return true;
+        }
+        return isEngineeringSource && strongCount >= 1 && totalCount >= 3;
+    }
+
+    private static boolean isFrontierLabUrl(String canonicalUrl) {
+        if (canonicalUrl == null || canonicalUrl.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(canonicalUrl.trim());
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            if (host.isEmpty()) {
+                return false;
+            }
+            if (host.equals("openai.com") || host.endsWith(".openai.com")
+                    || host.equals("anthropic.com") || host.endsWith(".anthropic.com")
+                    || host.equals("deepmind.google") || host.endsWith(".deepmind.google")
+                    || host.equals("blog.google") || host.endsWith(".blog.google")
+                    || host.equals("ai.google.dev") || host.endsWith(".ai.google.dev")
+                    || host.equals("ai.meta.com") || host.equals("llama.com") || host.endsWith(".llama.com")
+                    || host.contains("deepseek")
+                    || host.contains("qwen")) {
+                return true;
+            }
+            if (host.equals("github.com") || host.endsWith(".github.com")) {
+                for (String prefix : FRONTIER_GITHUB_ORG_PREFIXES) {
+                    if (path.startsWith(prefix)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            String lower = canonicalUrl.toLowerCase(Locale.ROOT);
+            return lower.contains("openai.com")
+                    || lower.contains("anthropic.com")
+                    || lower.contains("deepmind.google")
+                    || lower.contains("blog.google")
+                    || lower.contains("deepseek")
+                    || lower.contains("qwen");
+        }
+    }
+
+    private static boolean isEngineeringBlogUrl(String canonicalUrl) {
+        if (canonicalUrl == null || canonicalUrl.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(canonicalUrl.trim());
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            return host.equals("simonwillison.net") || host.endsWith(".simonwillison.net");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int countDistinctMatchesStatic(String corpus, List<String> markers) {
+        int count = 0;
+        for (String marker : markers) {
+            if (corpus.contains(marker)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static String normalizeAnalysisLanguage(String language) {
@@ -319,6 +554,9 @@ public class VerificationAnalyzer {
         if (excerpt != null && excerpt.length() > 4500) {
             excerpt = excerpt.substring(0, 4500);
         }
+        String briefExcerptNote = (excerpt == null || excerpt.length() < 250)
+                ? "\nNote: Feed excerpt is brief; evaluate importance using title, provenance, and URL without penalizing major model launches for short RSS teasers."
+                : "";
         return """
                 Title: %s
                 URL: %s
@@ -329,7 +567,7 @@ public class VerificationAnalyzer {
                 Deterministic Security Scan: risk_level=%s, has_skill_md=%s, findings=%d
                 Summary: %s
                 Content Excerpt:
-                %s
+                %s%s
                 """.formatted(
                 item.getTitle(),
                 item.getCanonicalUrl(),
@@ -341,7 +579,8 @@ public class VerificationAnalyzer {
                 securityReport.isHasSkillMd(),
                 securityReport.getFindings().size(),
                 item.getRawSummary(),
-                excerpt == null ? "" : excerpt
+                excerpt == null ? "" : excerpt,
+                briefExcerptNote
         );
     }
 
@@ -484,9 +723,16 @@ public class VerificationAnalyzer {
                                          int upvotes,
                                          List<String> detectedFiles,
                                          SecurityReport securityReport,
-                                         boolean isLikelyPrFluff) {
+                                         boolean isLikelyPrFluff,
+                                         boolean frontierLaunch,
+                                         boolean benchmarkReview) {
         List<String> highlights = new ArrayList<>();
         highlights.add("Provenance classified as " + item.getProvenance() + " (" + item.getContentType() + ").");
+        if (frontierLaunch) {
+            highlights.add("Official frontier model launch or flagship release signal.");
+        } else if (benchmarkReview) {
+            highlights.add("Hands-on engineering evaluation with concrete benchmark, speed, or cost-per-task metrics.");
+        }
         if (stars > 0) {
             String lang = String.valueOf(meta.getOrDefault("language", "multi-language"));
             highlights.add(String.format("GitHub traction: %,d stars%s.",
@@ -519,7 +765,11 @@ public class VerificationAnalyzer {
         return highlights;
     }
 
-    private List<String> inferTags(ItemEntity item, Map<String, Object> meta, SecurityReport securityReport) {
+    private List<String> inferTags(ItemEntity item,
+                                   Map<String, Object> meta,
+                                   SecurityReport securityReport,
+                                   boolean frontierLaunch,
+                                   boolean benchmarkReview) {
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         if (item.getContentType() != null) tags.add(item.getContentType().toLowerCase(Locale.ROOT));
         String corpus = ((item.getTitle() == null ? "" : item.getTitle()) + " "
@@ -533,7 +783,8 @@ public class VerificationAnalyzer {
         if (corpus.contains("show hn")) tags.add("show-hn");
         if (corpus.contains("system card")) tags.add("system-card");
         if (corpus.contains("technical report")) tags.add("technical-report");
-        if (corpus.contains("benchmark")) tags.add("benchmarks");
+        if (corpus.contains("benchmark") || benchmarkReview) tags.add("benchmarks");
+        if (frontierLaunch) tags.add("model-launch");
         if (meta.containsKey("arxivId") || toInt(meta.get("upvotes")) > 0) tags.add("paper");
         if (securityReport.isHasSkillMd()) tags.add("skill-md");
         String lang = String.valueOf(meta.getOrDefault("language", "")).toLowerCase(Locale.ROOT).trim();
@@ -561,8 +812,8 @@ public class VerificationAnalyzer {
         String title = item.getTitle() != null ? item.getTitle() : "";
         String summary = item.getRawSummary() != null ? item.getRawSummary() : "";
         String content = item.getRawContent() != null ? item.getRawContent() : "";
-        if (content.length() > 1500) {
-            content = content.substring(0, 1500);
+        if (content.length() > 4500) {
+            content = content.substring(0, 4500);
         }
         return (title + " " + summary + " " + content).toLowerCase(Locale.ROOT);
     }
