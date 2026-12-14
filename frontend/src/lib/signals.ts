@@ -483,9 +483,11 @@ export function getCardFitScenario(item: ItemCard, maxLen = 140): string {
 }
 
 export type SourceBadgeKind =
+  | 'mcp'
+  | 'cli'
+  | 'research'
   | 'github'
   | 'hn'
-  | 'hf'
   | 'anthropic'
   | 'openai'
   | 'google'
@@ -501,25 +503,30 @@ export interface SourceBadgeMeta {
   label: string;
 }
 
+const LAB_MONOCHROME_CLASS =
+  'bg-zinc-900 text-zinc-50 ring-1 ring-zinc-900/15 dark:bg-zinc-100 dark:text-zinc-900 dark:ring-white/20';
+
 /**
- * Returns crisp 20px circular visual badge metadata for immediate source recognition.
+ * Returns crisp 20px circular visual badge metadata for immediate sub-source recognition.
  */
 export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
   const source = (item.sourceName || '').toLowerCase();
   const url = (item.canonicalUrl || '').toLowerCase();
+  const title = (item.title || '').toLowerCase();
   const author = (item.author || '').toLowerCase();
+  const tags = (item.analysis?.tags ?? []).map((t) => t.toLowerCase());
+  const meta = item.metadata ?? {};
 
+  // 1. Official AI Labs — clean monochrome brand monograms
   if (
     url.includes('anthropic.com') ||
     url.includes('github.com/anthropics/') ||
-    source.includes('anthropic') ||
-    source.includes('claude-code')
+    source.includes('anthropic')
   ) {
     return {
       kind: 'anthropic',
       monogram: 'A',
-      className:
-        'bg-orange-100 text-orange-800 ring-1 ring-orange-200/80 dark:bg-orange-950/80 dark:text-orange-300 dark:ring-orange-800/60',
+      className: LAB_MONOCHROME_CLASS,
       label: 'Anthropic',
     };
   }
@@ -532,8 +539,7 @@ export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
     return {
       kind: 'openai',
       monogram: 'O',
-      className:
-        'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-200/80 dark:bg-emerald-950/80 dark:text-emerald-300 dark:ring-emerald-800/60',
+      className: LAB_MONOCHROME_CLASS,
       label: 'OpenAI',
     };
   }
@@ -551,46 +557,56 @@ export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
     return {
       kind: 'google',
       monogram: 'G',
-      className:
-        'bg-sky-100 text-sky-800 ring-1 ring-sky-200/80 dark:bg-sky-950/80 dark:text-sky-300 dark:ring-sky-800/60',
-      label: 'Google',
-    };
-  }
-
-  if (url.includes('deepseek') || source.includes('deepseek')) {
-    return {
-      kind: 'deepseek',
-      monogram: 'D',
-      className:
-        'bg-indigo-100 text-indigo-800 ring-1 ring-indigo-200/80 dark:bg-indigo-950/80 dark:text-indigo-300 dark:ring-indigo-800/60',
-      label: 'DeepSeek',
-    };
-  }
-
-  if (url.includes('qwen') || source.includes('qwen')) {
-    return {
-      kind: 'qwen',
-      monogram: 'Q',
-      className:
-        'bg-violet-100 text-violet-800 ring-1 ring-violet-200/80 dark:bg-violet-950/80 dark:text-violet-300 dark:ring-violet-800/60',
-      label: 'Qwen',
+      className: LAB_MONOCHROME_CLASS,
+      label: 'Google DeepMind',
     };
   }
 
   if (
-    url.includes('huggingface.co') ||
-    source.includes('hugging face') ||
-    item.metadata?.source_type === 'hf_papers'
+    url.includes('deepseek.com') ||
+    url.includes('github.com/deepseek-ai/') ||
+    source.includes('deepseek')
   ) {
     return {
-      kind: 'hf',
-      monogram: 'HF',
-      className:
-        'bg-amber-100 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/80 dark:text-amber-300 dark:ring-amber-800/60',
-      label: 'Hugging Face',
+      kind: 'deepseek',
+      monogram: 'D',
+      className: LAB_MONOCHROME_CLASS,
+      label: 'DeepSeek',
     };
   }
 
+  if (
+    url.includes('qwenlm.github.io') ||
+    url.includes('github.com/qwenlm/') ||
+    source.includes('qwen')
+  ) {
+    return {
+      kind: 'qwen',
+      monogram: 'Q',
+      className: LAB_MONOCHROME_CLASS,
+      label: 'Qwen',
+    };
+  }
+
+  // 2. Papers / Hugging Face / Research — crisp violet circular badge with BookOpen icon
+  if (
+    url.includes('huggingface.co') ||
+    url.includes('arxiv.org') ||
+    source.includes('hugging face') ||
+    source.includes('daily papers') ||
+    meta.source_type === 'hf_papers' ||
+    typeof meta.arxivId === 'string'
+  ) {
+    return {
+      kind: 'research',
+      monogram: 'R',
+      className:
+        'bg-violet-100 text-violet-700 ring-1 ring-violet-200/80 dark:bg-violet-500/20 dark:text-violet-300 dark:ring-violet-400/30',
+      label: 'Research & Papers',
+    };
+  }
+
+  // 3. Show HN / Hacker News — crisp orange Y badge
   if (
     url.includes('news.ycombinator.com') ||
     source.includes('show hn') ||
@@ -605,16 +621,56 @@ export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
     };
   }
 
+  // 4. Lobsters — crisp rose/red L badge
   if (url.includes('lobste.rs') || source.includes('lobsters')) {
     return {
       kind: 'lobsters',
       monogram: 'L',
       className:
-        'bg-rose-100 text-rose-700 ring-1 ring-rose-200/80 dark:bg-rose-950/80 dark:text-rose-300 dark:ring-rose-800/60',
+        'bg-rose-100 text-rose-700 ring-1 ring-rose-200/80 dark:bg-rose-500/20 dark:text-rose-300 dark:ring-rose-400/30',
       label: 'Lobsters',
     };
   }
 
+  // 5. MCP Ecosystem sources — crisp indigo circular badge with Plug icon
+  if (
+    source.includes('mcp') ||
+    /\b(mcp|mcp-server|modelcontextprotocol)\b/i.test(title) ||
+    tags.some((t) => t === 'mcp' || t === 'mcp-server' || t === 'modelcontextprotocol')
+  ) {
+    return {
+      kind: 'mcp',
+      monogram: 'M',
+      className:
+        'bg-indigo-100 text-indigo-700 ring-1 ring-indigo-200/80 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-400/30',
+      label: 'MCP Ecosystem',
+    };
+  }
+
+  // 6. CLI / Worktree / Claude Code / TUI sources — crisp amber circular badge with Terminal icon
+  if (
+    source.includes('claude code') ||
+    source.includes('codex') ||
+    source.includes('worktree') ||
+    source.includes('tui') ||
+    source.includes('terminal') ||
+    /\b(cli|tui|terminal|worktree|claude code|codex|opencode|aider)\b/i.test(title) ||
+    tags.some((t) =>
+      /^(cli|tui|terminal|worktree|git-worktree|git-worktrees|claude-code|codex|codex-cli|opencode|aider)$/.test(
+        t
+      )
+    )
+  ) {
+    return {
+      kind: 'cli',
+      monogram: '>',
+      className:
+        'bg-amber-100 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-400/30',
+      label: 'CLI & Workspace',
+    };
+  }
+
+  // 7. General GitHub / OSS — crisp dark-zinc GitHub icon
   if (
     url.includes('github.com') ||
     source.startsWith('github') ||
@@ -625,11 +681,12 @@ export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
       kind: 'github',
       monogram: 'GH',
       className:
-        'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900',
+        'bg-zinc-800 text-zinc-50 ring-1 ring-zinc-900/10 dark:bg-zinc-200 dark:text-zinc-900 dark:ring-white/15',
       label: 'GitHub',
     };
   }
 
+  // 8. Independent blogs & web sources
   const labelSeed = (item.sourceName || author || extractDisplayDomain(item.canonicalUrl) || 'S').trim();
   const initial = (labelSeed.match(/[A-Za-z0-9\u4e00-\u9fff]/)?.[0] || 'S').toUpperCase();
   return {
@@ -643,9 +700,10 @@ export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
 
 export type SemanticCategoryKey =
   | 'model_launch'
-  | 'agent_sdk'
-  | 'paper_eval'
-  | 'release'
+  | 'mcp_ecosystem'
+  | 'cli_workspace'
+  | 'research_eval'
+  | 'agent_framework'
   | 'engineering';
 
 export interface SemanticCategory {
@@ -661,32 +719,38 @@ const SEMANTIC_CATEGORY_META: Record<
   model_launch: {
     labels: { 'zh-CN': '模型发布', en: 'Model Launch' },
     className:
-      'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
+      'border bg-sky-50 text-sky-700 border-sky-200/60 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/20',
   },
-  agent_sdk: {
-    labels: { 'zh-CN': 'Agent 与工具', en: 'Agent & SDK' },
+  mcp_ecosystem: {
+    labels: { 'zh-CN': 'MCP 生态', en: 'MCP' },
     className:
-      'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+      'border bg-indigo-50 text-indigo-700 border-indigo-200/60 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/20',
   },
-  paper_eval: {
-    labels: { 'zh-CN': '论文与评测', en: 'Paper & Eval' },
+  cli_workspace: {
+    labels: { 'zh-CN': 'CLI 与终端', en: 'CLI & TUI' },
     className:
-      'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300',
+      'border bg-amber-50 text-amber-700 border-amber-200/60 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/20',
   },
-  release: {
-    labels: { 'zh-CN': '版本动态', en: 'Release' },
+  research_eval: {
+    labels: { 'zh-CN': '论文与评测', en: 'Research' },
     className:
-      'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+      'border bg-violet-50 text-violet-700 border-violet-200/60 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/20',
+  },
+  agent_framework: {
+    labels: { 'zh-CN': '智能体框架', en: 'Agent' },
+    className:
+      'border bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/20',
   },
   engineering: {
     labels: { 'zh-CN': '工程与开源', en: 'Engineering' },
     className:
-      'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+      'border bg-zinc-100 text-zinc-700 border-zinc-200/70 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700/60',
   },
 };
 
 /**
- * Returns EXACTLY ONE soft pastel semantic category pill per card.
+ * Returns EXACTLY ONE soft pastel semantic category pill per card,
+ * evaluated in strict specificity order across 6 distinct categories.
  */
 export function getSemanticCategory(item: ItemCard, lang: Locale): SemanticCategory {
   const source = (item.sourceName || '').toLowerCase();
@@ -703,44 +767,84 @@ export function getSemanticCategory(item: ItemCard, lang: Locale): SemanticCateg
     typeof meta.tag_name === 'string' ||
     typeof meta.release_tag === 'string';
 
-  const isPaper =
-    url.includes('huggingface.co/papers') ||
-    url.includes('arxiv.org') ||
-    source.includes('daily papers') ||
-    typeof meta.arxivId === 'string' ||
-    tags.some((t) => /^(paper|papers|arxiv|benchmark|benchmarks|eval|evals|research)$/.test(t));
-
+  // 1. Model Launch — frontier model releases & official AI lab announcements
+  const isOfficialLab =
+    item.provenance === 'official' &&
+    /(openai|anthropic|deepmind|gemini|deepseek|qwen|google\s*(ai|research))/i.test(
+      `${source} ${url}`
+    );
   const isModelLaunch =
     !isRelease &&
-    ((item.provenance === 'official' &&
-      /\b(introducing|announcing|releasing|launch|gpt-?\d|claude\s*\d|gemini\s*\d|deepseek|qwen|llama|o[134]-|sonnet|opus|haiku|weights|checkpoint|model)\b/i.test(
-        title
-      )) ||
-      (/\b(gpt-?[45]|claude\s*[34]|gemini\s*[23]|deepseek-[rv]\d|qwen\s*[23]|llama\s*[34])\b/i.test(
+    (isOfficialLab ||
+      (/\b(openai|anthropic|deepmind|gemini|deepseek|qwen|gpt-?\d|claude\s*4|model\s+launch)\b/i.test(
         title
       ) &&
-        /\b(model|launch|release|introducing|weights|api|reasoning|frontier)\b/i.test(title)));
+        /\b(model|launch|introducing|announcing|releasing|open-weights|weights|checkpoint|diffusion|reasoning|frontier|api)\b/i.test(
+          `${title} ${tags.join(' ')}`
+        )));
 
-  const isAgentSdk =
-    contentType === 'agent' ||
-    contentType === 'skill' ||
-    contentType === 'harness' ||
-    item.packCode === 'ai_agent' ||
+  // 2. MCP Ecosystem
+  const isMcp =
+    source.includes('mcp') ||
+    /\b(mcp|mcp-server|modelcontextprotocol)\b/i.test(title) ||
     tags.some((t) =>
-      /^(agent|agents|mcp|skill|skills|cli|sdk|harness|claude-code|codex|worktree|coding-agent)$/.test(
+      /^(mcp|mcp-server|modelcontextprotocol|model-context-protocol)$/.test(t) ||
+      t.endsWith('-mcp') ||
+      t.startsWith('mcp-')
+    );
+
+  // 3. CLI & Workspace (CLI, TUI, terminal, worktree, workspace, Claude Code, Codex, desktop, releases)
+  const isCliWorkspace =
+    isRelease ||
+    /(claude\s*code|codex|worktree|workspaces|tuis?\b|terminal)/i.test(source) ||
+    /\b(cli|tui|terminal|worktree|worktrees|workspace|claude\s*code|codex|opencode|aider|desktop)\b/i.test(
+      title
+    ) ||
+    tags.some((t) =>
+      /^(cli|tui|terminal|worktree|worktrees|git-worktree|git-worktrees|workspace|claude-code|codex|codex-cli|opencode|aider|desktop|release)$/.test(
         t
       )
     );
 
+  // 4. Research & Eval
+  const isResearchEval =
+    url.includes('huggingface.co/papers') ||
+    url.includes('arxiv.org') ||
+    source.includes('daily papers') ||
+    meta.source_type === 'hf_papers' ||
+    typeof meta.arxivId === 'string' ||
+    /\b(paper|arxiv|benchmark|eval|evals|lean\s*4?|formal[- ]verification|theorem|research)\b/i.test(
+      title
+    ) ||
+    tags.some((t) =>
+      /^(paper|papers|arxiv|hf_papers|benchmark|benchmarks|eval|evals|lean|formal-verification|theorem|research)$/.test(
+        t
+      )
+    );
+
+  // 5. Agent Framework & Skills
+  const isAgentFramework =
+    contentType === 'agent' ||
+    contentType === 'skill' ||
+    contentType === 'harness' ||
+    /\b(agent|agents|harness|skill|skills|multi-agent|orchestrat\w*|subagent|memory|mem)\b/i.test(
+      title
+    ) ||
+    tags.some((t) =>
+      /(agent|harness|skill|multi-agent|orchestrat|subagent|memory|\bmem\b)/.test(t)
+    );
+
   let key: SemanticCategoryKey = 'engineering';
-  if (isPaper) {
-    key = 'paper_eval';
-  } else if (isRelease) {
-    key = 'release';
-  } else if (isModelLaunch) {
+  if (isModelLaunch) {
     key = 'model_launch';
-  } else if (isAgentSdk) {
-    key = 'agent_sdk';
+  } else if (isMcp) {
+    key = 'mcp_ecosystem';
+  } else if (isCliWorkspace) {
+    key = 'cli_workspace';
+  } else if (isResearchEval) {
+    key = 'research_eval';
+  } else if (isAgentFramework) {
+    key = 'agent_framework';
   }
 
   const metaEntry = SEMANTIC_CATEGORY_META[key];

@@ -56,11 +56,11 @@
 
 .dark {
   /* Authentic ui.shadcn.com (Dashboard / Mail Zinc) Dark Tokens — RGB triplets for Tailwind alpha */
-  --background: 17 17 20;          /* #111114 (240 10% 7.5%) */
+  --background: 17 17 20;          /* #111114 (240 6% 7.5%) — SidebarInset elevated canvas */
   --foreground: 250 250 250;
-  --card: 24 24 27;                /* #18181B (240 6% 10%) */
+  --card: 22 22 26;                /* #16161A (240 6% 9.5%) — elevated card surface */
   --card-foreground: 250 250 250;
-  --popover: 24 24 27;             /* #18181B */
+  --popover: 24 24 28;             /* #18181C */
   --popover-foreground: 250 250 250;
   --primary: 250 250 250;
   --primary-foreground: 24 24 27;
@@ -72,11 +72,11 @@
   --accent-foreground: 250 250 250;
   --destructive: 239 68 68;
   --destructive-foreground: 250 250 250;
-  --border: 44 44 48;              /* #2C2C30 (240 3.7% 18%) */
+  --border: 45 45 50;              /* #2D2D32 (240 4% 18%) */
   --input: 48 48 54;
   --ring: 113 113 122;
 
-  --sidebar: 9 9 11;               /* #09090B (240 10% 3.9%) */
+  --sidebar: 9 9 11;               /* #09090B (240 10% 3.9%) — outer recessed sidebar shell */
   --sidebar-foreground: 244 244 245;
   --sidebar-primary: 250 250 250;
   --sidebar-primary-foreground: 24 24 27;

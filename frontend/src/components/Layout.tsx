@@ -431,7 +431,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <RailNavItem
           icon={<Sparkles className="size-4 shrink-0" />}
           label={t('nav.mustRead')}
-          badge={isAuthenticated ? stats?.mustReadUnread : undefined}
+          badge={stats?.mustReadUnread && stats.mustReadUnread > 0 ? stats.mustReadUnread : undefined}
           badgeTone="green"
           active={isMustReadActive}
           collapsed={collapsed}
@@ -491,8 +491,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     className={cn(
                       'group flex items-center gap-1 rounded-md border px-1.5 py-1.5 text-[13px] transition-colors',
                       isPackActive
-                        ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
-                        : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                        ? 'border-border/60 bg-background font-medium text-foreground shadow-xs dark:border-zinc-700/60 dark:bg-zinc-800/75'
+                        : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
                     )}
                   >
                     <button
@@ -570,8 +570,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                               className={cn(
                                 'flex w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
                                 isFeedActive
-                                  ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
-                                  : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                                  ? 'border-border/60 bg-background font-medium text-foreground shadow-xs dark:border-zinc-700/60 dark:bg-zinc-800/75'
+                                  : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
                               )}
                             >
                               <span className="truncate">
@@ -633,6 +633,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 </Button>
               </>
             )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={toggleTheme}
+              className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+              title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
+              aria-label={t('theme.toggleAria')}
+            >
+              {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setShortcutsOpen(true)}
+              className="font-mono text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+              title={t('nav.shortcutsTitle')}
+              aria-label={t('nav.shortcutsAria')}
+            >
+              ?
+            </Button>
             {isAuthenticated && user ? (
               <Button
                 type="button"
@@ -731,14 +753,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-0.5">
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
                   onClick={() => void handleCopyCuratedRss()}
                   className={cn(
-                    'size-7 text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                    'size-7 text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
                     rssCopied &&
                       'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-400',
                   )}
@@ -748,17 +770,29 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
                 </Button>
 
-                {!isAuthenticated && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={toggleTheme}
+                  className="size-7 text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent"
+                  title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
+                  aria-label={t('theme.toggleAria')}
+                >
+                  {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+                </Button>
+
+                {!isMobile && (
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    onClick={openLoginModal}
-                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground"
-                    title={t('nav.adminLoginTitle')}
+                    size="icon-sm"
+                    onClick={() => setShortcutsOpen(true)}
+                    className="size-7 font-mono text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent"
+                    title={t('nav.shortcutsTitle')}
+                    aria-label={t('nav.shortcutsAria')}
                   >
-                    <LogIn className="size-3" />
-                    <span>{t('nav.signIn')}</span>
+                    ?
                   </Button>
                 )}
               </div>
@@ -802,7 +836,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Authentic shadcn SidebarInset Elevated Canvas */}
       <div
         className={cn(
-          'flex min-w-0 flex-1 flex-col overflow-clip bg-background lg:rounded-xl lg:border lg:border-border lg:shadow-xs',
+          'flex min-w-0 flex-1 flex-col overflow-clip bg-background lg:rounded-xl lg:border lg:border-border lg:shadow-xs dark:lg:border-zinc-800/95',
           isDesktopSplitViewport && 'xl:h-full xl:overflow-hidden',
         )}
       >
@@ -898,7 +932,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </div>
           )}
 
-          {/* Right: View Mode Switcher, Mark Read, 中/EN, Theme, ?, Account / Login */}
+          {/* Right: 3 Clean Groups — View Mode (+ Mark Read), 中/EN, Account / Login */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {isRadarRoute && (
               <>
@@ -961,33 +995,29 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             </Button>
 
-            {/* Light / Dark Theme */}
+            {/* Account Display / Sign In Button */}
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="icon-sm"
               onClick={toggleTheme}
-              className="size-9 text-muted-foreground hover:text-foreground md:size-8"
+              className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
               aria-label={t('theme.toggleAria')}
             >
               {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
             </Button>
-
-            {/* Keyboard Shortcuts (?) */}
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="icon-sm"
               onClick={() => setShortcutsOpen(true)}
-              className="hidden font-mono text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
+              className="font-mono text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               title={t('nav.shortcutsTitle')}
               aria-label={t('nav.shortcutsAria')}
             >
               ?
             </Button>
-
-            {/* Account Display / Sign In Button */}
             {isAuthenticated && user ? (
               <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-input bg-background pl-1.5 pr-1 text-xs shadow-xs dark:bg-input/30 md:h-8">
                 <UserAvatar user={user} size="sm" />
@@ -1137,8 +1167,8 @@ function RailNavItem({
         'group relative flex min-h-[36px] w-full items-center rounded-md border text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50 md:min-h-0',
         collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5',
         active
-          ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
-          : 'border-transparent font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground',
+          ? 'border-border/60 bg-background font-medium text-foreground shadow-xs dark:border-zinc-700/60 dark:bg-zinc-800/75'
+          : 'border-transparent font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
       )}
     >
       <span className="flex min-w-0 items-center gap-2.5">

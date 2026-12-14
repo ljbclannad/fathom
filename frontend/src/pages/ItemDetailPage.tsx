@@ -20,7 +20,6 @@ import {
   Languages,
   Link2,
   Loader2,
-  Lock,
   LogIn,
   MessageSquareText,
   RefreshCw,
@@ -574,7 +573,7 @@ export function ItemDetailPage() {
               {primaryTitle}
             </h1>
             {secondaryTitle && (
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground/80">
+              <p className="mt-1 line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground/80">
                 {secondaryTitle}
               </p>
             )}
@@ -945,54 +944,32 @@ export function ItemDetailPage() {
             )}
           </Card>
 
-          {/* Ask AI about this article/repo */}
-          <Card className="gap-3 py-5 shadow-xs">
-            <CardHeader className="block px-5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="size-4 text-foreground" />
-                  <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
-                    {t('detail.askAiTitle')}
-                  </CardTitle>
-                </div>
-                {qaHistory.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setQaHistory([])}
-                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    {t('detail.clearChat')}
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-
-            <CardContent className="px-5">
-              {!isAdmin ? (
-                <div className="rounded-md border border-border bg-muted/45 p-3.5 text-xs">
-                  <div className="flex items-start gap-2.5">
-                    <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                    <div className="space-y-2.5">
-                      <p className="leading-relaxed text-muted-foreground">
-                        {isAuthenticated ? t('detail.askAdminOnlyHint') : t('detail.askLoginHint')}
-                      </p>
-                      {!isAuthenticated && (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="xs"
-                          onClick={openLoginModal}
-                          className="px-3"
-                        >
-                          {t('nav.signIn')}
-                        </Button>
-                      )}
-                    </div>
+          {/* Ask AI about this article/repo (Admin only) */}
+          {isAdmin && (
+            <Card className="gap-3 py-5 shadow-xs">
+              <CardHeader className="block px-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="size-4 text-foreground" />
+                    <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                      {t('detail.askAiTitle')}
+                    </CardTitle>
                   </div>
+                  {qaHistory.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setQaHistory([])}
+                      className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      {t('detail.clearChat')}
+                    </Button>
+                  )}
                 </div>
-              ) : (
+              </CardHeader>
+
+              <CardContent className="px-5">
                 <div className="space-y-3">
                   {qaHistory.length > 0 ? (
                     <div className="fathom-scroll max-h-80 space-y-3 overflow-y-auto pr-1">
@@ -1080,9 +1057,9 @@ export function ItemDetailPage() {
                     </Button>
                   </form>
                 </div>
-              )}
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Skill & Security Report */}
           <Card className="gap-3 py-5 shadow-xs">

@@ -241,6 +241,9 @@ const zhCN = {
   'feed.openCanonicalTitle': '打开原文链接',
   'feed.compactScoreTitle': '评分：{score}/100',
   'feed.detailsCue': '详情 →',
+  'feed.readingCue': '阅读中',
+  'feed.viewCount': '共 {count} 条',
+  'feed.viewCountMore': '共 {count}+ 条',
   'feed.relatedReleases': '{count} 条相关版本',
   'feed.relatedReleasesSingle': '1 条相关版本',
   'feed.relatedItems': '{count} 条相关动态',
@@ -250,9 +253,10 @@ const zhCN = {
 
   // Semantic Category Pills (1 per card)
   'category.modelLaunch': '模型发布',
-  'category.agentSdk': 'Agent 与工具',
-  'category.paperEval': '论文与评测',
-  'category.release': '版本动态',
+  'category.mcp': 'MCP 生态',
+  'category.cliWorkspace': 'CLI 与终端',
+  'category.researchEval': '论文与评测',
+  'category.agentFramework': '智能体框架',
   'category.engineering': '工程与开源',
 
   // Bilingual AI Scorecard Controls
@@ -276,6 +280,8 @@ const zhCN = {
   'preview.quickAskPlaceholder': '向 AI 提问关于这篇文章的问题…',
   'preview.quickAskLoginHint': '站长登录后可在此直接向 AI 提问。',
   'preview.quickAskAdminOnly': '文章 AI 问答仅限站长账号使用。',
+  'preview.visitorFooterHint': 'GitHub 登录后可收藏文章、同步已读与记录个人笔记',
+  'preview.personalNotesBtn': '记笔记',
   'preview.securityFindingsCount': '检出 {count} 项安全提示，建议查看全屏详情',
 
   // Shortcuts Modal
@@ -764,6 +770,9 @@ const en: Record<TranslationKey, string> = {
   'feed.openCanonicalTitle': 'Open canonical source',
   'feed.compactScoreTitle': 'Score: {score}/100',
   'feed.detailsCue': 'Details →',
+  'feed.readingCue': 'Reading',
+  'feed.viewCount': '{count} items',
+  'feed.viewCountMore': '{count}+ items',
   'feed.relatedReleases': '{count} related',
   'feed.relatedReleasesSingle': '1 related',
   'feed.relatedItems': '{count} related',
@@ -773,9 +782,10 @@ const en: Record<TranslationKey, string> = {
 
   // Semantic Category Pills (1 per card)
   'category.modelLaunch': 'Model Launch',
-  'category.agentSdk': 'Agent & SDK',
-  'category.paperEval': 'Paper & Eval',
-  'category.release': 'Release',
+  'category.mcp': 'MCP',
+  'category.cliWorkspace': 'CLI & TUI',
+  'category.researchEval': 'Research',
+  'category.agentFramework': 'Agent',
   'category.engineering': 'Engineering',
 
   // Bilingual AI Scorecard Controls
@@ -800,6 +810,8 @@ const en: Record<TranslationKey, string> = {
   'preview.quickAskPlaceholder': 'Ask AI about this item…',
   'preview.quickAskLoginHint': 'Sign in as Admin to ask grounded AI questions here.',
   'preview.quickAskAdminOnly': 'Ask AI is available to Admin accounts only.',
+  'preview.visitorFooterHint': 'Sign in with GitHub to bookmark, sync read status & take personal notes',
+  'preview.personalNotesBtn': 'Notes',
   'preview.securityFindingsCount': '{count} security notice(s) found — inspect full report',
 
   // Shortcuts Modal

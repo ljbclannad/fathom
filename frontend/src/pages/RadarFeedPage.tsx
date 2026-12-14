@@ -240,13 +240,6 @@ export function RadarFeedPage() {
 
   const effectiveExcludeSkip = hideSkip && verdict !== 'skip';
 
-  const { data: stats } = useQuery({
-    queryKey: ['stats'],
-    queryFn: api.getStatsSummary,
-    staleTime: 15_000,
-    retry: 1,
-  });
-
   const { data: trendingTags = [] } = useQuery({
     queryKey: ['stats', 'tags', 7, 10],
     queryFn: () => api.getTrendingTags({ days: 7, limit: 10 }),
@@ -649,10 +642,6 @@ export function RadarFeedPage() {
     }
   };
 
-  const unreadCount = stats?.unreadItems ?? 0;
-  const mustReadUnread = stats?.mustReadUnread ?? 0;
-  const todayItems = stats?.todayItems ?? 0;
-
   const selectedItem: ItemCard | null = useMemo(() => {
     if (previewOverrideId !== null) {
       const override = items.find((i) => i.id === previewOverrideId);
@@ -708,16 +697,35 @@ export function RadarFeedPage() {
         )}
       </div>
 
-      {/* Single Slim, Quiet Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3 py-2 sm:px-4">
-        {/* Left: Segmented Time-Window Tabs + Quiet Muted Stats (xl only) + Active Tag Chip (only when active) */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+      {/* Single Slim, Quiet Control Bar (guaranteed 1 single row on mobile < 640px) */}
+      <div className="flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 px-3 py-2 sm:flex-wrap sm:gap-2 sm:px-4">
+        {/* Left: Compact Time-Window Select (< sm) | Segmented Time-Window Tabs (sm+) + Truthful View Count (xl+) + Active Tag Chip (sm+) */}
+        <div className="flex min-w-0 items-center gap-2 sm:flex-wrap sm:gap-2.5">
+          {/* Mobile (< 640px) Compact Time Window Select */}
+          <select
+            value={days}
+            onChange={(e) => {
+              const parsed = parseTimeWindow(e.target.value);
+              if (parsed) setTimeWindow(parsed);
+            }}
+            aria-label={t('feed.timeWindowAria')}
+            className="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs font-medium text-foreground shadow-xs outline-none transition-[color,box-shadow] hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50 sm:hidden"
+          >
+            {TIME_WINDOWS.map((win) => (
+              <option key={win.value} value={win.value}>
+                {t(win.labelKey)}
+              </option>
+            ))}
+          </select>
+
+          {/* Tablet / Desktop (sm+) Sleek 4-Option Segmented Tabs */}
           <Tabs
             value={days}
             onValueChange={(next) => {
               const parsed = parseTimeWindow(next);
               if (parsed) setTimeWindow(parsed);
             }}
+            className="hidden sm:block"
           >
             <TabsList
               className="h-8 border border-border/70 p-0.5 md:h-7"
@@ -735,46 +743,16 @@ export function RadarFeedPage() {
             </TabsList>
           </Tabs>
 
-          {/* Quiet Muted Inline Count (desktop xl only; click toggles must_read) */}
-          <button
-            type="button"
-            onClick={() => setVerdictFilter(verdict === 'must_read' ? 'all' : 'must_read')}
-            aria-pressed={verdict === 'must_read'}
-            title={
-              isAuthenticated && unreadCount > 0
-                ? `${t('hero.todayLabel')} ${todayItems} · ${t('hero.unreadLabel')} ${unreadCount} · ${t('hero.mustReadLabel')} ${mustReadUnread}`
-                : `${t('hero.todayLabel')} ${todayItems} · ${t('hero.mustReadLabel')} ${mustReadUnread}`
-            }
-            className={cn(
-              'hidden items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 xl:inline-flex',
-              verdict === 'must_read'
-                ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
-                : 'text-muted-foreground/80 hover:text-foreground',
-            )}
-          >
-            <span>
-              {t('hero.todayShort')}{' '}
-              <span className="font-mono tabular-nums text-foreground/80">{todayItems}</span>
+          {/* Truthful Quiet Current-View Count (desktop xl only) */}
+          {!isLoading && displaySignals.length > 0 && (
+            <span className="hidden items-center font-mono text-xs tabular-nums text-muted-foreground/85 xl:inline-flex">
+              {hasNextPage
+                ? t('feed.viewCountMore', { count: displaySignals.length })
+                : t('feed.viewCount', { count: displaySignals.length })}
             </span>
-            <span className="opacity-40" aria-hidden="true">
-              ·
-            </span>
-            <span>
-              {t('hero.mustReadShort')}{' '}
-              <span
-                className={cn(
-                  'font-mono tabular-nums',
-                  verdict === 'must_read'
-                    ? 'font-medium text-emerald-700 dark:text-emerald-300'
-                    : 'text-emerald-700/90 dark:text-emerald-400/90',
-                )}
-              >
-                {mustReadUnread}
-              </span>
-            </span>
-          </button>
+          )}
 
-          {/* Single Subtle Removable Active Tag Chip — ONLY rendered when a tag filter is active */}
+          {/* Single Subtle Removable Active Tag Chip on sm+ — ONLY rendered when a tag filter is active */}
           {activeTag && (
             <button
               type="button"
@@ -782,7 +760,7 @@ export function RadarFeedPage() {
               title={t('feed.clearTagTitle', { tag: activeTag })}
               className={cn(
                 badgeVariants({ variant: 'secondary' }),
-                'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
+                'hidden h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent sm:inline-flex',
               )}
             >
               <span>#{activeTag}</span>
@@ -792,7 +770,7 @@ export function RadarFeedPage() {
         </div>
 
         {/* Right: Admin Re-analyze + Sort Select + Filter Popover Button */}
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {isAdmin && (
             <Button
               type="button"
@@ -1094,9 +1072,27 @@ export function RadarFeedPage() {
         </div>
       </div>
 
-      {/* Super-slim Dismissible Newbie Quick Guide Bar */}
+      {/* Mobile Active Tag Strip (only rendered on < sm when a tag filter is active) */}
+      {activeTag && (
+        <div className="flex items-center gap-1.5 border-b border-border/70 px-3 py-1.5 sm:hidden">
+          <button
+            type="button"
+            onClick={() => setTagFilter(activeTag)}
+            title={t('feed.clearTagTitle', { tag: activeTag })}
+            className={cn(
+              badgeVariants({ variant: 'secondary' }),
+              'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
+            )}
+          >
+            <span>#{activeTag}</span>
+            <X className="size-3 text-muted-foreground" />
+          </button>
+        </div>
+      )}
+
+      {/* Super-slim Dismissible Newbie Quick Guide Bar (hidden on mobile < sm to maximize first-screen cards) */}
       {!guideDismissed && (
-        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[12px] text-muted-foreground sm:px-4">
+        <div className="hidden items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[12px] text-muted-foreground sm:flex sm:px-4">
           <div className="flex min-w-0 items-center gap-1.5">
             <Sparkles
               className="size-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
@@ -1186,7 +1182,7 @@ export function RadarFeedPage() {
 
       if (isSplitMode) {
         return (
-          <div className="space-y-2 bg-muted/20 p-2.5">
+          <div className="space-y-2 bg-muted/20 p-2.5 dark:bg-zinc-950/40">
             {[1, 2, 3, 4, 5].map((n) => (
               <div
                 key={n}
@@ -1208,7 +1204,7 @@ export function RadarFeedPage() {
       }
 
       return (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
           {[1, 2, 3, 4].map((n) => (
             <Card key={n} className="gap-2.5 px-4 py-3.5 shadow-none">
               <div className="flex items-center justify-between gap-3">
@@ -1295,7 +1291,7 @@ export function RadarFeedPage() {
         ) : (
           <div className="flex min-h-0 flex-1">
             {/* Left Feed List (~42% on xl, full width below xl): Calm 3-Tier Cards */}
-            <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/20 p-2.5 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
+            <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/20 p-2.5 dark:bg-zinc-950/40 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1394,7 +1390,7 @@ export function RadarFeedPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       {topControlChrome}
 
-      <div className="flex-1 bg-muted/20 p-4">
+      <div className="flex-1 bg-muted/20 p-4 dark:bg-zinc-950/40">
         <div
           className={cn(
             'mx-auto w-full space-y-4',
@@ -1430,7 +1426,7 @@ export function RadarFeedPage() {
               })}
             </Card>
           ) : (
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1694,15 +1690,15 @@ function SplitListRow({
       className={cn(
         'group relative cursor-pointer overflow-hidden rounded-xl border px-4 py-3.5 transition-colors',
         selected
-          ? 'border-border bg-accent/65 shadow-xs'
-          : 'border-border/65 bg-card hover:border-border hover:bg-accent/30',
+          ? 'border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
+          : 'border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700',
         showReadState && !selected && 'opacity-70',
       )}
     >
-      {/* Crisp 2px foreground left indicator when selected */}
+      {/* Crisp 3px rounded foreground left accent bar when selected */}
       {selected && (
         <span
-          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
+          className="absolute bottom-2 left-0.5 top-2 w-[3px] rounded-full bg-foreground"
           aria-hidden="true"
         />
       )}
@@ -1768,8 +1764,8 @@ function SplitListRow({
         </p>
       )}
 
-      {/* Quiet Bottom Anchor Row */}
-      <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+      {/* Quiet Bottom Anchor Row — mt-auto keeps footers aligned across every card row */}
+      <div className="mt-auto flex items-center justify-between gap-2 pt-3 text-[12px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-2">
           {olderReleasesCount > 0 ? (
             <MoreReleasesQuietButton
@@ -1794,13 +1790,33 @@ function SplitListRow({
           )}
         </div>
 
-        <Link
-          to={`/items/${item.id}`}
-          onClick={(e) => e.stopPropagation()}
-          className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
-        >
-          {t('feed.detailsCue')}
-        </Link>
+        {selected ? (
+          <>
+            <Link
+              to={`/items/${item.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="hidden shrink-0 items-center gap-1.5 font-medium text-foreground xl:inline-flex"
+            >
+              <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />
+              <span>{t('feed.readingCue')}</span>
+            </Link>
+            <Link
+              to={`/items/${item.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground xl:hidden"
+            >
+              {t('feed.detailsCue')}
+            </Link>
+          </>
+        ) : (
+          <Link
+            to={`/items/${item.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
+          >
+            {t('feed.detailsCue')}
+          </Link>
+        )}
       </div>
     </article>
   );
@@ -1848,16 +1864,16 @@ function CardSignalRow({
       role="article"
       onClick={onSelect}
       className={cn(
-        'relative justify-between gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-colors',
+        'relative flex h-full flex-col gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-colors',
         showReadState && !selected && 'opacity-70',
         selected
-          ? 'border-border bg-accent/65'
-          : 'border-border/65 bg-card hover:border-border hover:bg-accent/25',
+          ? 'border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
+          : 'border-border/70 bg-card hover:border-border hover:bg-accent/25 dark:border-zinc-800/90 dark:hover:border-zinc-700',
       )}
     >
       {selected && (
         <span
-          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
+          className="absolute bottom-2 left-0.5 top-2 w-[3px] rounded-full bg-foreground"
           aria-hidden="true"
         />
       )}
@@ -1922,8 +1938,8 @@ function CardSignalRow({
         )}
       </div>
 
-      {/* Quiet Bottom Anchor Row */}
-      <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+      {/* Quiet Bottom Anchor Row — mt-auto keeps footers aligned across every card row */}
+      <div className="mt-auto flex items-center justify-between gap-2 pt-3 text-[12px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-2">
           {olderReleases.length > 0 ? (
             <MoreReleasesQuietButton

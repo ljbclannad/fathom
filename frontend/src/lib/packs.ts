@@ -135,7 +135,24 @@ export function formatDateTime(iso?: string | null, locale: Locale = 'zh-CN'): s
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hh = pad(date.getHours());
+  const mm = pad(date.getMinutes());
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+
+  if (locale === 'zh-CN') {
+    if (sameYear) {
+      return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
+    }
+    return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${hh}:${mm}`;
+  }
+
+  const monthDay = date.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+  return `${monthDay}, ${hh}:${mm}`;
 }
 
 export function formatShortDate(iso?: string | null, locale: Locale = 'zh-CN'): string {

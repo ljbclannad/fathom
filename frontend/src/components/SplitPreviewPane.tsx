@@ -18,13 +18,14 @@ import {
   Languages,
   Link2,
   Loader2,
-  Lock,
+  LogIn,
   Maximize2,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
+  StickyNote,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -476,7 +477,7 @@ export function SplitPreviewPane({
                 </Link>
               </h2>
               {secondaryTitle && (
-                <p className="text-xs leading-relaxed text-muted-foreground/80">
+                <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground/80">
                   {secondaryTitle}
                 </p>
               )}
@@ -952,38 +953,19 @@ export function SplitPreviewPane({
         </div>
       </div>
 
-      {/* Anchored Quick Ask AI Footer */}
+      {/* Role-Aware Anchored Footer: Admin AI Q&A | User Personal Reading Bar | Visitor Sign-in Prompt */}
       <div className="shrink-0 border-t border-border bg-sidebar/70 px-5 py-2.5">
-        {qaError && (
-          <p
-            role="alert"
-            className="mb-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-          >
-            {qaError}
-          </p>
-        )}
-        {!isAdmin ? (
-          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <Lock className="size-3.5 shrink-0" />
-              <span>
-                {isAuthenticated ? t('preview.quickAskAdminOnly') : t('preview.quickAskLoginHint')}
-              </span>
-            </span>
-            {!isAuthenticated && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={openLoginModal}
-                className="shrink-0 px-2.5"
-              >
-                {t('nav.signIn')}
-              </Button>
-            )}
-          </div>
-        ) : (
+        {isAdmin ? (
           <div className="space-y-2">
+            {qaError && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+              >
+                {qaError}
+              </p>
+            )}
+
             {/* One-Click Quick AI Deep-Reading Presets */}
             <div className="fathom-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {askPresets.map((preset) => (
@@ -1028,6 +1010,72 @@ export function SplitPreviewPane({
                 )}
               </Button>
             </form>
+          </div>
+        ) : isAuthenticated ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant={item.note.isBookmarked ? 'default' : 'outline'}
+                size="xs"
+                onClick={() => onToggleBookmark(item)}
+                className="h-7 gap-1.5 px-2.5"
+                title={
+                  item.note.isBookmarked
+                    ? t('feed.removeBookmarkTitle')
+                    : t('feed.bookmarkToLibraryTitle')
+                }
+              >
+                <Bookmark
+                  className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
+                />
+                <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant={item.note.isRead ? 'secondary' : 'outline'}
+                size="xs"
+                onClick={() => onToggleRead(item)}
+                className="h-7 gap-1.5 px-2.5"
+                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+              >
+                {item.note.isRead ? (
+                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Circle className="size-3.5 text-muted-foreground" />
+                )}
+                <span>{item.note.isRead ? t('feed.read') : t('detail.markRead')}</span>
+              </Button>
+            </div>
+
+            <Link
+              to={`/items/${item.id}`}
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'xs' }),
+                'h-7 shrink-0 gap-1.5 px-2.5',
+              )}
+            >
+              <StickyNote className="size-3.5 text-muted-foreground" />
+              <span>{t('preview.personalNotesBtn')}</span>
+            </Link>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-2">
+              <Bookmark className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+              <span className="truncate">{t('preview.visitorFooterHint')}</span>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={openLoginModal}
+              className="h-7 shrink-0 gap-1 px-2.5 bg-background text-foreground hover:bg-accent"
+            >
+              <LogIn className="size-3" />
+              <span>{t('nav.signIn')}</span>
+            </Button>
           </div>
         )}
       </div>
