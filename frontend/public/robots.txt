@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /api/auth/
+Sitemap: https://radar.manbangbang.com/sitemap.xml

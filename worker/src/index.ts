@@ -4,6 +4,13 @@ import { HTTPException } from 'hono/http-exception';
 import { ensureDailyDigest } from './analyzer/qaAndDigest';
 import { attachUser, authRoutes } from './auth';
 import { cleanupOldSkipNoise, runFetchCycle } from './collectors/pipeline';
+import { getSql } from './db';
+import {
+  injectItemOgTags,
+  parsePositiveItemId,
+  queryItemForOg,
+  resolvePublicBaseUrl,
+} from './og';
 import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
 import { itemRoutes } from './routes/items';
@@ -130,6 +137,50 @@ app.all('/api/*', (c) =>
     404
   )
 );
+
+// Dynamic per-item Open Graph & Twitter Card injection for GET /items/:id
+app.get('/items/:id', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const itemId = parsePositiveItemId(c.req.param('id'));
+  if (itemId === null) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  let injectedHtml = baseHtml;
+  try {
+    const sql = getSql(c.env);
+    const item = await queryItemForOg(sql, itemId);
+    if (item) {
+      const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+      injectedHtml = injectItemOgTags(baseHtml, item, baseUrl);
+    }
+  } catch (err) {
+    console.warn(`[fathom-worker] Dynamic OG lookup failed for /items/${itemId}:`, err);
+  }
+
+  return new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+    },
+  });
+});
 
 // Serve static SPA assets & /mascot/* from Workers Static Assets binding
 app.all('*', async (c) => {
