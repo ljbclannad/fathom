@@ -3,22 +3,16 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownWideNarrow,
-  ArrowUp,
   Bookmark,
-  Check,
   CheckCircle2,
   ChevronDown,
   Circle,
   ExternalLink,
   EyeOff,
-  Flame,
-  Hash,
   Languages,
   Layers,
   Loader2,
-  Newspaper,
   RotateCcw,
-  Rss,
   Search,
   SlidersHorizontal,
   Star,
@@ -26,42 +20,29 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import {
+  formatCompactRelativeDate,
   formatDateTime,
-  formatRelativeDate,
   formatShortDate,
 } from '../lib/packs';
 import {
-  getCardFitScenario,
-  getCardHighlights,
+  formatCompactNumber,
+  formatShortSourceName,
   getCardSummary,
-  getDistinctTopHighlight,
   groupSignalItems,
   type DisplaySignal,
 } from '../lib/signals';
 import { cn } from '../lib/utils';
 import { useWorkbench } from '../lib/workbench';
 import type { ItemCard } from '../types';
-import {
-  ContentTypeBadge,
-  ProvenanceBadge,
-  ScoreDial,
-  SecurityBadge,
-  VerdictBadge,
-} from '../components/Badges';
 import { FathomMascot } from '../components/FathomMascot';
 import { SplitPreviewPane } from '../components/SplitPreviewPane';
 import {
-  Badge,
   badgeVariants,
   Button,
   buttonVariants,
   Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
   Input,
   Kbd,
   KbdGroup,
@@ -115,10 +96,24 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function getScoreVariant(score: number): 'success' | 'warning' | 'destructive' {
-  if (score >= 80) return 'success';
-  if (score >= 55) return 'warning';
-  return 'destructive';
+function ScorePill({ score, title }: { score: number; title: string }) {
+  const tone =
+    score >= 75
+      ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+      : score >= 55
+        ? 'bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'
+        : 'bg-muted text-muted-foreground';
+  return (
+    <span
+      title={title}
+      className={cn(
+        'inline-flex h-5 min-w-[26px] shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-semibold leading-none tabular-nums',
+        tone,
+      )}
+    >
+      {score}
+    </span>
+  );
 }
 
 const CONTENT_TYPES = ['skill', 'harness', 'agent', 'repo', 'article'] as const;
@@ -174,8 +169,6 @@ export function RadarFeedPage() {
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [rssCopied, setRssCopied] = useState(false);
-  const rssCopyTimerRef = useRef<number | null>(null);
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const itemRefs = useRef<Map<number, HTMLElement>>(new Map());
@@ -205,29 +198,6 @@ export function RadarFeedPage() {
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [filtersOpen]);
-
-  useEffect(() => {
-    return () => {
-      if (rssCopyTimerRef.current !== null) {
-        window.clearTimeout(rssCopyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopyCuratedRss = async () => {
-    const url = api.curatedFeedUrl(pack);
-    const ok = await copyTextToClipboard(url);
-    if (!ok) return;
-    setRssCopied(true);
-    setBannerMessage(t('rss.curatedCopiedNotice', { url }));
-    if (rssCopyTimerRef.current !== null) {
-      window.clearTimeout(rssCopyTimerRef.current);
-    }
-    rssCopyTimerRef.current = window.setTimeout(() => {
-      setRssCopied(false);
-      rssCopyTimerRef.current = null;
-    }, 2000);
-  };
 
   useEffect(() => {
     try {
@@ -618,6 +588,7 @@ export function RadarFeedPage() {
     (contentType !== 'all' ? 1 : 0) +
     (verdict !== 'all' ? 1 : 0) +
     (riskLevel !== 'all' ? 1 : 0) +
+    (activeTag.length > 0 ? 1 : 0) +
     (!hideSkip && verdict !== 'skip' ? 1 : 0) +
     (!groupReleases ? 1 : 0);
 
@@ -678,10 +649,9 @@ export function RadarFeedPage() {
 
   const isSplitMode = viewMode === 'split';
   const foldedCount = items.length - displaySignals.length;
-  const showTagsOrChipsStrip =
-    trendingTags.length > 0 || Boolean(activeTag) || activePopoverFilterCount > 0;
+  const visibleTrendingTags = trendingTags.slice(0, 10);
 
-  // Unified Single-Row shadcn Control Bar + Filter Popover + Slim Trending Tags Strip
+  // Unified Single Slim Control Bar + Filter Popover (with Trending Tags inside Popover)
   const topControlChrome = (
     <div className="shrink-0 bg-background">
       {/* Mobile Search + Unread Toggle (since top header hides search on < md) */}
@@ -714,10 +684,10 @@ export function RadarFeedPage() {
         )}
       </div>
 
-      {/* Single Clean Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-4">
-        {/* Left: Segmented Time-Window Tabs + Subtle Inline Pulse Stats Pill */}
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Single Slim, Quiet Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3 py-2 sm:px-4">
+        {/* Left: Segmented Time-Window Tabs + Quiet Muted Stats (xl only) + Active Tag Chip (only when active) */}
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <Tabs
             value={days}
             onValueChange={(next) => {
@@ -741,7 +711,7 @@ export function RadarFeedPage() {
             </TabsList>
           </Tabs>
 
-          {/* Compact Inline Stats Badge (clickable to toggle must_read) */}
+          {/* Quiet Muted Inline Count (desktop xl only; click toggles must_read) */}
           <button
             type="button"
             onClick={() => setVerdictFilter(verdict === 'must_read' ? 'all' : 'must_read')}
@@ -752,63 +722,49 @@ export function RadarFeedPage() {
                 : `${t('hero.todayLabel')} ${todayItems} · ${t('hero.mustReadLabel')} ${mustReadUnread}`
             }
             className={cn(
-              'hidden h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:inline-flex',
+              'hidden items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 xl:inline-flex',
               verdict === 'must_read'
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-300'
-                : 'border-border/80 bg-muted/50 text-muted-foreground hover:bg-accent hover:text-foreground',
+                ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+                : 'text-muted-foreground/80 hover:text-foreground',
             )}
           >
             <span>
               {t('hero.todayShort')}{' '}
-              <span className="font-mono font-semibold tabular-nums text-foreground">
-                {todayItems}
-              </span>
+              <span className="font-mono tabular-nums text-foreground/80">{todayItems}</span>
             </span>
             <span className="opacity-40" aria-hidden="true">
               ·
             </span>
-            <span
-              className={cn(
-                verdict === 'must_read'
-                  ? 'text-emerald-700 dark:text-emerald-300'
-                  : 'text-emerald-700 dark:text-emerald-400',
-              )}
-            >
+            <span>
               {t('hero.mustReadShort')}{' '}
-              <span className="font-mono font-semibold tabular-nums">{mustReadUnread}</span>
+              <span
+                className={cn(
+                  'font-mono tabular-nums',
+                  verdict === 'must_read'
+                    ? 'font-medium text-emerald-700 dark:text-emerald-300'
+                    : 'text-emerald-700/90 dark:text-emerald-400/90',
+                )}
+              >
+                {mustReadUnread}
+              </span>
             </span>
           </button>
 
-          {/* Compact Icon Actions: Daily Digest & Curated RSS */}
-          <div className="hidden items-center gap-1 md:flex">
-            <Link
-              to="/digest"
-              className={cn(
-                buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                'size-7 text-muted-foreground hover:text-foreground',
-              )}
-              title={t('hero.openDigest')}
-              aria-label={t('hero.openDigest')}
-            >
-              <Newspaper className="size-3.5" />
-            </Link>
-            <Button
+          {/* Single Subtle Removable Active Tag Chip — ONLY rendered when a tag filter is active */}
+          {activeTag && (
+            <button
               type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => void handleCopyCuratedRss()}
-              title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
-              aria-label={t('rss.curatedTitle')}
+              onClick={() => setTagFilter(activeTag)}
+              title={t('feed.clearTagTitle', { tag: activeTag })}
               className={cn(
-                'size-7',
-                rssCopied
-                  ? 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400'
-                  : 'text-muted-foreground hover:text-foreground',
+                badgeVariants({ variant: 'secondary' }),
+                'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
               )}
             >
-              {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
-            </Button>
-          </div>
+              <span>#{activeTag}</span>
+              <X className="size-3 text-muted-foreground" />
+            </button>
+          )}
         </div>
 
         {/* Right: Admin Re-analyze + Sort Select + Filter Popover Button */}
@@ -877,7 +833,7 @@ export function RadarFeedPage() {
               <div
                 role="dialog"
                 aria-label={t('feed.filtersToggle')}
-                className="absolute right-0 top-[calc(100%+6px)] z-40 w-[320px] max-w-[calc(100vw-1.5rem)] space-y-3.5 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-md"
+                className="fathom-scroll absolute right-0 top-[calc(100%+6px)] z-40 max-h-[min(80vh,560px)] w-[332px] max-w-[calc(100vw-1.5rem)] space-y-3.5 overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-md"
               >
                 {/* Content Type */}
                 <div className="space-y-2">
@@ -988,6 +944,63 @@ export function RadarFeedPage() {
                   </div>
                 </div>
 
+                {/* Trending Tags (7d) inside Popover */}
+                {(visibleTrendingTags.length > 0 || Boolean(activeTag)) && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t('feed.trendingTags')}
+                    </div>
+                    <div
+                      className="flex flex-wrap gap-1.5"
+                      role="group"
+                      aria-label={t('feed.trendingTagsAria')}
+                    >
+                      {activeTag && !activeTagInTrending && (
+                        <button
+                          type="button"
+                          onClick={() => setTagFilter(activeTag)}
+                          aria-pressed
+                          title={t('feed.clearTagTitle', { tag: activeTag })}
+                          className={cn(
+                            badgeVariants({ variant: 'default' }),
+                            'h-6 shrink-0 gap-1 rounded-full px-2 py-0 font-mono text-[11px] hover:bg-primary/90',
+                          )}
+                        >
+                          <span>#{activeTag}</span>
+                          <X className="size-2.5" />
+                        </button>
+                      )}
+                      {visibleTrendingTags.map(({ tag, count }) => {
+                        const isActive =
+                          Boolean(activeTag) && activeTag.toLowerCase() === tag.toLowerCase();
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setTagFilter(tag)}
+                            aria-pressed={isActive}
+                            title={
+                              isActive
+                                ? t('feed.clearTagTitle', { tag })
+                                : t('feed.filterByTagTitle', { tag })
+                            }
+                            className={cn(
+                              badgeVariants({ variant: isActive ? 'default' : 'outline' }),
+                              'h-6 shrink-0 gap-1 rounded-full px-2 py-0 font-mono text-[11px] transition-colors',
+                              isActive
+                                ? 'font-medium hover:bg-primary/90'
+                                : 'border-border/80 bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
+                            )}
+                          >
+                            <span>#{tag}</span>
+                            <span className="text-[10px] tabular-nums opacity-60">{count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <Separator />
 
                 {/* Display Switches */}
@@ -1056,139 +1069,6 @@ export function RadarFeedPage() {
           </div>
         </div>
       </div>
-
-      {/* Slim Horizontal Trending Tags + Active Filter Chips Strip (h-9) */}
-      {showTagsOrChipsStrip && (
-        <div
-          className="fathom-scroll flex h-9 items-center gap-1.5 overflow-x-auto border-b border-border bg-background px-3 sm:px-4"
-          role="group"
-          aria-label={t('feed.trendingTagsAria')}
-        >
-          {/* Active Dismissible Filter Chips */}
-          {activePopoverFilterCount > 0 && (
-            <>
-              {contentType !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setContentType('all')}
-                  className={cn(
-                    badgeVariants({ variant: 'default' }),
-                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
-                  )}
-                >
-                  <span>{t(`badge.type.${contentType as (typeof CONTENT_TYPES)[number]}`)}</span>
-                  <X className="size-2.5" />
-                </button>
-              )}
-              {verdict !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setVerdictFilter('all')}
-                  className={cn(
-                    badgeVariants({ variant: 'default' }),
-                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
-                  )}
-                >
-                  <span>{t(`badge.verdict.${verdict as (typeof VERDICTS)[number]}`)}</span>
-                  <X className="size-2.5" />
-                </button>
-              )}
-              {riskLevel !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setRiskLevel('all')}
-                  className={cn(
-                    badgeVariants({ variant: 'default' }),
-                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
-                  )}
-                >
-                  <span>{t(`badge.risk.${riskLevel as (typeof RISKS)[number]}`)}</span>
-                  <X className="size-2.5" />
-                </button>
-              )}
-              {!hideSkip && verdict !== 'skip' && (
-                <button
-                  type="button"
-                  onClick={() => setHideSkip(true)}
-                  className={cn(
-                    badgeVariants({ variant: 'secondary' }),
-                    'h-5 shrink-0 gap-1 rounded-full border border-border px-2 py-0 text-[11px] font-medium hover:bg-accent',
-                  )}
-                >
-                  <span>{t('feed.chipShowingSkip')}</span>
-                  <X className="size-2.5" />
-                </button>
-              )}
-              {!groupReleases && (
-                <button
-                  type="button"
-                  onClick={() => setGroupReleases(true)}
-                  className={cn(
-                    badgeVariants({ variant: 'secondary' }),
-                    'h-5 shrink-0 gap-1 rounded-full border border-border px-2 py-0 text-[11px] font-medium hover:bg-accent',
-                  )}
-                >
-                  <span>{t('feed.chipUnfoldedReleases')}</span>
-                  <X className="size-2.5" />
-                </button>
-              )}
-              {trendingTags.length > 0 && (
-                <Separator orientation="vertical" className="mx-0.5 h-3.5 shrink-0" />
-              )}
-            </>
-          )}
-
-          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
-            <Hash className="size-3" aria-hidden="true" />
-            <span>{t('feed.trendingTags')}</span>
-          </span>
-
-          {activeTag && !activeTagInTrending && (
-            <button
-              type="button"
-              onClick={() => setTagFilter(activeTag)}
-              aria-pressed
-              title={t('feed.clearTagTitle', { tag: activeTag })}
-              className={cn(
-                badgeVariants({ variant: 'default' }),
-                'h-5 shrink-0 gap-1 rounded-full px-2 py-0 font-mono text-[11px] hover:bg-primary/90',
-              )}
-            >
-              <span>#{activeTag}</span>
-              <X className="size-2.5" />
-            </button>
-          )}
-
-          {trendingTags.map(({ tag, count }) => {
-            const isActive =
-              Boolean(activeTag) && activeTag.toLowerCase() === tag.toLowerCase();
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setTagFilter(tag)}
-                aria-pressed={isActive}
-                title={
-                  isActive
-                    ? t('feed.clearTagTitle', { tag })
-                    : t('feed.filterByTagTitle', { tag })
-                }
-                className={cn(
-                  badgeVariants({ variant: isActive ? 'default' : 'outline' }),
-                  'h-5 shrink-0 rounded-full px-2 py-0 font-mono text-[11px] transition-colors',
-                  isActive
-                    ? 'font-medium hover:bg-primary/90'
-                    : 'border-border/80 bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
-                )}
-              >
-                <span>#{tag}</span>
-                <span className="text-[10px] tabular-nums opacity-60">{count}</span>
-                {isActive && <X className="size-2.5" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 
@@ -1248,11 +1128,10 @@ export function RadarFeedPage() {
           <Card className="gap-0 divide-y divide-border overflow-hidden py-0 shadow-xs">
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <div key={n} className="flex items-center gap-3 px-3.5 py-3">
-                <Skeleton className="h-5 w-14 shrink-0 rounded-md" />
-                <Skeleton className="h-5 w-8 shrink-0 rounded-md" />
+                <Skeleton className="h-5 w-7 shrink-0 rounded-md" />
                 <Skeleton className="h-4 flex-1" />
                 <Skeleton className="hidden h-3.5 w-24 shrink-0 md:block" />
-                <Skeleton className="hidden h-3.5 w-14 shrink-0 sm:block" />
+                <Skeleton className="hidden h-3.5 w-12 shrink-0 sm:block" />
               </div>
             ))}
           </Card>
@@ -1261,28 +1140,20 @@ export function RadarFeedPage() {
 
       if (isSplitMode) {
         return (
-          <div className="space-y-2 bg-muted/25 p-2.5">
+          <div className="space-y-2 bg-muted/20 p-2.5">
             {[1, 2, 3, 4, 5].map((n) => (
               <div
                 key={n}
-                className="space-y-2.5 rounded-lg border border-border bg-card p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                className="space-y-2 rounded-lg border border-border/60 bg-card px-4 py-3.5"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Skeleton className="h-3.5 w-24" />
-                    <Skeleton className="h-4 w-14 rounded-md" />
-                  </div>
-                  <Skeleton className="h-3 w-12" />
+                  <Skeleton className="h-3 w-36" />
+                  <Skeleton className="h-5 w-7 rounded-md" />
                 </div>
                 <Skeleton className="h-4 w-4/5" />
                 <div className="space-y-1.5">
                   <Skeleton className="h-3 w-full" />
                   <Skeleton className="h-3 w-5/6" />
-                </div>
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <Skeleton className="h-5 w-8 rounded-md" />
-                  <Skeleton className="h-5 w-14 rounded-md" />
-                  <Skeleton className="h-5 w-16 rounded-md" />
                 </div>
               </div>
             ))}
@@ -1291,32 +1162,17 @@ export function RadarFeedPage() {
       }
 
       return (
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {[1, 2, 3, 4].map((n) => (
-            <Card key={n} className="gap-3 p-4 shadow-xs">
-              <div className="flex items-start gap-3">
-                <Skeleton className="size-11 shrink-0 rounded-lg" />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex gap-1.5">
-                    <Skeleton className="h-5 w-14 rounded-md" />
-                    <Skeleton className="h-5 w-14 rounded-md" />
-                    <Skeleton className="h-5 w-16 rounded-md" />
-                  </div>
-                  <Skeleton className="h-4 w-5/6" />
-                </div>
+            <Card key={n} className="gap-2.5 px-4 py-3.5 shadow-none">
+              <div className="flex items-center justify-between gap-3">
+                <Skeleton className="h-3 w-40" />
+                <Skeleton className="h-5 w-7 rounded-md" />
               </div>
+              <Skeleton className="h-4 w-5/6" />
               <div className="space-y-1.5">
                 <Skeleton className="h-3.5 w-full" />
-                <Skeleton className="h-3.5 w-11/12" />
-                <Skeleton className="h-3.5 w-2/3" />
-              </div>
-              <Skeleton className="h-14 w-full rounded-md" />
-              <div className="flex items-center justify-between border-t border-border pt-2.5">
-                <Skeleton className="h-3.5 w-32" />
-                <div className="flex gap-1.5">
-                  <Skeleton className="h-7 w-16 rounded-md" />
-                  <Skeleton className="size-7 rounded-md" />
-                </div>
+                <Skeleton className="h-3.5 w-4/5" />
               </div>
             </Card>
           ))}
@@ -1392,8 +1248,8 @@ export function RadarFeedPage() {
           </div>
         ) : (
           <div className="flex min-h-0 flex-1">
-            {/* Left Feed List (~42% on xl, full width below xl): Spaced Rounded Inbox Cards */}
-            <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/25 p-2.5 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
+            {/* Left Feed List (~42% on xl, full width below xl): Calm 3-Tier Cards */}
+            <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/20 p-2.5 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1404,8 +1260,6 @@ export function RadarFeedPage() {
                       olderReleasesCount={olderReleases.length}
                       releasesExpanded={expanded}
                       onToggleReleases={() => toggleExpandedReleases(primary.id)}
-                      activeTag={activeTag}
-                      onTagClick={setTagFilter}
                       isAuthenticated={isAuthenticated}
                       selected={selectedItem?.id === primary.id}
                       onSelect={() => {
@@ -1530,7 +1384,7 @@ export function RadarFeedPage() {
               })}
             </Card>
           ) : (
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1541,8 +1395,6 @@ export function RadarFeedPage() {
                     olderReleases={olderReleases}
                     releasesExpanded={expanded}
                     onToggleReleases={() => toggleExpandedReleases(primary.id)}
-                    activeTag={activeTag}
-                    onTagClick={setTagFilter}
                     isAuthenticated={isAuthenticated}
                     selected={idx === selectedIndex}
                     onSelect={() => setSelectedIndex(idx)}
@@ -1600,7 +1452,7 @@ export function RadarFeedPage() {
   );
 }
 
-function MoreReleasesPill({
+function MoreReleasesQuietButton({
   count,
   expanded,
   onClick,
@@ -1613,10 +1465,8 @@ function MoreReleasesPill({
   if (count <= 0) return null;
 
   return (
-    <Button
+    <button
       type="button"
-      variant={expanded ? 'secondary' : 'outline'}
-      size="xs"
       onClick={(e) => {
         e.stopPropagation();
         onClick();
@@ -1626,20 +1476,21 @@ function MoreReleasesPill({
         expanded ? t('feed.moreReleasesCollapseAria') : t('feed.moreReleasesExpandAria')
       }
       className={cn(
-        'h-5 gap-1 px-1.5 text-[11px] leading-none',
+        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         expanded
-          ? 'border border-primary/40 text-foreground'
-          : 'text-muted-foreground hover:text-foreground',
+          ? 'bg-muted font-medium text-foreground'
+          : 'text-muted-foreground/80 hover:bg-muted/70 hover:text-foreground',
       )}
     >
-      <Layers className="size-3 shrink-0" />
-      <span>
-        {count === 1 ? t('feed.moreReleasesSingle') : t('feed.moreReleases', { count })}
+      <span className="tabular-nums">
+        {count === 1
+          ? t('feed.moreReleasesCompactSingle')
+          : t('feed.moreReleasesCompact', { count })}
       </span>
       <ChevronDown
         className={cn('size-3 shrink-0 transition-transform', expanded && 'rotate-180')}
       />
-    </Button>
+    </button>
   );
 }
 
@@ -1656,22 +1507,23 @@ function FoldedReleasesDrawer({
   onSelectSplitRelease?: (item: ItemCard) => void;
   onOpenRelease?: (item: ItemCard) => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
 
   const containerClass =
     mode === 'cards'
-      ? 'mt-2.5 divide-y divide-border/70 overflow-hidden rounded-md border border-border bg-muted/40'
+      ? 'mt-2.5 divide-y divide-border/70 overflow-hidden rounded-md border border-border/70 bg-muted/35'
       : mode === 'split'
-        ? 'mt-1.5 divide-y divide-border/70 overflow-hidden rounded-lg border border-border/80 bg-card/90 shadow-xs'
-        : 'divide-y divide-border/70 border-t border-border/70 bg-muted/35 pl-7';
+        ? 'mt-1.5 divide-y divide-border/70 overflow-hidden rounded-lg border border-border/70 bg-card/90'
+        : 'divide-y divide-border/70 border-t border-border/70 bg-muted/30 pl-7';
 
   return (
     <div className={containerClass}>
       {releases.map((rel) => {
-        const relScore = typeof rel.analysis?.score === 'number' ? rel.analysis.score : 0;
+        const relScore = typeof rel.analysis?.score === 'number' ? Math.round(rel.analysis.score) : 0;
         const relSummary = getCardSummary(rel, 120);
         const relTime =
-          formatRelativeDate(rel.publishedAt, locale) || formatShortDate(rel.publishedAt, locale);
+          formatCompactRelativeDate(rel.publishedAt, locale) ||
+          formatShortDate(rel.publishedAt, locale);
 
         if (mode === 'split' && onSelectSplitRelease) {
           const isSelected = selectedItemId === rel.id;
@@ -1688,22 +1540,17 @@ function FoldedReleasesDrawer({
                 onOpenRelease?.(rel);
               }}
               className={cn(
-                'relative flex w-full items-start gap-2 px-3 py-2 text-left transition-colors',
-                isSelected ? 'bg-accent' : 'hover:bg-accent/60',
+                'relative flex w-full items-start gap-2.5 px-3.5 py-2 text-left transition-colors',
+                isSelected ? 'bg-accent/70' : 'hover:bg-accent/40',
               )}
             >
               {isSelected && (
                 <span
-                  className="absolute bottom-0 left-0 top-0 w-[2px] bg-primary"
+                  className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
                   aria-hidden="true"
                 />
               )}
-              <Badge
-                variant={getScoreVariant(relScore)}
-                className="mt-0.5 h-4 shrink-0 px-1 py-0 font-mono text-[10px] font-semibold leading-none tabular-nums"
-              >
-                {relScore}
-              </Badge>
+              <ScorePill score={relScore} title={t('feed.compactScoreTitle', { score: relScore })} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="truncate text-xs font-medium text-foreground">{rel.title}</span>
@@ -1730,14 +1577,9 @@ function FoldedReleasesDrawer({
             key={rel.id}
             to={`/items/${rel.id}`}
             onClick={(e) => e.stopPropagation()}
-            className="flex items-center gap-2.5 px-3 py-2 text-xs transition-colors hover:bg-accent/70"
+            className="flex items-center gap-2.5 px-3 py-2 text-xs transition-colors hover:bg-accent/50"
           >
-            <Badge
-              variant={getScoreVariant(relScore)}
-              className="h-4 shrink-0 px-1 py-0 font-mono text-[10px] font-semibold leading-none tabular-nums"
-            >
-              {relScore}
-            </Badge>
+            <ScorePill score={relScore} title={t('feed.compactScoreTitle', { score: relScore })} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
                 <span className="truncate font-medium text-foreground">{rel.title}</span>
@@ -1767,8 +1609,6 @@ function SplitListRow({
   olderReleasesCount,
   releasesExpanded,
   onToggleReleases,
-  activeTag,
-  onTagClick,
   isAuthenticated,
   selected,
   onSelect,
@@ -1779,8 +1619,6 @@ function SplitListRow({
   olderReleasesCount: number;
   releasesExpanded: boolean;
   onToggleReleases: () => void;
-  activeTag: string;
-  onTagClick: (tag: string) => void;
   isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -1788,14 +1626,14 @@ function SplitListRow({
   setRef: (el: HTMLElement | null) => void;
 }) {
   const { locale, t } = useI18n();
-  const score = typeof item.analysis?.score === 'number' ? item.analysis.score : 0;
-  const security = item.analysis?.securityReport;
+  const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
-  const hfUpvotes = typeof item.metadata?.upvotes === 'number' ? item.metadata.upvotes : null;
   const showReadState = isAuthenticated && item.note.isRead;
-  const summary = getCardSummary(item, 200);
-  const topHighlight = getDistinctTopHighlight(item, summary);
-  const tags = item.analysis?.tags?.slice(0, 3) ?? [];
+  const summary = getCardSummary(item, 180);
+  const shortSource = formatShortSourceName(item.sourceName);
+  const compactTime =
+    formatCompactRelativeDate(item.publishedAt, locale) ||
+    formatShortDate(item.publishedAt, locale);
 
   return (
     <article
@@ -1803,143 +1641,95 @@ function SplitListRow({
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'group relative cursor-pointer overflow-hidden rounded-lg border p-3.5 transition-colors',
+        'group relative cursor-pointer overflow-hidden rounded-lg border px-4 py-3.5 transition-colors',
         selected
-          ? 'border-foreground/25 bg-accent shadow-xs ring-1 ring-foreground/10'
-          : 'border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-accent/50',
-        showReadState && !selected && 'opacity-75',
+          ? 'border-border/80 bg-accent/70'
+          : 'border-border/60 bg-card hover:border-border/80 hover:bg-accent/35',
+        showReadState && !selected && 'opacity-70',
       )}
     >
-      {/* Crisp 3px left primary bar when selected */}
+      {/* Crisp 2px foreground left indicator when selected */}
       {selected && (
         <span
-          className="absolute bottom-0 left-0 top-0 w-[3px] bg-primary"
+          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
           aria-hidden="true"
         />
       )}
 
-      {/* Top Metadata Row: Unread dot + Source + Provenance + Time */}
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <div className="flex min-w-0 items-center gap-2">
-          {isAuthenticated && (
+      {/* Layer 1: Quiet Top Meta Row */}
+      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isAuthenticated && !item.note.isRead && (
             <span
-              className={cn(
-                'size-1.5 shrink-0 rounded-full',
-                item.note.isRead ? 'bg-transparent' : 'bg-primary',
-              )}
-              title={item.note.isRead ? t('feed.read') : t('feed.unread')}
+              className="size-1.5 shrink-0 rounded-full bg-foreground/75"
+              title={t('feed.unread')}
             />
           )}
-          <span className="truncate font-medium text-foreground/85">{item.sourceName}</span>
-          <ProvenanceBadge provenance={item.provenance} />
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {isAuthenticated && item.note.isBookmarked && (
-            <Bookmark className="size-3 fill-current text-foreground" aria-label={t('feed.saved')} />
-          )}
+          <span className="truncate font-medium text-muted-foreground" title={item.sourceName}>
+            {shortSource}
+          </span>
+          <span className="shrink-0 opacity-45" aria-hidden="true">
+            ·
+          </span>
           <time
             dateTime={item.publishedAt}
             title={formatDateTime(item.publishedAt, locale)}
-            className="font-mono tabular-nums"
+            className="shrink-0 tabular-nums"
           >
-            {formatRelativeDate(item.publishedAt, locale) ||
-              formatShortDate(item.publishedAt, locale)}
+            {compactTime}
           </time>
+          {stars !== null && stars > 0 && (
+            <>
+              <span className="shrink-0 opacity-45" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+                title={t('detail.stars', { count: stars.toLocaleString() })}
+              >
+                <Star className="size-2.5" aria-hidden="true" />
+                <span>{formatCompactNumber(stars)}</span>
+              </span>
+            </>
+          )}
+          {isAuthenticated && item.note.isBookmarked && (
+            <Bookmark
+              className="size-2.5 shrink-0 fill-current text-foreground/70"
+              aria-label={t('feed.saved')}
+            />
+          )}
         </div>
+
+        <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
       </div>
 
-      {/* Title */}
+      {/* Layer 2: Clear Title */}
       <h3
         className={cn(
           'mt-1.5 line-clamp-2 text-[14px] leading-snug tracking-tight',
-          showReadState ? 'font-medium text-foreground/85' : 'font-semibold text-foreground',
+          showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
         )}
       >
         {item.title}
       </h3>
 
-      {/* Crisp 2-line Summary */}
+      {/* Layer 3: One Clean Summary */}
       {summary && (
-        <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-foreground/80">
+        <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
           {summary}
         </p>
       )}
 
-      {/* Distinct Top Highlight Snippet */}
-      {topHighlight && (
-        <div className="mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
-          <span
-            className="mt-1.5 size-1.5 shrink-0 rounded-full bg-foreground/45"
-            aria-hidden="true"
-          />
-          <span className="line-clamp-1">{topHighlight}</span>
-        </div>
-      )}
-
-      {/* Bottom Pill Strip: Score + Verdict + Risk + Clickable #tags + Folded Releases + Metrics */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <Badge
-          variant={getScoreVariant(score)}
-          className="h-5 px-1.5 py-0 font-mono text-[11px] font-semibold leading-none tabular-nums"
-          title={t('feed.compactScoreTitle', { score })}
-        >
-          {score}
-        </Badge>
-        <VerdictBadge verdict={item.analysis?.verdict} />
-        {security && (security.risk_level !== 'low' || security.has_skill_md) && (
-          <SecurityBadge riskLevel={security.risk_level} hasSkillMd={security.has_skill_md} />
-        )}
-
-        {tags.map((tag) => {
-          const isActive = Boolean(activeTag) && activeTag.toLowerCase() === tag.toLowerCase();
-          return (
-            <button
-              key={tag}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onTagClick(tag);
-              }}
-              aria-pressed={isActive}
-              title={
-                isActive
-                  ? t('feed.clearTagTitle', { tag })
-                  : t('feed.filterByTagTitle', { tag })
-              }
-              className={cn(
-                badgeVariants({ variant: isActive ? 'default' : 'outline' }),
-                'h-5 px-1.5 py-0 font-mono text-[10.5px] leading-none transition-colors',
-                !isActive &&
-                  'bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
-              )}
-            >
-              #{tag}
-            </button>
-          );
-        })}
-
-        {olderReleasesCount > 0 && (
-          <MoreReleasesPill
+      {/* Quiet Folded Releases Indicator (only when folded items exist) */}
+      {olderReleasesCount > 0 && (
+        <div className="mt-2">
+          <MoreReleasesQuietButton
             count={olderReleasesCount}
             expanded={releasesExpanded}
             onClick={onToggleReleases}
           />
-        )}
-
-        {stars !== null && stars > 0 && (
-          <span className="ml-auto inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-            <Star className="size-3" />
-            {stars.toLocaleString()}
-          </span>
-        )}
-        {hfUpvotes !== null && hfUpvotes > 0 && (
-          <span className="ml-auto inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-            <ArrowUp className="size-3" />
-            {hfUpvotes}
-          </span>
-        )}
-      </div>
+        </div>
+      )}
     </article>
   );
 }
@@ -1949,8 +1739,6 @@ function CardSignalRow({
   olderReleases,
   releasesExpanded,
   onToggleReleases,
-  activeTag,
-  onTagClick,
   isAuthenticated,
   selected,
   onSelect,
@@ -1962,8 +1750,6 @@ function CardSignalRow({
   olderReleases: ItemCard[];
   releasesExpanded: boolean;
   onToggleReleases: () => void;
-  activeTag: string;
-  onTagClick: (tag: string) => void;
   isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -1972,14 +1758,13 @@ function CardSignalRow({
   onToggleRead: () => void;
 }) {
   const { locale, t } = useI18n();
+  const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
-  const hnPoints = typeof item.metadata?.hn_points === 'number' ? item.metadata.hn_points : null;
-  const hfUpvotes = typeof item.metadata?.upvotes === 'number' ? item.metadata.upvotes : null;
-  const security = item.analysis?.securityReport;
-  const summary = getCardSummary(item, 260);
-  const highlights = getCardHighlights(item, 2);
-  const fitScenario = getCardFitScenario(item, 140);
-  const tags = item.analysis?.tags?.slice(0, 4) ?? [];
+  const summary = getCardSummary(item, 200);
+  const shortSource = formatShortSourceName(item.sourceName);
+  const compactTime =
+    formatCompactRelativeDate(item.publishedAt, locale) ||
+    formatShortDate(item.publishedAt, locale);
   const showReadState = isAuthenticated && item.note.isRead;
 
   return (
@@ -1988,157 +1773,89 @@ function CardSignalRow({
       role="article"
       onClick={onSelect}
       className={cn(
-        'relative justify-between gap-3.5 rounded-xl p-4 shadow-xs transition-[border-color,box-shadow] sm:p-5',
-        showReadState && 'opacity-75',
+        'relative justify-between gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-colors',
+        showReadState && !selected && 'opacity-70',
         selected
-          ? 'border-foreground/30 ring-1 ring-foreground/15'
-          : 'hover:border-foreground/20 hover:shadow-sm',
+          ? 'border-border/80 bg-accent/70'
+          : 'border-border/65 bg-card hover:border-border hover:bg-accent/25',
       )}
     >
-      {/* Subtle unread indicator bar */}
-      {isAuthenticated && !item.note.isRead && (
+      {selected && (
         <span
-          className="absolute bottom-4 left-0 top-4 w-[2px] rounded-r bg-primary"
+          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
           aria-hidden="true"
         />
       )}
 
-      <div className="space-y-2.5">
-        <CardHeader className="block p-0">
-          <div className="flex items-start gap-3">
-            <ScoreDial score={item.analysis?.score} />
-
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <VerdictBadge verdict={item.analysis?.verdict} />
-                <ContentTypeBadge type={item.contentType} />
-                <ProvenanceBadge provenance={item.provenance} />
-                {security && (security.risk_level !== 'low' || security.has_skill_md) && (
-                  <SecurityBadge
-                    riskLevel={security.risk_level}
-                    hasSkillMd={security.has_skill_md}
-                  />
-                )}
-              </div>
-
-              <Link
-                to={`/items/${item.id}`}
-                className={cn(
-                  'fathom-link block text-[15px] leading-snug tracking-tight',
-                  showReadState
-                    ? 'font-medium text-foreground/90'
-                    : 'font-semibold text-foreground',
-                )}
-              >
-                {item.title}
-              </Link>
-            </div>
-          </div>
-        </CardHeader>
-
-        <CardContent className="space-y-2.5 p-0">
-          {/* Compelling 2-3 Line Summary */}
-          {summary && (
-            <p className="line-clamp-3 text-[13px] leading-relaxed text-foreground/85">{summary}</p>
-          )}
-
-          {/* Top 2 Engineering Highlights in subtle tinted box */}
-          {highlights.length > 0 && (
-            <ul className="space-y-1.5 rounded-md border border-border/70 bg-muted/45 px-3 py-2 text-xs leading-relaxed text-foreground/85">
-              {highlights.map((h, i) => (
-                <li key={i} className="flex items-start gap-2">
-                  <span
-                    className="mt-1.5 size-1.5 shrink-0 rounded-full bg-foreground/45"
-                    aria-hidden="true"
-                  />
-                  <span className="line-clamp-2">{h}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {/* Fit Scenario One-Liner */}
-          {fitScenario && (
-            <p className="line-clamp-1 text-[11.5px] leading-snug text-muted-foreground">
-              <span className="font-medium text-foreground/80">
-                {t('detail.fitScenarios')}
-                {locale === 'zh-CN' ? '：' : ': '}
-              </span>
-              {fitScenario}
-            </p>
-          )}
-
-          {/* Clickable #tag Pills */}
-          {tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {tags.map((tag) => {
-                const isActive =
-                  Boolean(activeTag) && activeTag.toLowerCase() === tag.toLowerCase();
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onTagClick(tag);
-                    }}
-                    aria-pressed={isActive}
-                    title={
-                      isActive
-                        ? t('feed.clearTagTitle', { tag })
-                        : t('feed.filterByTagTitle', { tag })
-                    }
-                    className={cn(
-                      badgeVariants({ variant: isActive ? 'default' : 'secondary' }),
-                      'h-5 border-border/70 px-1.5 py-0 font-mono text-[11px] leading-none transition-colors',
-                      !isActive &&
-                        'font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
-                    )}
-                  >
-                    #{tag}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </div>
-
-      {/* Footer Metadata, Folded Releases & Quick Actions */}
-      <CardFooter className="block p-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-            <span className="max-w-[160px] truncate font-medium text-foreground">
-              {item.sourceName}
+      <div>
+        {/* Layer 1: Quiet Top Meta Row */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {isAuthenticated && !item.note.isRead && (
+              <span
+                className="size-1.5 shrink-0 rounded-full bg-foreground/75"
+                title={t('feed.unread')}
+              />
+            )}
+            <span className="truncate font-medium text-muted-foreground" title={item.sourceName}>
+              {shortSource}
+            </span>
+            <span className="shrink-0 opacity-45" aria-hidden="true">
+              ·
             </span>
             <time
               dateTime={item.publishedAt}
               title={formatDateTime(item.publishedAt, locale)}
-              className="font-mono text-[11px] tabular-nums"
+              className="shrink-0 tabular-nums"
             >
-              {formatRelativeDate(item.publishedAt, locale) ||
-                formatShortDate(item.publishedAt, locale)}
+              {compactTime}
             </time>
             {stars !== null && stars > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums">
-                <Star className="size-3" />
-                {stars.toLocaleString()}
-              </span>
+              <>
+                <span className="shrink-0 opacity-45" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+                  title={t('detail.stars', { count: stars.toLocaleString() })}
+                >
+                  <Star className="size-2.5" aria-hidden="true" />
+                  <span>{formatCompactNumber(stars)}</span>
+                </span>
+              </>
             )}
-            {hnPoints !== null && hnPoints > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums">
-                <Flame className="size-3" />
-                {t('feed.hnPoints', { points: hnPoints })}
-              </span>
+          </div>
+
+          <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
+        </div>
+
+        {/* Layer 2: Clear Title */}
+        <h3 className="mt-1.5">
+          <Link
+            to={`/items/${item.id}`}
+            className={cn(
+              'fathom-link line-clamp-2 text-[14px] leading-snug tracking-tight',
+              showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
             )}
-            {hfUpvotes !== null && hfUpvotes > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums">
-                <ArrowUp className="size-3" />
-                {hfUpvotes}
-              </span>
-            )}
+          >
+            {item.title}
+          </Link>
+        </h3>
+
+        {/* Layer 3: One Clean Summary */}
+        {summary && (
+          <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
+            {summary}
+          </p>
+        )}
+      </div>
+
+      {/* Quiet Optional Footer: only when folded releases exist or authenticated */}
+      {(olderReleases.length > 0 || isAuthenticated) && (
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <div>
             {olderReleases.length > 0 && (
-              <MoreReleasesPill
+              <MoreReleasesQuietButton
                 count={olderReleases.length}
                 expanded={releasesExpanded}
                 onClick={onToggleReleases}
@@ -2146,72 +1863,58 @@ function CardSignalRow({
             )}
           </div>
 
-          <div className="flex items-center gap-1">
-            {isAuthenticated && (
-              <>
-                <Button
-                  type="button"
-                  variant={item.note.isBookmarked ? 'default' : 'outline'}
-                  size="xs"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleBookmark();
-                  }}
-                  className={cn(
-                    !item.note.isBookmarked && 'text-muted-foreground hover:text-foreground',
-                  )}
-                  title={
-                    item.note.isBookmarked
-                      ? t('feed.removeBookmarkTitle')
-                      : t('feed.bookmarkToLibraryTitle')
-                  }
-                >
-                  <Bookmark
-                    className={cn('size-3', item.note.isBookmarked && 'fill-current')}
-                  />
-                  <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
-                </Button>
+          {isAuthenticated && (
+            <div className="flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBookmark();
+                }}
+                className={cn(
+                  'size-6',
+                  item.note.isBookmarked
+                    ? 'text-foreground'
+                    : 'text-muted-foreground/70 hover:text-foreground',
+                )}
+                title={
+                  item.note.isBookmarked
+                    ? t('feed.removeBookmarkTitle')
+                    : t('feed.bookmarkToLibraryTitle')
+                }
+              >
+                <Bookmark
+                  className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
+                />
+              </Button>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleRead();
-                  }}
-                  className="size-7 text-muted-foreground hover:text-foreground"
-                  title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-                >
-                  {item.note.isRead ? (
-                    <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Circle className="size-3.5" />
-                  )}
-                </Button>
-              </>
-            )}
-
-            <a
-              href={item.canonicalUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className={cn(
-                buttonVariants({ variant: 'outline', size: 'icon-sm' }),
-                'size-7 text-muted-foreground hover:text-foreground',
-              )}
-              title={t('feed.openCanonicalTitle')}
-            >
-              <ExternalLink className="size-3.5" />
-            </a>
-          </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleRead();
+                }}
+                className="size-6 text-muted-foreground/70 hover:text-foreground"
+                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+              >
+                {item.note.isRead ? (
+                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Circle className="size-3.5" />
+                )}
+              </Button>
+            </div>
+          )}
         </div>
+      )}
 
-        {releasesExpanded && olderReleases.length > 0 && (
-          <FoldedReleasesDrawer releases={olderReleases} mode="cards" />
-        )}
-      </CardFooter>
+      {releasesExpanded && olderReleases.length > 0 && (
+        <FoldedReleasesDrawer releases={olderReleases} mode="cards" />
+      )}
     </Card>
   );
 }
@@ -2240,46 +1943,46 @@ function CompactSignalRow({
   onToggleRead: () => void;
 }) {
   const { locale, t } = useI18n();
-  const score = typeof item.analysis?.score === 'number' ? item.analysis.score : 0;
+  const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const showReadState = isAuthenticated && item.note.isRead;
-  const summary = getCardSummary(item, 160);
+  const summary = getCardSummary(item, 140);
+  const shortSource = formatShortSourceName(item.sourceName);
+  const compactTime =
+    formatCompactRelativeDate(item.publishedAt, locale) ||
+    formatShortDate(item.publishedAt, locale);
 
   return (
     <article
       ref={setRef}
       onClick={onSelect}
       className={cn(
-        'group flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-colors',
+        'group relative flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-colors',
         showReadState && 'opacity-70',
-        selected ? 'bg-accent/70 ring-1 ring-inset ring-primary' : 'hover:bg-muted/45',
+        selected ? 'bg-accent/70' : 'hover:bg-muted/45',
       )}
     >
+      {selected && (
+        <span
+          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
+          aria-hidden="true"
+        />
+      )}
+
       {/* Unread Dot */}
       {isAuthenticated && (
         <span
           className={cn(
             'size-1.5 shrink-0 rounded-full',
-            item.note.isRead ? 'bg-transparent' : 'bg-primary',
+            item.note.isRead ? 'bg-transparent' : 'bg-foreground/75',
           )}
           title={item.note.isRead ? t('feed.read') : t('feed.unread')}
         />
       )}
 
-      {/* Verdict Pill */}
-      <div className="hidden shrink-0 sm:block">
-        <VerdictBadge verdict={item.analysis?.verdict} />
-      </div>
+      {/* Score Only — zero badge spam */}
+      <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
 
-      {/* Compact Score */}
-      <Badge
-        variant={getScoreVariant(score)}
-        className="h-5 w-8 shrink-0 justify-center px-0 py-0 font-mono text-[11px] font-semibold leading-none tabular-nums"
-        title={t('feed.compactScoreTitle', { score })}
-      >
-        {score}
-      </Badge>
-
-      {/* Title + Inline Truncated Summary Snippet */}
+      {/* Title + Concise 1-Line Muted Summary */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <Link
@@ -2287,7 +1990,7 @@ function CompactSignalRow({
             className={cn(
               'fathom-link truncate text-[13.5px]',
               summary ? 'max-w-[55%] shrink-0 sm:max-w-[46%]' : 'min-w-0 flex-1',
-              showReadState ? 'font-normal text-foreground/85' : 'font-semibold text-foreground',
+              showReadState ? 'font-normal text-foreground/80' : 'font-semibold text-foreground',
             )}
           >
             {item.title}
@@ -2298,41 +2001,44 @@ function CompactSignalRow({
             </span>
           )}
         </div>
-        <div className="mt-0.5 flex items-center gap-2.5 text-[11px] text-muted-foreground sm:hidden">
-          <span className="truncate">{item.sourceName}</span>
-          <time dateTime={item.publishedAt} className="font-mono tabular-nums">
-            {formatRelativeDate(item.publishedAt, locale)}
+        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/80 sm:hidden">
+          <span className="truncate">{shortSource}</span>
+          <span className="opacity-45" aria-hidden="true">
+            ·
+          </span>
+          <time dateTime={item.publishedAt} className="shrink-0 tabular-nums">
+            {compactTime}
           </time>
         </div>
       </div>
 
-      {/* Folded Releases Pill */}
+      {/* Quiet Folded Releases Button */}
       {olderReleasesCount > 0 && (
-        <MoreReleasesPill
+        <MoreReleasesQuietButton
           count={olderReleasesCount}
           expanded={releasesExpanded}
           onClick={onToggleReleases}
         />
       )}
 
-      {/* Source */}
+      {/* Short Source */}
       <span
         className="hidden max-w-[140px] shrink-0 truncate text-xs text-muted-foreground md:block"
         title={item.sourceName}
       >
-        {item.sourceName}
+        {shortSource}
       </span>
 
-      {/* Date */}
+      {/* Compact Time */}
       <time
         dateTime={item.publishedAt}
         title={formatDateTime(item.publishedAt, locale)}
-        className="hidden w-16 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground sm:block"
+        className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground/80 sm:block"
       >
-        {formatRelativeDate(item.publishedAt, locale)}
+        {compactTime}
       </time>
 
-      {/* Quick Actions */}
+      {/* Subtle Quick Actions */}
       <div className="flex shrink-0 items-center gap-0.5">
         {isAuthenticated && (
           <>

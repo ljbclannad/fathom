@@ -1,7 +1,39 @@
 import type { ItemCard } from '../types';
 
 const GITHUB_RELEASE_URL_RE = /github\.com\/([^/\s]+\/[^/\s]+)\/releases(?:\/|$)/i;
+const NOISY_SOURCE_PREFIX_RE = /^(?:GitHub Radar|GitHub Topic|Releases|Show HN):\s*/i;
+const TRAILING_UPVOTE_THRESHOLD_RE = /\s*\(Upvotes\s*>=\s*\d+\)\s*$/i;
 const MIN_ONELINER_LENGTH = 12;
+
+/**
+ * Produces a calm, compact source display label for list cards by stripping
+ * verbose stream prefixes while preserving the core meaningful name.
+ * Full source names remain intact in detail/preview headers.
+ */
+export function formatShortSourceName(sourceName?: string | null): string {
+  const raw = (sourceName || '').trim();
+  if (!raw) return '';
+  const stripped = raw
+    .replace(NOISY_SOURCE_PREFIX_RE, '')
+    .replace(TRAILING_UPVOTE_THRESHOLD_RE, '')
+    .trim();
+  return stripped || raw;
+}
+
+/**
+ * Formats large engagement counts compactly (e.g. 86406 -> "86.4k", 12000 -> "12k").
+ */
+export function formatCompactNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (abs >= 1_000) {
+    return `${(value / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(Math.round(value));
+}
 
 function decodeBasicHtmlEntities(text: string): string {
   return text

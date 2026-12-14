@@ -105,6 +105,22 @@ export function formatRelativeDate(iso?: string | null, locale: Locale = 'zh-CN'
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+export function formatCompactRelativeDate(iso?: string | null, locale: Locale = 'zh-CN'): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const diffMs = Math.max(0, Date.now() - date.getTime());
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return locale === 'zh-CN' ? '刚刚' : 'now';
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return locale === 'zh-CN' ? `${diffDay}天前` : `${diffDay}d`;
+  if (locale === 'zh-CN') return `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 export function formatMonthDay(iso?: string | null, locale: Locale = 'zh-CN'): string {
   if (!iso) return '';
   const date = new Date(iso);

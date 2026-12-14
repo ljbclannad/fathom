@@ -56,7 +56,7 @@ import {
   Separator,
 } from './ui';
 
-const EXPANDED_PACKS_KEY = 'fathom_expanded_packs';
+const EXPANDED_PACKS_KEY = 'fathom_expanded_packs_v2';
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -74,7 +74,7 @@ function loadExpandedPacks(): Record<string, boolean> {
   } catch {
     // ignore
   }
-  return { ai_agent: true, ai_engineering: false, oss_design: false };
+  return {};
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -482,6 +482,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               const isPackActive =
                 isRadarRoute && activeSourceId === null && activePack === pack.code;
               const packUnread = getPackUnread(pack.code);
+              const packCount = isAuthenticated ? packUnread : packFeeds.length;
 
               return (
                 <div key={pack.code}>
@@ -535,16 +536,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           {getPackLabel(pack.code, locale)}
                         </span>
                       </span>
-                      {isAuthenticated && packUnread > 0 && (
+                      {packCount > 0 && (
                         <span
                           className={cn(
                             'shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
                             isPackActive
                               ? 'bg-muted text-foreground'
-                              : 'text-muted-foreground',
+                              : 'text-muted-foreground/75',
                           )}
                         >
-                          {packUnread}
+                          {packCount}
                         </span>
                       )}
                     </button>
@@ -685,8 +686,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </div>
             )}
 
-            {isAuthenticated && user ? (
-              <div className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs">
+            {isAuthenticated && user && (
+              <div className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <UserAvatar user={user} size="sm" />
                   <span className="truncate font-medium text-sidebar-foreground">
@@ -713,70 +714,52 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   <LogOut className="size-3.5" />
                 </Button>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={openLoginModal}
-                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
-                title={t('nav.adminLoginTitle')}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
-                  <span className="truncate">{t('nav.adminStatusOff')}</span>
-                </span>
-                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground">
-                  <LogIn className="size-3" />
-                  <span>{t('nav.signIn')}</span>
-                </span>
-              </button>
             )}
 
-            {!isMobile ? (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/85 px-2 py-1.5 shadow-xs">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
-                  <div className="min-w-0">
-                    <div className="truncate text-[11px] font-semibold tracking-tight text-sidebar-foreground">
-                      Fathom
-                    </div>
-                    <div className="truncate text-[10px] text-muted-foreground">
-                      {t('nav.tagline')}
-                    </div>
-                  </div>
-                </div>
+            <div className="flex items-center justify-between gap-2 px-1.5 py-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <FathomMascot
+                  variant="radar"
+                  size="sm"
+                  className="!h-6 !w-6 !rounded-md !p-0.5"
+                />
+                <span className="truncate text-xs font-medium tracking-tight text-sidebar-foreground/85">
+                  Fathom
+                </span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="icon-sm"
                   onClick={() => void handleCopyCuratedRss()}
                   className={cn(
-                    'size-7 shrink-0',
+                    'size-7 text-muted-foreground hover:bg-background/60 hover:text-foreground',
                     rssCopied &&
-                      'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-400 dark:hover:text-emerald-400',
+                      'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-400',
                   )}
                   title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
                   aria-label={t('rss.curatedTitle')}
                 >
                   {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
                 </Button>
-              </div>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleCopyCuratedRss()}
-                className={cn(
-                  'min-h-[36px] w-full justify-center',
-                  rssCopied &&
-                    'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-400 dark:hover:text-emerald-400',
+
+                {!isAuthenticated && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={openLoginModal}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                    title={t('nav.adminLoginTitle')}
+                  >
+                    <LogIn className="size-3" />
+                    <span>{t('nav.signIn')}</span>
+                  </Button>
                 )}
-                title={t('rss.curatedTitle')}
-              >
-                {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
-                <span>{rssCopied ? t('rss.curatedCopied') : t('rss.curatedBtn')}</span>
-              </Button>
-            )}
+              </div>
+            </div>
           </div>
         )}
       </div>

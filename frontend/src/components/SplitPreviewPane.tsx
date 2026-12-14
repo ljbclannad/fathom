@@ -28,19 +28,12 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
-import { getCardSummary } from '../lib/signals';
+import { formatCompactNumber, getCardSummary } from '../lib/signals';
 import { cn } from '../lib/utils';
 import type { ItemCard } from '../types';
-import {
-  ContentTypeBadge,
-  ProvenanceBadge,
-  SecurityBadge,
-  VerdictBadge,
-} from './Badges';
+import { VerdictBadge } from './Badges';
 import { FathomMascot } from './FathomMascot';
 import {
-  Badge,
-  badgeVariants,
   Button,
   buttonVariants,
   Card,
@@ -188,13 +181,13 @@ export function SplitPreviewPane({
       ? Math.max(0, Math.min(100, Math.round(active.analysis.score)))
       : 0;
   const scoreBarTone =
-    analysisScore >= 80
+    analysisScore >= 75
       ? 'bg-emerald-500 dark:bg-emerald-400'
       : analysisScore >= 55
         ? 'bg-amber-500 dark:bg-amber-400'
         : 'bg-muted-foreground/50';
   const scoreTextTone =
-    analysisScore >= 80
+    analysisScore >= 75
       ? 'text-emerald-700 dark:text-emerald-400'
       : analysisScore >= 55
         ? 'text-amber-700 dark:text-amber-400'
@@ -209,12 +202,32 @@ export function SplitPreviewPane({
   const arxivUrl = typeof active.metadata?.arxivUrl === 'string' ? active.metadata.arxivUrl : null;
   const arxivId = typeof active.metadata?.arxivId === 'string' ? active.metadata.arxivId : null;
 
-  const hasSecurityNotice =
-    security &&
-    (security.has_skill_md ||
-      security.risk_level === 'high' ||
-      security.risk_level === 'medium' ||
-      security.findings.length > 0);
+  const riskLevel = (security?.risk_level || 'low').toLowerCase();
+  const riskDotTone =
+    riskLevel === 'high'
+      ? 'bg-destructive'
+      : riskLevel === 'medium'
+        ? 'bg-amber-500 dark:bg-amber-400'
+        : 'bg-emerald-500 dark:bg-emerald-400';
+  const riskLabel =
+    riskLevel === 'high'
+      ? t('badge.risk.high')
+      : riskLevel === 'medium'
+        ? t('badge.risk.medium')
+        : t('badge.risk.low');
+
+  const hasSecurityAlert =
+    Boolean(security) &&
+    (security!.risk_level === 'high' ||
+      security!.risk_level === 'medium' ||
+      security!.findings.length > 0);
+
+  const visibleHighlights = active.analysis?.highlights?.slice(0, 3) ?? [];
+  const rawBodyText = (detail?.rawContent || detail?.rawSummary || active.rawSummary || '').trim();
+  const isShortOrSimpleExcerpt =
+    rawBodyText.length > 0 &&
+    rawBodyText.length < 320 &&
+    !/^#{1,6}\s|```|\n\s*[-*+]\s|\n\n/m.test(rawBodyText);
 
   const handleCopy = async (kind: 'link' | 'md') => {
     const text = kind === 'link' ? active.canonicalUrl : formatMarkdownCitation(active);
@@ -363,84 +376,130 @@ export function SplitPreviewPane({
         </Link>
       </div>
 
-      {/* Scrollable Preview Body */}
-      <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[72ch] space-y-5">
-          {/* Header & Meta */}
+      {/* Scrollable Preview Body — Comfortable Folo-like Reading Measure */}
+      <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-2xl space-y-6 px-6 py-6 sm:px-8">
+          {/* Calm Article Header: Title + Single Quiet Inline Metadata Line */}
           <header className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <ContentTypeBadge type={active.contentType} />
-              <ProvenanceBadge provenance={active.provenance} />
-              <SecurityBadge
-                riskLevel={security?.risk_level}
-                hasSkillMd={security?.has_skill_md}
-              />
-              {stars !== null && stars > 0 && (
-                <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground">
-                  <Star className="size-3" />
-                  {stars.toLocaleString()}
-                </span>
-              )}
-              {hnPoints !== null && hnPoints > 0 && (
-                <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground">
-                  <Flame className="size-3" />
-                  {t('feed.hnPoints', { points: hnPoints })}
-                </span>
-              )}
-              {hfUpvotes !== null && hfUpvotes > 0 && (
-                <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground">
-                  <ArrowUp className="size-3" />
-                  {t('feed.hfUpvotes', { count: hfUpvotes })}
-                </span>
-              )}
-              {arxivUrl && arxivId && (
-                <a
-                  href={arxivUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="fathom-link font-mono text-xs text-muted-foreground hover:text-foreground"
-                >
-                  arXiv:{arxivId}
-                </a>
-              )}
-            </div>
-
             <h2 className="text-xl font-semibold leading-snug tracking-tight text-foreground">
               <Link to={`/items/${item.id}`} className="fathom-link text-foreground">
                 {active.title}
               </Link>
             </h2>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">{active.sourceName}</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground/85">{active.sourceName}</span>
               {active.author && active.author !== active.sourceName && (
-                <span>{active.author}</span>
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>{active.author}</span>
+                </>
               )}
-              <time dateTime={active.publishedAt} className="font-mono tabular-nums">
+              <span className="opacity-45" aria-hidden="true">
+                ·
+              </span>
+              <time dateTime={active.publishedAt} className="font-mono text-[11.5px] tabular-nums">
                 {formatDateTime(active.publishedAt, locale)}
               </time>
+              {stars !== null && stars > 0 && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums"
+                    title={t('detail.stars', { count: stars.toLocaleString() })}
+                  >
+                    <Star className="size-3" aria-hidden="true" />
+                    <span>{formatCompactNumber(stars)}</span>
+                  </span>
+                </>
+              )}
+              {hnPoints !== null && hnPoints > 0 && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums">
+                    <Flame className="size-3" aria-hidden="true" />
+                    {t('feed.hnPoints', { points: hnPoints })}
+                  </span>
+                </>
+              )}
+              {hfUpvotes !== null && hfUpvotes > 0 && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums">
+                    <ArrowUp className="size-3" aria-hidden="true" />
+                    {t('feed.hfUpvotes', { count: hfUpvotes })}
+                  </span>
+                </>
+              )}
+              {arxivUrl && arxivId && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <a
+                    href={arxivUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="fathom-link font-mono text-[11.5px] text-muted-foreground hover:text-foreground"
+                  >
+                    arXiv:{arxivId}
+                  </a>
+                </>
+              )}
+              {security && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className={cn('size-1.5 shrink-0 rounded-full', riskDotTone)}
+                      aria-hidden="true"
+                    />
+                    <span>{riskLabel}</span>
+                  </span>
+                </>
+              )}
+              {security?.has_skill_md && (
+                <>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
+                    <span>{t('badge.risk.skillVerified')}</span>
+                  </span>
+                </>
+              )}
             </div>
           </header>
 
-          {/* Polished AI Verification Scorecard (AI 验货卡) with Visual Score Progress Bar */}
+          {/* Refined AI Verification Scorecard (AI 验货卡) */}
           {active.analysis && (
-            <Card className="gap-0 overflow-hidden bg-muted/30 py-0 shadow-xs">
-              <CardHeader className="block space-y-3 p-4 pb-3.5">
-                {/* Top Scorecard Header: Label + Verdict + Model + Tabular Score Readout */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <CardTitle className="text-xs font-semibold text-foreground">
-                      {t('preview.aiCardTitle')}
+            <Card className="gap-0 overflow-hidden border-border/75 bg-muted/25 py-0 shadow-none">
+              <CardHeader
+                className="block space-y-3 p-5 pb-4"
+                title={
+                  active.analysis.modelName
+                    ? t('detail.engine', { model: active.analysis.modelName })
+                    : undefined
+                }
+              >
+                {/* Clean Header: AI 验货 + Verdict on left, 86 / 100 on right */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="text-xs font-semibold tracking-tight text-foreground">
+                      {t('preview.aiCardTitleShort')}
                     </CardTitle>
                     <VerdictBadge verdict={active.analysis.verdict} />
-                    {active.analysis.modelName && (
-                      <Badge
-                        variant="secondary"
-                        className="h-5 border-border/60 bg-background/80 px-1.5 py-0 font-mono text-[10px] font-normal text-muted-foreground"
-                      >
-                        {active.analysis.modelName}
-                      </Badge>
-                    )}
                   </div>
                   <div
                     className="inline-flex items-baseline gap-1 font-mono tabular-nums"
@@ -453,7 +512,7 @@ export function SplitPreviewPane({
                   </div>
                 </div>
 
-                {/* Sleek 0–100 Score Progress Bar */}
+                {/* Slim 0–100 Score Progress Bar */}
                 <div
                   className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
                   role="progressbar"
@@ -468,31 +527,28 @@ export function SplitPreviewPane({
                   />
                 </div>
 
-                <p className="text-sm font-medium leading-relaxed text-foreground">
+                {/* Spacious Chinese Summary */}
+                <p className="text-sm leading-relaxed text-foreground/90">
                   {getCardSummary(active, 400)}
                 </p>
               </CardHeader>
 
-              {(active.analysis.highlights?.length > 0 ||
-                active.analysis.tags?.length > 0 ||
-                (hasSecurityNotice && security)) && (
-                <CardContent className="space-y-3 px-4 pb-4 pt-0">
-                  {active.analysis.highlights?.length > 0 && (
+              {(visibleHighlights.length > 0 || (hasSecurityAlert && security)) && (
+                <CardContent className="space-y-3.5 px-5 pb-5 pt-0">
+                  {visibleHighlights.length > 0 && (
                     <>
-                      <Separator />
+                      <Separator className="bg-border/70" />
                       <div className="space-y-2">
                         <div className="text-[11px] font-medium text-muted-foreground">
                           {t('detail.keyHighlights')}
                         </div>
-                        <ul className="space-y-1.5 text-xs leading-relaxed text-foreground/90">
-                          {active.analysis.highlights.map((h, i) => (
+                        <ul className="space-y-2 text-[13px] leading-relaxed text-foreground/85">
+                          {visibleHighlights.map((h, i) => (
                             <li key={i} className="flex items-start gap-2.5">
                               <span
-                                className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border/80 bg-background font-mono text-[10px] font-medium tabular-nums text-muted-foreground"
+                                className="mt-2 size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
                                 aria-hidden="true"
-                              >
-                                {i + 1}
-                              </span>
+                              />
                               <span>{h}</span>
                             </li>
                           ))}
@@ -501,76 +557,25 @@ export function SplitPreviewPane({
                     </>
                   )}
 
-                  {active.analysis.tags?.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {active.analysis.tags.map((tag) => {
-                        const isActive =
-                          Boolean(activeTag) &&
-                          activeTag!.toLowerCase() === tag.toLowerCase();
-                        const tagClasses = cn(
-                          badgeVariants({ variant: isActive ? 'default' : 'outline' }),
-                          'h-5 px-1.5 py-0 font-mono text-[11px] font-normal leading-none transition-colors',
-                          !isActive &&
-                            'bg-background text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
-                        );
-
-                        if (onTagClick) {
-                          return (
-                            <button
-                              key={tag}
-                              type="button"
-                              onClick={() => onTagClick(tag)}
-                              aria-pressed={isActive}
-                              title={
-                                isActive
-                                  ? t('feed.clearTagTitle', { tag })
-                                  : t('feed.filterByTagTitle', { tag })
-                              }
-                              className={tagClasses}
-                            >
-                              #{tag}
-                            </button>
-                          );
-                        }
-                        return (
-                          <Link
-                            key={tag}
-                            to={`/?tag=${encodeURIComponent(tag)}`}
-                            title={t('feed.filterByTagTitle', { tag })}
-                            className={tagClasses}
-                          >
-                            #{tag}
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Skill Security Alert Box (shown when SKILL.md present or medium/high risk) */}
-                  {hasSecurityNotice && security && (
+                  {/* Skill Security Warning Box (shown only when findings or medium/high risk) */}
+                  {hasSecurityAlert && security && (
                     <div
                       role="status"
                       className={cn(
                         'flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs',
                         security.risk_level === 'high'
                           ? 'border-destructive/30 bg-destructive/10 text-destructive'
-                          : security.risk_level === 'medium'
-                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:text-amber-400'
-                            : 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-700 dark:border-emerald-400/25 dark:text-emerald-400',
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:text-amber-400',
                       )}
                     >
                       <span className="flex items-center gap-1.5 font-medium">
-                        {security.findings.length > 0 ? (
-                          <ShieldAlert className="size-3.5 shrink-0" />
-                        ) : (
-                          <ShieldCheck className="size-3.5 shrink-0" />
-                        )}
+                        <ShieldAlert className="size-3.5 shrink-0" />
                         <span>
                           {security.findings.length > 0
                             ? t('preview.securityFindingsCount', {
                                 count: security.findings.length,
                               })
-                            : t('badge.risk.skillVerified')}
+                            : riskLabel}
                         </span>
                       </span>
                       <Link
@@ -588,7 +593,7 @@ export function SplitPreviewPane({
 
           {/* Optional Reader vs SKILL.md Toggle */}
           {skillMdContent && (
-            <div className="border-b border-border pb-3">
+            <div className="border-b border-border/70 pb-3">
               <Tabs
                 value={contentTab}
                 onValueChange={(next) => setContentTab(next === 'skill' ? 'skill' : 'reader')}
@@ -606,54 +611,73 @@ export function SplitPreviewPane({
             </div>
           )}
 
-          {/* Rendered Markdown Article / README Preview */}
-          <section className="min-w-0 max-w-full">
+          {/* Softly Separated Source Excerpt / Full Article Preview */}
+          <section className="min-w-0 max-w-full space-y-3">
             {contentTab === 'skill' && skillMdContent ? (
               <pre className="max-w-full overflow-x-auto rounded-lg border border-border bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
                 {skillMdContent}
               </pre>
-            ) : detail ? (
-              <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    pre: ({ children, ...props }) => (
-                      <pre className="max-w-full overflow-x-auto" {...props}>
-                        {children}
-                      </pre>
-                    ),
-                    table: ({ children, ...props }) => (
-                      <div className="my-4 max-w-full overflow-x-auto">
-                        <table {...props}>{children}</table>
-                      </div>
-                    ),
-                    img: ({ ...props }) => (
-                      <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
-                    ),
-                  }}
-                >
-                  {detail.rawContent || detail.rawSummary || t('detail.noContentSnapshot')}
-                </ReactMarkdown>
-              </div>
             ) : (
-              <div className="space-y-3">
-                {active.rawSummary && (
-                  <p className="text-sm leading-relaxed text-foreground/90">{active.rawSummary}</p>
-                )}
-                {detailLoading && (
-                  <div className="space-y-2.5 pt-1">
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Loader2 className="size-3.5 animate-spin" />
-                      <span>{t('preview.loadingContent')}</span>
+              <>
+                {!skillMdContent && <Separator className="bg-border/70" />}
+                <div className="text-[11px] font-medium text-muted-foreground/80">
+                  {t('preview.sourceExcerpt')}
+                </div>
+
+                {detail ? (
+                  isShortOrSimpleExcerpt ? (
+                    <p className="text-sm leading-7 text-muted-foreground">{rawBodyText}</p>
+                  ) : (
+                    <div className="fathom-prose max-w-full overflow-x-auto text-sm leading-7 text-muted-foreground">
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          pre: ({ children, ...props }) => (
+                            <pre className="max-w-full overflow-x-auto" {...props}>
+                              {children}
+                            </pre>
+                          ),
+                          table: ({ children, ...props }) => (
+                            <div className="my-4 max-w-full overflow-x-auto">
+                              <table {...props}>{children}</table>
+                            </div>
+                          ),
+                          img: ({ ...props }) => (
+                            <img
+                              className="h-auto max-w-full rounded-lg"
+                              loading="lazy"
+                              {...props}
+                            />
+                          ),
+                        }}
+                      >
+                        {detail.rawContent || detail.rawSummary || t('detail.noContentSnapshot')}
+                      </ReactMarkdown>
                     </div>
-                    <div className="space-y-2">
-                      <Skeleton className="h-3.5 w-full" />
-                      <Skeleton className="h-3.5 w-11/12" />
-                      <Skeleton className="h-3.5 w-4/5" />
-                    </div>
+                  )
+                ) : (
+                  <div className="space-y-3">
+                    {active.rawSummary && (
+                      <p className="text-sm leading-7 text-muted-foreground">
+                        {active.rawSummary}
+                      </p>
+                    )}
+                    {detailLoading && (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <Loader2 className="size-3.5 animate-spin" />
+                          <span>{t('preview.loadingContent')}</span>
+                        </div>
+                        <div className="space-y-2">
+                          <Skeleton className="h-3.5 w-full" />
+                          <Skeleton className="h-3.5 w-11/12" />
+                          <Skeleton className="h-3.5 w-4/5" />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </section>
 
@@ -681,6 +705,51 @@ export function SplitPreviewPane({
               ))}
               <div ref={qaEndRef} />
             </section>
+          )}
+
+          {/* Quiet Muted Tags Row at Bottom of Reading Body (above AI Q&A Bar) */}
+          {active.analysis?.tags && active.analysis.tags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-border/60 pt-4">
+              {active.analysis.tags.map((tag) => {
+                const isActive =
+                  Boolean(activeTag) && activeTag!.toLowerCase() === tag.toLowerCase();
+                const tagClasses = cn(
+                  'rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  isActive
+                    ? 'bg-primary text-primary-foreground font-medium'
+                    : 'text-muted-foreground/80 hover:bg-muted hover:text-foreground',
+                );
+
+                if (onTagClick) {
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => onTagClick(tag)}
+                      aria-pressed={isActive}
+                      title={
+                        isActive
+                          ? t('feed.clearTagTitle', { tag })
+                          : t('feed.filterByTagTitle', { tag })
+                      }
+                      className={tagClasses}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                }
+                return (
+                  <Link
+                    key={tag}
+                    to={`/?tag=${encodeURIComponent(tag)}`}
+                    title={t('feed.filterByTagTitle', { tag })}
+                    className={tagClasses}
+                  >
+                    #{tag}
+                  </Link>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
