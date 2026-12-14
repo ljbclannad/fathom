@@ -33,15 +33,26 @@ public class HealthController {
     @GetMapping
     public Map<String, Object> health() {
         boolean dbUp = false;
+        String schemaVersion = null;
         try {
             Integer one = jdbcTemplate.queryForObject("SELECT 1", Integer.class);
             dbUp = Integer.valueOf(1).equals(one);
+            if (dbUp) {
+                try {
+                    schemaVersion = jdbcTemplate.queryForObject(
+                            "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank DESC LIMIT 1",
+                            String.class
+                    );
+                } catch (Exception ignored) {
+                }
+            }
         } catch (Exception ignored) {
         }
 
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("status", dbUp ? "UP" : "DEGRADED");
         status.put("database", dbUp ? "connected" : "unreachable");
+        status.put("schemaVersion", schemaVersion);
         status.put("llmMode", properties.getLlm().isConfigured() ? properties.getLlm().getModel() : "heuristic-fallback");
         status.put("storageBackend", snapshotStorage.backendName());
         status.put("pipelineRunning", orchestrator.isRunning());

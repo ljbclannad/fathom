@@ -42,7 +42,7 @@ public class PipelineOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(PipelineOrchestrator.class);
     public static final int DEFAULT_REANALYZE_BATCH_LIMIT = 8;
-    public static final int MAX_REANALYZE_BATCH_LIMIT = 25;
+    public static final int MAX_REANALYZE_BATCH_LIMIT = 20;
     public static final int DEFAULT_REANALYZE_MIN_SCORE = 50;
     public static final int DEFAULT_CLEANUP_OLDER_THAN_DAYS = 30;
     public static final int MIN_CLEANUP_OLDER_THAN_DAYS = 7;
@@ -314,14 +314,37 @@ public class PipelineOrchestrator {
         return Math.max(0, Math.min(minScore, 100));
     }
 
+    public static boolean isMissingBilingual(ItemAnalysisEntity analysis) {
+        if (analysis == null) {
+            return true;
+        }
+        return !containsChinese(analysis.getOneLiner())
+                || isBlank(analysis.getTitleZh())
+                || isBlank(analysis.getSummaryZh())
+                || isBlank(analysis.getSummaryEn());
+    }
+
+    private static boolean isBlank(String text) {
+        return text == null || text.isBlank();
+    }
+
     public ReanalyzeBatchResponse reanalyzeBatch(Integer limit, Integer minScore, Boolean onlyNonChinese) {
+        return reanalyzeBatch(limit, minScore, onlyNonChinese, null);
+    }
+
+    public ReanalyzeBatchResponse reanalyzeBatch(Integer limit,
+                                                 Integer minScore,
+                                                 Boolean onlyNonChinese,
+                                                 Boolean onlyMissingBilingual) {
         int effectiveLimit = normalizeBatchLimit(limit);
         int effectiveMinScore = normalizeMinScore(minScore);
-        boolean filterNonChinese = onlyNonChinese == null || onlyNonChinese;
+        boolean filterMissingBilingual = onlyMissingBilingual != null
+                ? onlyMissingBilingual
+                : (onlyNonChinese == null || onlyNonChinese);
 
         List<ItemEntity> allItems = itemMapper.selectList(null);
         if (allItems.isEmpty()) {
-            return new ReanalyzeBatchResponse(0, 0, 0, List.of());
+            return new ReanalyzeBatchResponse(effectiveLimit, 0, 0, 0, 0, 0, List.of());
         }
 
         Map<Long, ItemAnalysisEntity> analysesByItemId = new HashMap<>(
@@ -329,13 +352,24 @@ public class PipelineOrchestrator {
                         .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a))
         );
 
+        Comparator<ItemEntity> candidateOrder = Comparator.<ItemEntity>comparingInt(item -> {
+                    ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+                    boolean isSkip = analysis != null && "skip".equalsIgnoreCase(analysis.getVerdict());
+                    return isSkip ? 1 : 0;
+                })
+                .thenComparing(Comparator.<ItemEntity>comparingInt(item -> {
+                    ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+                    return analysis != null && analysis.getScore() != null ? analysis.getScore() : 0;
+                }).reversed())
+                .thenComparing(
+                        item -> item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt(),
+                        Comparator.nullsLast(Comparator.reverseOrder())
+                )
+                .thenComparing(ItemEntity::getId, Comparator.nullsLast(Comparator.reverseOrder()));
+
         List<ItemEntity> candidates = allItems.stream()
-                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterNonChinese))
-                .sorted(Comparator.<ItemEntity>comparingInt(item -> {
-                            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
-                            return analysis != null && analysis.getScore() != null ? analysis.getScore() : 0;
-                        }).reversed()
-                        .thenComparing(ItemEntity::getId, Comparator.nullsLast(Comparator.reverseOrder())))
+                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterMissingBilingual))
+                .sorted(candidateOrder)
                 .toList();
 
         List<ItemEntity> batch = candidates.subList(0, Math.min(effectiveLimit, candidates.size()));
@@ -361,22 +395,35 @@ public class PipelineOrchestrator {
             }
         }
 
+        int failed = Math.max(0, processed - updated);
         long remaining = allItems.stream()
-                .filter(item -> filterNonChinese || !processedIds.contains(item.getId()))
-                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterNonChinese))
+                .filter(item -> filterMissingBilingual || !processedIds.contains(item.getId()))
+                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, filterMissingBilingual))
+                .count();
+        long remainingMissingBilingual = allItems.stream()
+                .filter(item -> matchesReanalyzeBatch(analysesByItemId.get(item.getId()), effectiveMinScore, true))
                 .count();
 
-        return new ReanalyzeBatchResponse(processed, updated, remaining, errors);
+        return new ReanalyzeBatchResponse(
+                effectiveLimit,
+                processed,
+                updated,
+                failed,
+                remaining,
+                remainingMissingBilingual,
+                errors
+        );
     }
 
-    private static boolean matchesReanalyzeBatch(ItemAnalysisEntity analysis, int minScore, boolean onlyNonChinese) {
+    private static boolean matchesReanalyzeBatch(ItemAnalysisEntity analysis,
+                                                 int minScore,
+                                                 boolean onlyMissingBilingual) {
         int score = analysis != null && analysis.getScore() != null ? analysis.getScore() : 0;
         if (score < minScore) {
             return false;
         }
-        if (onlyNonChinese) {
-            String oneLiner = analysis != null ? analysis.getOneLiner() : null;
-            return !containsChinese(oneLiner);
+        if (onlyMissingBilingual) {
+            return isMissingBilingual(analysis);
         }
         return true;
     }

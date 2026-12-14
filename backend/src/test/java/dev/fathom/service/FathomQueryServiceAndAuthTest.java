@@ -666,6 +666,101 @@ class FathomQueryServiceAndAuthTest {
         }
     }
 
+    @Test
+    void mapsBilingualFieldsOntoItemCardAndDetailDtosAndSupportsBilingualSearch() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity src = new SourceEntity();
+        src.setId(1L);
+        src.setPackCode("ai_agent");
+        src.setName("Agent Radar");
+
+        ItemEntity bilingualItem = new ItemEntity();
+        bilingualItem.setId(501L);
+        bilingualItem.setSourceId(1L);
+        bilingualItem.setTitle("Lean 4 Formal Verification Toolkit");
+        bilingualItem.setRawSummary("Original English summary");
+        bilingualItem.setRawContent("Deep dive on formal proof tactics and compiler invariants.");
+        bilingualItem.setCanonicalUrl("https://example.dev/lean4-verify");
+        bilingualItem.setPublishedAt(OffsetDateTime.now().minusHours(1));
+
+        ItemEntity legacyItem = new ItemEntity();
+        legacyItem.setId(502L);
+        legacyItem.setSourceId(1L);
+        legacyItem.setTitle("Legacy English Only Item");
+        legacyItem.setRawSummary("Legacy summary");
+        legacyItem.setRawContent("Legacy content");
+        legacyItem.setCanonicalUrl("https://example.dev/legacy");
+        legacyItem.setPublishedAt(OffsetDateTime.now().minusHours(2));
+
+        ItemAnalysisEntity bilingualAnalysis = new ItemAnalysisEntity();
+        bilingualAnalysis.setItemId(501L);
+        bilingualAnalysis.setVerdict("must_read");
+        bilingualAnalysis.setScore(94);
+        bilingualAnalysis.setOneLiner("Lean 4 形式化验证工具链，帮工程师自动检查关键算法不变量。");
+        bilingualAnalysis.setTitleZh("Lean 4 形式化验证工具链发布");
+        bilingualAnalysis.setTitleEn("Lean 4 Formal Verification Toolkit Released");
+        bilingualAnalysis.setSummaryZh("Lean 4 形式化验证工具链，帮工程师自动检查关键算法不变量。");
+        bilingualAnalysis.setSummaryEn("Lean 4 formal verification toolkit automating algorithm invariant checks.");
+        bilingualAnalysis.setHighlightsZhJson(List.of("支持自动证明策略", "集成 CI 回归校验"));
+        bilingualAnalysis.setHighlightsEnJson(List.of("Automated proof tactics", "CI regression integration"));
+        bilingualAnalysis.setHighlightsJson(List.of("支持自动证明策略", "集成 CI 回归校验"));
+        bilingualAnalysis.setTagsJson(List.of("lean4", "verification"));
+
+        ItemAnalysisEntity legacyAnalysis = new ItemAnalysisEntity();
+        legacyAnalysis.setItemId(502L);
+        legacyAnalysis.setVerdict("skim");
+        legacyAnalysis.setScore(62);
+        legacyAnalysis.setOneLiner("Legacy one liner");
+        legacyAnalysis.setHighlightsJson(List.of("Legacy highlight"));
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(src));
+        when(itemMapper.selectList(any())).thenReturn(List.of(bilingualItem, legacyItem));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(bilingualAnalysis, legacyAnalysis));
+
+        // 1. Chinese query matches titleZh / summaryZh
+        List<ItemCardDto> zhMatches = service.listFeed(null, null, null, null, null, "形式化验证", null, null, 20, null);
+        assertThat(zhMatches).hasSize(1);
+        ItemCardDto card = zhMatches.get(0);
+        assertThat(card.id()).isEqualTo(501L);
+        assertThat(card.titleZh()).isEqualTo("Lean 4 形式化验证工具链发布");
+        assertThat(card.titleEn()).isEqualTo("Lean 4 Formal Verification Toolkit Released");
+        assertThat(card.summaryZh()).contains("自动检查关键算法不变量");
+        assertThat(card.summaryEn()).contains("automating algorithm invariant checks");
+        assertThat(card.highlightsZh()).containsExactly("支持自动证明策略", "集成 CI 回归校验");
+        assertThat(card.highlightsEn()).containsExactly("Automated proof tactics", "CI regression integration");
+        assertThat(card.analysis().titleZh()).isEqualTo(card.titleZh());
+        assertThat(card.analysis().highlightsEn()).containsExactlyElementsOf(card.highlightsEn());
+
+        // 2. English query matches summaryEn / rawContent
+        List<ItemCardDto> enSummaryMatches = service.listFeed(null, null, null, null, null, "invariant checks", null, null, 20, null);
+        assertThat(enSummaryMatches).extracting(ItemCardDto::id).containsExactly(501L);
+
+        List<ItemCardDto> rawContentMatches = service.listFeed(null, null, null, null, null, "proof tactics", null, null, 20, null);
+        assertThat(rawContentMatches).extracting(ItemCardDto::id).containsExactly(501L);
+
+        // 3. Legacy row maps null bilingual strings & empty highlight arrays cleanly
+        List<ItemCardDto> allCards = service.listFeed(null, null, null, null, null, null, null, null, 20, null);
+        ItemCardDto legacyCard = allCards.stream().filter(c -> c.id().equals(502L)).findFirst().orElseThrow();
+        assertThat(legacyCard.titleZh()).isNull();
+        assertThat(legacyCard.titleEn()).isNull();
+        assertThat(legacyCard.summaryZh()).isNull();
+        assertThat(legacyCard.summaryEn()).isNull();
+        assertThat(legacyCard.highlightsZh()).isEmpty();
+        assertThat(legacyCard.highlightsEn()).isEmpty();
+
+        // 4. ItemDetailDto exposes identical bilingual fields on root & analysis
+        when(itemMapper.selectById(501L)).thenReturn(bilingualItem);
+        when(sourceMapper.selectById(1L)).thenReturn(src);
+        when(analysisMapper.selectOne(any())).thenReturn(bilingualAnalysis);
+        Optional<ItemDetailDto> detailOpt = service.getItemDetail(501L, null);
+        assertThat(detailOpt).isPresent();
+        ItemDetailDto detail = detailOpt.get();
+        assertThat(detail.titleZh()).isEqualTo("Lean 4 形式化验证工具链发布");
+        assertThat(detail.analysis().titleEn()).isEqualTo("Lean 4 Formal Verification Toolkit Released");
+        assertThat(detail.analysis().highlightsZh()).containsExactly("支持自动证明策略", "集成 CI 回归校验");
+    }
+
     private MockHttpServletResponse runFilter(AdminAuthFilter filter, String method, String path, String bearerToken) throws Exception {
         MockHttpServletRequest req = new MockHttpServletRequest(method, path);
         if (bearerToken != null) {

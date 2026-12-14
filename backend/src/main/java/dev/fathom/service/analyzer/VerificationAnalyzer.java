@@ -137,6 +137,8 @@ public class VerificationAnalyzer {
     private static final Pattern PURE_URL_PATTERN = Pattern.compile("^https?://\\S+$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SENTENCE_SPLIT_PATTERN = Pattern.compile("(?<=[.!?])\\s+|(?<=[。！？])");
     private static final Pattern NORMALIZE_COMPARE_PATTERN = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final Pattern CJK_PATTERN = Pattern.compile("[\\u4e00-\\u9fff]");
+    private static final int MAX_BILINGUAL_HIGHLIGHTS = 3;
 
     private final FathomProperties properties;
     private final RestClient restClient;
@@ -270,9 +272,23 @@ public class VerificationAnalyzer {
         List<String> tags = inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview);
         String fitScenarios = buildFitScenarios(item, securityReport, isLikelyPrFluff);
 
+        String cleanedTitle = cleanHeadline(item.getTitle());
+        boolean titleIsChinese = containsChinese(cleanedTitle);
+        boolean oneLinerIsChinese = containsChinese(oneLiner);
+        boolean highlightsAreChinese = highlights.stream().anyMatch(VerificationAnalyzer::containsChinese);
+        List<String> topHighlights = highlights.size() > MAX_BILINGUAL_HIGHLIGHTS
+                ? new ArrayList<>(highlights.subList(0, MAX_BILINGUAL_HIGHLIGHTS))
+                : new ArrayList<>(highlights);
+
         ItemAnalysisEntity analysis = new ItemAnalysisEntity();
         analysis.setItemId(item.getId());
         analysis.setOneLiner(oneLiner);
+        analysis.setTitleZh(titleIsChinese ? cleanedTitle : null);
+        analysis.setTitleEn(!titleIsChinese && !cleanedTitle.isBlank() ? cleanedTitle : null);
+        analysis.setSummaryZh(oneLinerIsChinese ? oneLiner : null);
+        analysis.setSummaryEn(!oneLinerIsChinese && !oneLiner.isBlank() ? oneLiner : null);
+        analysis.setHighlightsZhJson(highlightsAreChinese ? topHighlights : new ArrayList<>());
+        analysis.setHighlightsEnJson(highlightsAreChinese ? new ArrayList<>() : topHighlights);
         analysis.setVerdict(verdict);
         analysis.setScore(score);
         analysis.setHighlightsJson(highlights);
@@ -312,18 +328,63 @@ public class VerificationAnalyzer {
         }
         String cleanJson = stripCodeFences(content);
         JsonNode parsed = objectMapper.readTree(cleanJson);
+        return parseLlmResponse(item, securityReport, parsed, properties.getLlm().getModel());
+    }
 
+    ItemAnalysisEntity parseLlmResponse(ItemEntity item,
+                                        SecurityReport securityReport,
+                                        JsonNode parsed,
+                                        String modelName) {
         ItemAnalysisEntity analysis = new ItemAnalysisEntity();
         analysis.setItemId(item.getId());
-        String parsedOneLiner = parsed.hasNonNull("one_liner")
-                ? parsed.path("one_liner").asText("")
-                : parsed.path("oneLiner").asText("");
-        analysis.setOneLiner(parsedOneLiner.isBlank() ? item.getTitle() : parsedOneLiner.trim());
+
+        String rawOneLiner = readStringField(parsed, "one_liner", "oneLiner");
+        String titleZh = readStringField(parsed, "title_zh", "titleZh");
+        String titleEn = readStringField(parsed, "title_en", "titleEn");
+        String summaryZh = readStringField(parsed, "summary_zh", "summaryZh");
+        String summaryEn = readStringField(parsed, "summary_en", "summaryEn");
+
+        // Graceful fallback when LLM returns partial JSON
+        String cleanedItemTitle = cleanHeadline(item.getTitle());
+        if (titleZh.isBlank() && containsChinese(cleanedItemTitle)) {
+            titleZh = cleanedItemTitle;
+        }
+        if (titleEn.isBlank() && !cleanedItemTitle.isBlank() && !containsChinese(cleanedItemTitle)) {
+            titleEn = cleanedItemTitle;
+        }
+        if (summaryZh.isBlank() && containsChinese(rawOneLiner)) {
+            summaryZh = rawOneLiner;
+        }
+        if (summaryEn.isBlank() && !rawOneLiner.isBlank() && !containsChinese(rawOneLiner)) {
+            summaryEn = rawOneLiner;
+        }
+
+        // Legacy one_liner always populated (= summaryZh when non-empty, else explicit one_liner, else summaryEn, else title)
+        String resolvedOneLiner;
+        if (!summaryZh.isBlank()) {
+            resolvedOneLiner = summaryZh;
+        } else if (!rawOneLiner.isBlank()) {
+            resolvedOneLiner = rawOneLiner;
+        } else if (!summaryEn.isBlank()) {
+            resolvedOneLiner = summaryEn;
+        } else {
+            resolvedOneLiner = item.getTitle() != null ? item.getTitle().trim() : "";
+        }
+
+        analysis.setOneLiner(resolvedOneLiner);
+        analysis.setTitleZh(titleZh.isBlank() ? null : titleZh);
+        analysis.setTitleEn(titleEn.isBlank() ? null : titleEn);
+        analysis.setSummaryZh(summaryZh.isBlank() ? null : summaryZh);
+        analysis.setSummaryEn(summaryEn.isBlank() ? null : summaryEn);
+
         String rawVerdict = parsed.path("verdict").asText("skim").toLowerCase(Locale.ROOT);
         if (!Set.of("must_read", "skim", "skip").contains(rawVerdict)) {
             rawVerdict = "skim";
         }
-        int score = Math.max(0, Math.min(100, parsed.path("score").asInt(65)));
+        int score = parsed.has("score") && !parsed.path("score").isNull()
+                ? parsed.path("score").asInt(65)
+                : parsed.path("relevance_score").asInt(65);
+        score = Math.max(0, Math.min(100, score));
         boolean highRisk = "high".equalsIgnoreCase(securityReport.getRiskLevel());
         if (!highRisk && isFrontierModelLaunch(item.getTitle(), item.getCanonicalUrl(), item.getProvenance())) {
             score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
@@ -340,33 +401,50 @@ public class VerificationAnalyzer {
         analysis.setVerdict(rawVerdict);
         analysis.setScore(score);
 
-        List<String> highlights = new ArrayList<>();
-        if (parsed.path("highlights").isArray()) {
-            for (JsonNode h : parsed.path("highlights")) {
-                if (!h.asText().isBlank()) highlights.add(h.asText().trim());
-            }
+        List<String> legacyHighlights = readStringArrayField(parsed, Integer.MAX_VALUE, "highlights");
+        List<String> highlightsZh = readStringArrayField(parsed, MAX_BILINGUAL_HIGHLIGHTS, "highlights_zh", "highlightsZh");
+        List<String> highlightsEn = readStringArrayField(parsed, MAX_BILINGUAL_HIGHLIGHTS, "highlights_en", "highlightsEn");
+
+        if (highlightsZh.isEmpty() && !legacyHighlights.isEmpty()
+                && legacyHighlights.stream().anyMatch(VerificationAnalyzer::containsChinese)) {
+            highlightsZh = new ArrayList<>(legacyHighlights.subList(0, Math.min(MAX_BILINGUAL_HIGHLIGHTS, legacyHighlights.size())));
         }
-        if (highlights.isEmpty()) {
-            highlights.add(analysis.getOneLiner());
+        if (highlightsEn.isEmpty() && !legacyHighlights.isEmpty()
+                && legacyHighlights.stream().noneMatch(VerificationAnalyzer::containsChinese)) {
+            highlightsEn = new ArrayList<>(legacyHighlights.subList(0, Math.min(MAX_BILINGUAL_HIGHLIGHTS, legacyHighlights.size())));
         }
-        analysis.setHighlightsJson(highlights);
+
+        // Legacy highlights_json = highlightsZh when non-empty, else legacy highlights, else highlightsEn, else [oneLiner]
+        List<String> resolvedHighlights;
+        if (!highlightsZh.isEmpty()) {
+            resolvedHighlights = new ArrayList<>(highlightsZh);
+        } else if (!legacyHighlights.isEmpty()) {
+            resolvedHighlights = new ArrayList<>(legacyHighlights);
+        } else if (!highlightsEn.isEmpty()) {
+            resolvedHighlights = new ArrayList<>(highlightsEn);
+        } else {
+            resolvedHighlights = new ArrayList<>(List.of(resolvedOneLiner));
+        }
+
+        analysis.setHighlightsJson(resolvedHighlights);
+        analysis.setHighlightsZhJson(highlightsZh);
+        analysis.setHighlightsEnJson(highlightsEn);
+
         String defaultFitScenarios = isEnglishLanguage(properties.getAnalysisLanguage())
                 ? "Useful for engineers evaluating tooling and patterns in this domain."
                 : "适合评估该领域工程工具与架构实践的研发工程师参考。";
-        String fitScenarios = parsed.hasNonNull("fit_scenarios")
-                ? parsed.path("fit_scenarios").asText("")
-                : parsed.path("fitScenarios").asText("");
-        analysis.setFitScenarios(fitScenarios.isBlank() ? defaultFitScenarios : fitScenarios.trim());
+        String fitScenarios = readStringField(parsed, "fit_scenarios", "fitScenarios");
+        analysis.setFitScenarios(fitScenarios.isBlank() ? defaultFitScenarios : fitScenarios);
 
         List<String> tags = new ArrayList<>();
         if (parsed.path("tags").isArray()) {
             for (JsonNode t : parsed.path("tags")) {
-                if (!t.asText().isBlank()) tags.add(t.asText().toLowerCase(Locale.ROOT));
+                if (!t.asText().isBlank()) tags.add(t.asText().trim().toLowerCase(Locale.ROOT));
             }
         }
         analysis.setTagsJson(tags);
         analysis.setSecurityReportJson(securityReport);
-        analysis.setModelName(properties.getLlm().getModel());
+        analysis.setModelName(modelName);
         analysis.setAnalyzedAt(OffsetDateTime.now());
         return analysis;
     }
@@ -377,26 +455,37 @@ public class VerificationAnalyzer {
 
     String buildSystemPrompt(String analysisLanguage) {
         String normalizedLang = normalizeAnalysisLanguage(analysisLanguage);
-        String languageInstruction;
-        if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("zh")) {
-            languageInstruction =
-                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
-                    "Simplified Chinese (简体中文) tailored for staff engineers. " +
-                    "`one_liner` MUST be a crisp, compelling 1-2 sentence Chinese hook (30-65 Chinese characters) that clearly states " +
-                    "what concrete problem it solves plus its key technical highlight, mechanism, or benchmark/metric; " +
-                    "explicitly FORBIDDEN to use vague boilerplate like \"这是一个开发者工具\" or repeat the title verbatim. " +
-                    "`highlights` MUST contain 2-4 concrete, specific engineering takeaways (each <= 35 Chinese characters), " +
-                    "preserving original English technical nouns, identifiers, and proper names verbatim " +
-                    "(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). " +
+        String bilingualGuidance;
+        if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("en")) {
+            bilingualGuidance =
+                    "Bilingual output contract (single call, ALWAYS populate BOTH Chinese and English fields): " +
+                    "- `title_zh`: Natural, punchy, news-style Simplified Chinese headline (16-28 Chinese characters). " +
+                    "Remove trailing verbose subtitles or `owner/repo —` boilerplate unless essential; keep iconic product/project names " +
+                    "(e.g., deer-flow, Claude Code, Gemini Audio, Antigravity SDK, Lean 4, SKILL.md, MCP, FlashMLA) intact. " +
+                    "- `title_en`: Clean, concise English headline (keep/refine concisely if original is English; translate cleanly if original is Chinese). " +
+                    "- `summary_zh`: 2-3 sentences of plain, jargon-friendly Simplified Chinese explaining what it is, what problem it solves, " +
+                    "and why it matters or how developers can use it. Explain niche English jargon (e.g., harness, sandbox, worktree, formal verification) " +
+                    "naturally in plain Chinese or brief parentheses. Never repeat the title verbatim or use vague filler. " +
+                    "- `summary_en`: 2-3 crisp, factual English sentences summarizing the core release/finding and practical impact. " +
+                    "- `highlights_zh`: Array of up to 3 short, concrete Simplified Chinese bullet takeaways (no fluff). " +
+                    "- `highlights_en`: Array of up to 3 short, concrete English bullet takeaways (no fluff). " +
+                    "- `one_liner`: Mirror `summary_zh` when available (or concise, natural technical English hook), and `fit_scenarios` in concise technical English. " +
                     "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
-        } else if (normalizedLang.toLowerCase(Locale.ROOT).startsWith("en")) {
-            languageInstruction =
-                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in concise, natural technical English. " +
-                    "`one_liner` should be a compelling 1-2 sentence hook stating the concrete problem solved plus a technical highlight or metric (never repeat the title verbatim). ";
         } else {
-            languageInstruction =
-                    "Output language: Write `one_liner`, `highlights`, and `fit_scenarios` in crisp, natural technical " +
-                    normalizedLang + " while preserving original English technical nouns and framework/model names. ";
+            bilingualGuidance =
+                    "Bilingual output contract (single call, ALWAYS populate BOTH Simplified Chinese 简体中文 and English fields): " +
+                    "- `title_zh`: Natural, punchy, news-style Simplified Chinese headline (16-28 Chinese characters, 简体中文). " +
+                    "NO trailing verbose subtitle or `owner/repo —` boilerplate unless essential; preserve iconic product/project names " +
+                    "(e.g., deer-flow, Claude Code, Gemini Audio, Antigravity SDK, Lean 4, SKILL.md, MCP, Worktree, FlashMLA) verbatim. " +
+                    "- `title_en`: Clean, concise English headline (refine/keep concise if original is already clean English; translate cleanly to natural English if original is Chinese). " +
+                    "- `summary_zh`: 2-3 sentences of plain, jargon-friendly Simplified Chinese (\"说人话\") explaining what it is, what concrete problem it solves, " +
+                    "and why it matters / how developers can use it; when niche English technical jargon appears (like harness, sandbox, worktree, formal verification), " +
+                    "explain it naturally in plain Chinese or with brief parentheses. Explicitly FORBIDDEN to use vague boilerplate like \"这是一个开发者工具\" or repeat the title verbatim. " +
+                    "- `summary_en`: 2-3 crisp, factual English sentences summarizing the core release/finding and practical engineering impact. " +
+                    "- `highlights_zh`: Array of up to 3 short, concrete Simplified Chinese bullet takeaways (each <= 35 Chinese characters, no fluff). " +
+                    "- `highlights_en`: Array of up to 3 short, concrete English bullet takeaways (no fluff). " +
+                    "- `one_liner`: Set equal to `summary_zh` (legacy compatibility), `highlights`: mirror `highlights_zh`, and `fit_scenarios`: crisp Simplified Chinese describing who should read/use this. " +
+                    "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
         }
         return "You are Fathom, a rigorous staff-engineer signal verification analyst. " +
                 "Evaluate technical depth, real-world engineering leverage, and security hygiene. " +
@@ -413,9 +502,11 @@ public class VerificationAnalyzer {
                 "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
                 "(\"How <Company> and OpenAI...\"), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements " +
                 "from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. " +
-                languageInstruction +
-                "Return ONLY valid JSON with keys: one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
-                "score (int 0-100), highlights (array of 2-4 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+                bilingualGuidance +
+                "Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), " +
+                "highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), " +
+                "one_liner (string), verdict ('must_read'|'skim'|'skip'), score (int 0-100), " +
+                "highlights (array of up to 3 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
     }
 
     public static boolean isCorporatePrOrCustomerTitle(String title) {
@@ -861,5 +952,56 @@ public class VerificationAnalyzer {
             }
         }
         return trimmed.trim();
+    }
+
+    static boolean containsChinese(String text) {
+        return text != null && CJK_PATTERN.matcher(text).find();
+    }
+
+    static String cleanHeadline(String rawTitle) {
+        if (rawTitle == null || rawTitle.isBlank()) {
+            return "";
+        }
+        return rawTitle.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String readStringField(JsonNode node, String... fieldNames) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        for (String name : fieldNames) {
+            if (node.hasNonNull(name)) {
+                String value = node.path(name).asText("").trim();
+                if (!value.isBlank()) {
+                    return value;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static List<String> readStringArrayField(JsonNode node, int maxItems, String... fieldNames) {
+        if (node == null || node.isNull()) {
+            return new ArrayList<>();
+        }
+        for (String name : fieldNames) {
+            JsonNode arr = node.path(name);
+            if (arr.isArray()) {
+                List<String> result = new ArrayList<>();
+                for (JsonNode item : arr) {
+                    String text = item.asText("").trim();
+                    if (!text.isBlank()) {
+                        result.add(text);
+                        if (result.size() >= maxItems) {
+                            break;
+                        }
+                    }
+                }
+                if (!result.isEmpty()) {
+                    return result;
+                }
+            }
+        }
+        return new ArrayList<>();
     }
 }

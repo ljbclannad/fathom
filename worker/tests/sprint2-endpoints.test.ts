@@ -134,13 +134,13 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
 
     expect(normalizeBatchLimit(undefined)).toBe(8);
     expect(normalizeBatchLimit(0)).toBe(1);
-    expect(normalizeBatchLimit(99)).toBe(25);
+    expect(normalizeBatchLimit(99)).toBe(20);
     expect(normalizeMinScore(undefined)).toBe(50);
     expect(normalizeMinScore(-5)).toBe(0);
     expect(normalizeMinScore(150)).toBe(100);
   });
 
-  it('selects non-Chinese high-score items via PostgreSQL CJK regex, updates via zh-CN LLM, and computes remaining', async () => {
+  it('selects items missing bilingual enrichment via PostgreSQL filter, updates via single-call bilingual LLM, and returns full stats', async () => {
     interface StoredItem {
       id: number;
       canonical_url: string;
@@ -151,8 +151,14 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
       raw_summary: string;
       raw_content: string;
       metadata_json: Record<string, unknown>;
+      published_at: string;
+      verdict: string;
       score: number;
       one_liner: string;
+      title_zh: string | null;
+      title_en: string | null;
+      summary_zh: string | null;
+      summary_en: string | null;
     }
 
     const dbItems: StoredItem[] = [
@@ -161,13 +167,19 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         canonical_url: 'https://example.com/1',
         content_type: 'article',
         provenance: 'official',
-        title: 'Already Chinese Item',
+        title: 'Already Bilingual Item',
         author: 'Lab',
         raw_summary: 'Summary',
         raw_content: 'Content',
         metadata_json: {},
+        published_at: '2026-12-10T10:00:00Z',
+        verdict: 'must_read',
         score: 98,
         one_liner: '面向生产环境的 Agent 评测框架，支持自动回放与延迟剖析。',
+        title_zh: '生产级 Agent 评测框架支持自动回放',
+        title_en: 'Production Agent Evaluation Framework with Replay',
+        summary_zh: '面向生产环境的 Agent 评测框架，支持自动回放与延迟剖析。',
+        summary_en: 'Production agent evaluation framework with deterministic replay and latency profiling.',
       },
       {
         id: 2,
@@ -179,8 +191,14 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         raw_summary: 'Isolated worktree sandbox for parallel agents.',
         raw_content: 'Detailed architecture benchmarks.',
         metadata_json: {},
+        published_at: '2026-12-11T10:00:00Z',
+        verdict: 'must_read',
         score: 92,
         one_liner: 'Isolated worktree sandbox for parallel coding agents.',
+        title_zh: null,
+        title_en: 'MCP Worktree Sandbox',
+        summary_zh: null,
+        summary_en: 'Isolated worktree sandbox for parallel coding agents.',
       },
       {
         id: 3,
@@ -192,8 +210,14 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         raw_summary: 'Low-latency MLA decoding kernel.',
         raw_content: 'Achieves 2.4x decode throughput on H800.',
         metadata_json: {},
+        published_at: '2026-12-12T10:00:00Z',
+        verdict: 'must_read',
         score: 84,
-        one_liner: 'Low-latency MLA decoding kernel with 2.4x throughput.',
+        one_liner: '已有旧版中文摘要但缺少双语字段。',
+        title_zh: null,
+        title_en: null,
+        summary_zh: null,
+        summary_en: null,
       },
       {
         id: 4,
@@ -205,8 +229,14 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         raw_summary: 'Context budget design notes.',
         raw_content: 'Notes on context engineering.',
         metadata_json: {},
+        published_at: '2026-12-09T10:00:00Z',
+        verdict: 'skim',
         score: 70,
         one_liner: 'Context budget engineering patterns for LLM agents.',
+        title_zh: null,
+        title_en: 'Remaining English Item',
+        summary_zh: null,
+        summary_en: 'Context budget engineering patterns for LLM agents.',
       },
       {
         id: 5,
@@ -218,10 +248,19 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         raw_summary: 'Event recap.',
         raw_content: 'Summit recap.',
         metadata_json: {},
+        published_at: '2026-12-12T11:00:00Z',
+        verdict: 'skip',
         score: 30,
         one_liner: 'Annual conference recap.',
+        title_zh: null,
+        title_en: 'Low Score English Item',
+        summary_zh: null,
+        summary_en: 'Annual conference recap.',
       },
     ];
+
+    const isMissingBilingualRow = (item: StoredItem) =>
+      !containsChinese(item.one_liner) || !item.title_zh || !item.summary_zh || !item.summary_en;
 
     const capturedQueries: string[] = [];
 
@@ -230,10 +269,18 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
       if (text.includes('INSERT INTO item_analyses')) {
         const itemId = Number(values[0]);
         const oneLiner = String(values[1]);
-        const score = Number(values[3]);
+        const titleZh = values[2] == null ? null : String(values[2]);
+        const titleEn = values[3] == null ? null : String(values[3]);
+        const summaryZh = values[4] == null ? null : String(values[4]);
+        const summaryEn = values[5] == null ? null : String(values[5]);
+        const score = Number(values[9]);
         const target = dbItems.find((item) => item.id === itemId);
         if (target) {
           target.one_liner = oneLiner;
+          target.title_zh = titleZh;
+          target.title_en = titleEn;
+          target.summary_zh = summaryZh;
+          target.summary_en = summaryEn;
           target.score = score;
         }
       }
@@ -243,9 +290,9 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
     const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
       capturedQueries.push(queryText);
       const minScore = Number(params[0] ?? 0);
-      const filterNonChinese = queryText.includes("!~ '[\\u4e00-\\u9fff]'");
+      const filterMissingBilingual = queryText.includes('a.title_zh');
       let matches = dbItems.filter(
-        (item) => item.score >= minScore && (!filterNonChinese || !containsChinese(item.one_liner))
+        (item) => item.score >= minScore && (!filterMissingBilingual || isMissingBilingualRow(item))
       );
 
       if (queryText.includes('COUNT(*)::int AS remaining')) {
@@ -256,7 +303,13 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
         return [{ remaining: matches.length }];
       }
 
-      matches.sort((a, b) => b.score - a.score || b.id - a.id);
+      matches.sort(
+        (a, b) =>
+          (a.verdict === 'skip' ? 1 : 0) - (b.verdict === 'skip' ? 1 : 0) ||
+          b.score - a.score ||
+          new Date(b.published_at).getTime() - new Date(a.published_at).getTime() ||
+          b.id - a.id
+      );
       const limit = Number(params[1] ?? 8);
       return matches.slice(0, limit);
     });
@@ -270,10 +323,14 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
             {
               message: {
                 content: JSON.stringify({
-                  oneLiner: '基于 Worktree 隔离的 MCP 执行框架，将并行编码吞吐提升 2.4 倍。',
+                  title_zh: 'Worktree 隔离沙箱将并行编码吞吐提升 2.4 倍',
+                  title_en: 'Worktree Sandbox Boosts Parallel Agent Throughput 2.4x',
+                  summary_zh: '基于 Worktree 隔离的 MCP 执行框架，将并行编码吞吐提升 2.4 倍。',
+                  summary_en: 'MCP execution framework using git worktree isolation for 2.4x parallel throughput.',
+                  highlights_zh: ['原生隔离 Worktree 执行环境', 'FlashMLA 解码吞吐提升 2.4 倍'],
+                  highlights_en: ['Native git worktree isolation', '2.4x decode throughput with FlashMLA'],
                   verdict: 'must_read',
                   score: 90,
-                  highlights: ['原生隔离 Worktree 执行环境', 'FlashMLA 解码吞吐提升 2.4 倍'],
                   fitScenarios: '适合构建高并发 Agent 工具链的工程团队。',
                   tags: ['mcp', 'harness', 'worktree'],
                   securitySummary: '未发现高危命令规则命中。',
@@ -296,26 +353,36 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
       const res = await reanalyzeBatch(env, { limit: 2, minScore: 50, onlyNonChinese: true }, mockSql);
 
       expect(res).toEqual({
+        requested: 2,
         processed: 2,
         updated: 2,
-        remaining: 1, // Item 4 (score 70) still non-Chinese; Item 5 is below minScore=50
+        failed: 0,
+        remaining: 1, // Item 4 (score 70) still missing bilingual; Item 5 is below minScore=50
+        remainingMissingBilingual: 1,
         errors: [],
       });
       expect(capturedQueries[0]).toContain("COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'");
-      expect(capturedQueries[0]).toContain('ORDER BY COALESCE(a.score, 0) DESC, i.id DESC');
-      expect(containsChinese(dbItems.find((i) => i.id === 2)!.one_liner)).toBe(true);
-      expect(containsChinese(dbItems.find((i) => i.id === 3)!.one_liner)).toBe(true);
-      expect(containsChinese(dbItems.find((i) => i.id === 4)!.one_liner)).toBe(false);
+      expect(capturedQueries[0]).toContain("NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL");
+      expect(capturedQueries[0]).toContain("NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL");
+      expect(capturedQueries[0]).toContain("CASE WHEN LOWER(COALESCE(a.verdict, '')) = 'skip' THEN 1 ELSE 0 END ASC");
+      expect(capturedQueries[0]).toContain('COALESCE(a.score, 0) DESC');
+      expect(capturedQueries[0]).toContain('COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST');
+      expect(dbItems.find((i) => i.id === 2)!.title_zh).toBe('Worktree 隔离沙箱将并行编码吞吐提升 2.4 倍');
+      expect(dbItems.find((i) => i.id === 3)!.summary_en).toContain('2.4x parallel throughput');
+      expect(dbItems.find((i) => i.id === 4)!.title_zh).toBeNull();
 
-      // Now test onlyNonChinese: false -> processes top 2 regardless of Chinese, remaining = 2
+      // Now test onlyMissingBilingual: false -> processes top 2 regardless of bilingual status
       const allRes = await reanalyzeBatch(
         env,
-        { limit: 2, minScore: 50, onlyNonChinese: false },
+        { limit: 2, minScore: 50, onlyMissingBilingual: false },
         mockSql
       );
+      expect(allRes.requested).toBe(2);
       expect(allRes.processed).toBe(2);
       expect(allRes.updated).toBe(2);
+      expect(allRes.failed).toBe(0);
       expect(allRes.remaining).toBe(2); // 4 items >= 50 minus 2 processed
+      expect(allRes.remainingMissingBilingual).toBe(1); // Item 4 still missing bilingual
       expect(allRes.errors).toEqual([]);
     } finally {
       fetchSpy.mockRestore();
@@ -366,9 +433,12 @@ describe('POST /api/items/reanalyze-batch CJK filtering & batch execution', () =
     const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
     const res = await reanalyzeBatch(createTestEnv(), { limit: 2, minScore: 50, onlyNonChinese: true }, mockSql);
 
+    expect(res.requested).toBe(2);
     expect(res.processed).toBe(2);
     expect(res.updated).toBe(1);
+    expect(res.failed).toBe(1);
     expect(res.remaining).toBe(1);
+    expect(res.remainingMissingBilingual).toBe(1);
     expect(res.errors).toHaveLength(1);
     expect(res.errors[0]).toContain('Item 22');
     expect(res.errors[0]).toContain('simulated db write timeout');

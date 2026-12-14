@@ -6,10 +6,27 @@ export const healthRoutes = new Hono<AppEnv>();
 
 healthRoutes.get('/', async (c) => {
   let dbUp = false;
+  let schemaVersion: string | null = null;
   try {
     const sql = getSql(c.env);
     const rows = await sql`SELECT 1 AS ok`;
     dbUp = rows.length > 0 && Number(rows[0].ok) === 1;
+    if (dbUp) {
+      try {
+        const schemaRows = await sql`
+          SELECT version
+          FROM flyway_schema_history
+          WHERE success = TRUE
+          ORDER BY installed_rank DESC
+          LIMIT 1
+        `;
+        if (schemaRows.length > 0 && schemaRows[0].version != null) {
+          schemaVersion = String(schemaRows[0].version);
+        }
+      } catch {
+        schemaVersion = null;
+      }
+    }
   } catch {
     dbUp = false;
   }
@@ -22,6 +39,7 @@ healthRoutes.get('/', async (c) => {
   const status: HealthStatus = {
     status: dbUp ? 'UP' : 'DEGRADED',
     database: dbUp ? 'connected' : 'unreachable',
+    schemaVersion,
     llmMode,
     storageBackend: 'cloudflare-workers-neon',
     pipelineRunning: false,

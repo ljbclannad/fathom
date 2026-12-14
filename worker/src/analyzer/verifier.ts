@@ -15,6 +15,12 @@ export interface VerifiableItem {
 
 export interface VerificationResult {
   oneLiner: string;
+  titleZh: string | null;
+  titleEn: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  highlightsZh: string[];
+  highlightsEn: string[];
   verdict: 'must_read' | 'skim' | 'skip';
   score: number;
   highlights: string[];
@@ -30,6 +36,50 @@ const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
 const FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
 const BENCHMARK_REVIEW_MIN_SCORE = 78;
+const MAX_BILINGUAL_HIGHLIGHTS = 3;
+const CJK_REGEX = /[\u4e00-\u9fff]/;
+
+function containsChineseText(text: string | null | undefined): boolean {
+  return Boolean(text && CJK_REGEX.test(text));
+}
+
+function cleanHeadline(rawTitle: string | null | undefined): string {
+  if (!rawTitle || !rawTitle.trim()) return '';
+  return rawTitle.replace(/\s+/g, ' ').trim();
+}
+
+function readStringField(
+  parsed: Record<string, unknown>,
+  ...keys: string[]
+): string {
+  for (const key of keys) {
+    const val = parsed[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function readStringArrayField(
+  parsed: Record<string, unknown>,
+  maxItems: number,
+  ...keys: string[]
+): string[] {
+  for (const key of keys) {
+    const val = parsed[key];
+    if (Array.isArray(val)) {
+      const items = val
+        .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+        .filter((entry) => entry.length > 0)
+        .slice(0, maxItems);
+      if (items.length > 0) {
+        return items;
+      }
+    }
+  }
+  return [];
+}
 
 const TECHNICAL_SIGNAL_MARKERS: readonly string[] = [
   'technical report',
@@ -677,22 +727,36 @@ export function analyzeItemHeuristically(
     verdict = 'skip';
   }
 
+  const oneLiner = buildOneLiner(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport);
+  const highlights = buildHighlights(
+    item,
+    meta,
+    stars,
+    hnPoints,
+    upvotes,
+    detectedFiles,
+    securityReport,
+    isLikelyPrFluff,
+    frontierLaunch,
+    benchmarkReview
+  );
+  const cleanedTitle = cleanHeadline(item.title);
+  const titleIsChinese = containsChineseText(cleanedTitle);
+  const oneLinerIsChinese = containsChineseText(oneLiner);
+  const highlightsAreChinese = highlights.some((h) => containsChineseText(h));
+  const topHighlights = highlights.slice(0, MAX_BILINGUAL_HIGHLIGHTS);
+
   return {
-    oneLiner: buildOneLiner(item, meta, stars, hnPoints, upvotes, detectedFiles, securityReport),
+    oneLiner,
+    titleZh: titleIsChinese ? cleanedTitle : null,
+    titleEn: !titleIsChinese && cleanedTitle ? cleanedTitle : null,
+    summaryZh: oneLinerIsChinese ? oneLiner : null,
+    summaryEn: !oneLinerIsChinese && oneLiner ? oneLiner : null,
+    highlightsZh: highlightsAreChinese ? topHighlights : [],
+    highlightsEn: highlightsAreChinese ? [] : topHighlights,
     verdict,
     score,
-    highlights: buildHighlights(
-      item,
-      meta,
-      stars,
-      hnPoints,
-      upvotes,
-      detectedFiles,
-      securityReport,
-      isLikelyPrFluff,
-      frontierLaunch,
-      benchmarkReview
-    ),
+    highlights,
     fitScenarios: buildFitScenarios(item, securityReport, isLikelyPrFluff),
     tags: inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview),
     securityReport,
@@ -712,26 +776,37 @@ export function normalizeAnalysisLanguage(raw?: string | null): string {
 export function buildSystemPrompt(analysisLanguage?: string | null): string {
   const normalizedLang = normalizeAnalysisLanguage(analysisLanguage);
   const lower = normalizedLang.toLowerCase();
-  let languageInstruction: string;
-  if (lower.startsWith('zh')) {
-    languageInstruction =
-      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in crisp, natural technical ' +
-      'Simplified Chinese (简体中文) tailored for staff engineers. ' +
-      '`oneLiner` MUST be a crisp, compelling 1-2 sentence Chinese hook (30-65 Chinese characters) that clearly states ' +
-      'what concrete problem it solves plus its key technical highlight, mechanism, or benchmark/metric; ' +
-      'explicitly FORBIDDEN to use vague boilerplate like "这是一个开发者工具" or repeat the title verbatim. ' +
-      '`highlights` MUST contain 2-4 concrete, specific engineering takeaways (each <= 35 Chinese characters), ' +
-      'preserving original English technical nouns, identifiers, and proper names verbatim ' +
-      '(e.g., SKILL.md, MCP, Worktree, FlashMLA, framework/model/library names). ' +
+  let bilingualGuidance: string;
+  if (lower.startsWith('en')) {
+    bilingualGuidance =
+      'Bilingual output contract (single call, ALWAYS populate BOTH Chinese and English fields): ' +
+      '- `title_zh`: Natural, punchy, news-style Simplified Chinese headline (16-28 Chinese characters). ' +
+      'Remove trailing verbose subtitles or `owner/repo —` boilerplate unless essential; keep iconic product/project names ' +
+      '(e.g., deer-flow, Claude Code, Gemini Audio, Antigravity SDK, Lean 4, SKILL.md, MCP, FlashMLA) intact. ' +
+      '- `title_en`: Clean, concise English headline (keep/refine concisely if original is English; translate cleanly if original is Chinese). ' +
+      '- `summary_zh`: 2-3 sentences of plain, jargon-friendly Simplified Chinese explaining what it is, what problem it solves, ' +
+      'and why it matters or how developers can use it. Explain niche English jargon (e.g., harness, sandbox, worktree, formal verification) ' +
+      'naturally in plain Chinese or brief parentheses. Never repeat the title verbatim or use vague filler. ' +
+      '- `summary_en`: 2-3 crisp, factual English sentences summarizing the core release/finding and practical impact. ' +
+      '- `highlights_zh`: Array of up to 3 short, concrete Simplified Chinese bullet takeaways (no fluff). ' +
+      '- `highlights_en`: Array of up to 3 short, concrete English bullet takeaways (no fluff). ' +
+      '- `oneLiner`: Mirror `summary_zh` when available (or concise, natural technical English hook), and `fitScenarios` / `securitySummary` in concise technical English. ' +
       "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
-  } else if (lower.startsWith('en')) {
-    languageInstruction =
-      'Output language: Write `oneLiner`, `highlights`, `fitScenarios`, and `securitySummary` in concise, natural technical English. ' +
-      '`oneLiner` should be a compelling 1-2 sentence hook stating the concrete problem solved plus a technical highlight or metric (never repeat the title verbatim). ';
   } else {
-    languageInstruction =
-      `Output language: Write \`oneLiner\`, \`highlights\`, \`fitScenarios\`, and \`securitySummary\` in crisp, natural technical ${normalizedLang} ` +
-      'while preserving original English technical nouns and framework/model names. ';
+    bilingualGuidance =
+      'Bilingual output contract (single call, ALWAYS populate BOTH Simplified Chinese 简体中文 and English fields): ' +
+      '- `title_zh`: Natural, punchy, news-style Simplified Chinese headline (16-28 Chinese characters, 简体中文). ' +
+      'NO trailing verbose subtitle or `owner/repo —` boilerplate unless essential; preserve iconic product/project names ' +
+      '(e.g., deer-flow, Claude Code, Gemini Audio, Antigravity SDK, Lean 4, SKILL.md, MCP, Worktree, FlashMLA) verbatim. ' +
+      '- `title_en`: Clean, concise English headline (refine/keep concise if original is already clean English; translate cleanly to natural English if original is Chinese). ' +
+      '- `summary_zh`: 2-3 sentences of plain, jargon-friendly Simplified Chinese ("说人话") explaining what it is, what concrete problem it solves, ' +
+      'and why it matters / how developers can use it; when niche English technical jargon appears (like harness, sandbox, worktree, formal verification), ' +
+      'explain it naturally in plain Chinese or with brief parentheses. Explicitly FORBIDDEN to use vague boilerplate like "这是一个开发者工具" or repeat the title verbatim. ' +
+      '- `summary_en`: 2-3 crisp, factual English sentences summarizing the core release/finding and practical engineering impact. ' +
+      '- `highlights_zh`: Array of up to 3 short, concrete Simplified Chinese bullet takeaways (each <= 35 Chinese characters, no fluff). ' +
+      '- `highlights_en`: Array of up to 3 short, concrete English bullet takeaways (no fluff). ' +
+      '- `oneLiner`: Set equal to `summary_zh` (legacy compatibility), `highlights`: mirror `highlights_zh`, and `fitScenarios` / `securitySummary`: crisp Simplified Chinese. ' +
+      "Keep `verdict` as 'must_read'|'skim'|'skip' and `tags` as 3-5 concise lowercase slugs. ";
   }
 
   return (
@@ -751,9 +826,11 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
     "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
     '("How <Company> and OpenAI..."), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements ' +
     'from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. ' +
-    languageInstruction +
-    "Return ONLY valid JSON with keys: oneLiner (string), verdict ('must_read'|'skim'|'skip'), " +
-    'score (int 0-100), highlights (array of 2-4 concise strings), fitScenarios (string), ' +
+    bilingualGuidance +
+    'Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), ' +
+    'highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), ' +
+    "oneLiner (string), verdict ('must_read'|'skim'|'skip'), score (int 0-100), " +
+    'highlights (array of up to 3 concise strings), fitScenarios (string), ' +
     'tags (array of 3-5 lowercase tags), securitySummary (string).'
   );
 }
@@ -841,78 +918,140 @@ export async function analyzeItem(
     }
 
     const parsed = JSON.parse(stripCodeFences(content)) as Record<string, unknown>;
-    const rawOneLiner = parsed.oneLiner ?? parsed.one_liner;
-    const oneLiner =
-      typeof rawOneLiner === 'string' && rawOneLiner.trim() ? rawOneLiner.trim() : item.title;
-
-    const rawVerdict = String(parsed.verdict ?? 'skim').toLowerCase();
-    let verdict: 'must_read' | 'skim' | 'skip' =
-      rawVerdict === 'must_read' || rawVerdict === 'skim' || rawVerdict === 'skip'
-        ? rawVerdict
-        : 'skim';
-
-    const rawScore = toInt(parsed.score);
-    let score = Math.max(0, Math.min(100, rawScore || 65));
-
-    const highRisk = securityReport.risk_level === 'high';
-    if (!highRisk && isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance)) {
-      score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
-      verdict = 'must_read';
-    } else if (
-      !highRisk &&
-      isHandsOnBenchmarkReview(
-        item.title,
-        item.rawSummary,
-        item.rawContent,
-        item.canonicalUrl,
-        item.provenance
-      )
-    ) {
-      score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
-      verdict = 'must_read';
-    }
-
-    const highlights = Array.isArray(parsed.highlights)
-      ? parsed.highlights
-          .map((h) => String(h).trim())
-          .filter((h) => h.length > 0)
-      : [];
-    if (highlights.length === 0) {
-      highlights.push(oneLiner);
-    }
-
-    const rawFit = parsed.fitScenarios ?? parsed.fit_scenarios;
-    const defaultFitScenarios = analysisLanguage.toLowerCase().startsWith('en')
-      ? 'Useful for engineers evaluating tooling and patterns in this domain.'
-      : '适合评估该领域工程工具与架构实践的研发工程师参考。';
-    const fitScenarios =
-      typeof rawFit === 'string' && rawFit.trim() ? rawFit.trim() : defaultFitScenarios;
-
-    const tags = Array.isArray(parsed.tags)
-      ? parsed.tags
-          .map((t) => String(t).trim().toLowerCase())
-          .filter((t) => t.length > 0)
-      : [];
-
-    const rawSecSummary = parsed.securitySummary ?? parsed.security_summary;
-    const securitySummary =
-      typeof rawSecSummary === 'string' && rawSecSummary.trim()
-        ? rawSecSummary.trim()
-        : buildSecuritySummary(securityReport);
-
-    return {
-      oneLiner,
-      verdict,
-      score,
-      highlights,
-      fitScenarios,
-      tags,
-      securityReport,
-      securitySummary,
-      modelName: model,
-      analyzedAt: new Date().toISOString(),
-    };
+    return parseLlmVerificationPayload(item, securityReport, parsed, model, analysisLanguage);
   } catch {
     return analyzeItemHeuristically(item, securityReport);
   }
+}
+
+export function parseLlmVerificationPayload(
+  item: VerifiableItem,
+  securityReport: SecurityReport,
+  parsed: Record<string, unknown>,
+  modelName: string,
+  analysisLanguage: string = DEFAULT_ANALYSIS_LANGUAGE
+): VerificationResult {
+  const rawOneLiner = readStringField(parsed, 'one_liner', 'oneLiner');
+  let titleZh = readStringField(parsed, 'title_zh', 'titleZh');
+  let titleEn = readStringField(parsed, 'title_en', 'titleEn');
+  let summaryZh = readStringField(parsed, 'summary_zh', 'summaryZh');
+  let summaryEn = readStringField(parsed, 'summary_en', 'summaryEn');
+
+  const cleanedItemTitle = cleanHeadline(item.title);
+  if (!titleZh && containsChineseText(cleanedItemTitle)) {
+    titleZh = cleanedItemTitle;
+  }
+  if (!titleEn && cleanedItemTitle && !containsChineseText(cleanedItemTitle)) {
+    titleEn = cleanedItemTitle;
+  }
+  if (!summaryZh && containsChineseText(rawOneLiner)) {
+    summaryZh = rawOneLiner;
+  }
+  if (!summaryEn && rawOneLiner && !containsChineseText(rawOneLiner)) {
+    summaryEn = rawOneLiner;
+  }
+
+  const oneLiner = summaryZh || rawOneLiner || summaryEn || cleanedItemTitle || item.title;
+
+  const rawVerdict = String(parsed.verdict ?? 'skim').toLowerCase();
+  let verdict: 'must_read' | 'skim' | 'skip' =
+    rawVerdict === 'must_read' || rawVerdict === 'skim' || rawVerdict === 'skip'
+      ? rawVerdict
+      : 'skim';
+
+  const rawScore =
+    parsed.score !== undefined && parsed.score !== null
+      ? toInt(parsed.score)
+      : toInt(parsed.relevance_score);
+  let score = Math.max(0, Math.min(100, rawScore || 65));
+
+  const highRisk = securityReport.risk_level === 'high';
+  if (!highRisk && isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance)) {
+    score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
+    verdict = 'must_read';
+  } else if (
+    !highRisk &&
+    isHandsOnBenchmarkReview(
+      item.title,
+      item.rawSummary,
+      item.rawContent,
+      item.canonicalUrl,
+      item.provenance
+    )
+  ) {
+    score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
+    verdict = 'must_read';
+  }
+
+  const legacyHighlights = readStringArrayField(parsed, Number.MAX_SAFE_INTEGER, 'highlights');
+  let highlightsZh = readStringArrayField(
+    parsed,
+    MAX_BILINGUAL_HIGHLIGHTS,
+    'highlights_zh',
+    'highlightsZh'
+  );
+  let highlightsEn = readStringArrayField(
+    parsed,
+    MAX_BILINGUAL_HIGHLIGHTS,
+    'highlights_en',
+    'highlightsEn'
+  );
+
+  if (
+    highlightsZh.length === 0 &&
+    legacyHighlights.length > 0 &&
+    legacyHighlights.some((h) => containsChineseText(h))
+  ) {
+    highlightsZh = legacyHighlights.slice(0, MAX_BILINGUAL_HIGHLIGHTS);
+  }
+  if (
+    highlightsEn.length === 0 &&
+    legacyHighlights.length > 0 &&
+    legacyHighlights.every((h) => !containsChineseText(h))
+  ) {
+    highlightsEn = legacyHighlights.slice(0, MAX_BILINGUAL_HIGHLIGHTS);
+  }
+
+  const highlights =
+    highlightsZh.length > 0
+      ? [...highlightsZh]
+      : legacyHighlights.length > 0
+        ? [...legacyHighlights]
+        : highlightsEn.length > 0
+          ? [...highlightsEn]
+          : [oneLiner];
+
+  const rawFit = readStringField(parsed, 'fit_scenarios', 'fitScenarios');
+  const defaultFitScenarios = analysisLanguage.toLowerCase().startsWith('en')
+    ? 'Useful for engineers evaluating tooling and patterns in this domain.'
+    : '适合评估该领域工程工具与架构实践的研发工程师参考。';
+  const fitScenarios = rawFit || defaultFitScenarios;
+
+  const tags = Array.isArray(parsed.tags)
+    ? parsed.tags
+        .map((t) => String(t).trim().toLowerCase())
+        .filter((t) => t.length > 0)
+    : [];
+
+  const rawSecSummary = readStringField(parsed, 'securitySummary', 'security_summary');
+  const securitySummary = rawSecSummary || buildSecuritySummary(securityReport);
+
+  return {
+    oneLiner,
+    titleZh: titleZh || null,
+    titleEn: titleEn || null,
+    summaryZh: summaryZh || null,
+    summaryEn: summaryEn || null,
+    highlightsZh,
+    highlightsEn,
+    verdict,
+    score,
+    highlights,
+    fitScenarios,
+    tags,
+    securityReport,
+    securitySummary,
+    modelName,
+    analyzedAt: new Date().toISOString(),
+  };
 }

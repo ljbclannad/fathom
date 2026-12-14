@@ -98,17 +98,37 @@ function normalizeSecurityReport(raw: unknown): SecurityReport {
   };
 }
 
+function normalizeNullableText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asStringList(raw: unknown): string[] {
+  const parsed = asJson<unknown>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+    .filter((entry) => entry.length > 0);
+}
+
 function mapAnalysis(row: Record<string, unknown>): Analysis | null {
   if (row.analysis_id === null || row.analysis_id === undefined) {
     return null;
   }
   return {
     oneLiner: String(row.one_liner ?? ''),
+    titleZh: normalizeNullableText(row.title_zh),
+    titleEn: normalizeNullableText(row.title_en),
+    summaryZh: normalizeNullableText(row.summary_zh),
+    summaryEn: normalizeNullableText(row.summary_en),
+    highlightsZh: asStringList(row.highlights_zh_json),
+    highlightsEn: asStringList(row.highlights_en_json),
     verdict: String(row.verdict ?? 'skim'),
     score: Number(row.score ?? 50),
-    highlights: asJson<string[]>(row.highlights_json, []),
+    highlights: asStringList(row.highlights_json),
     fitScenarios: String(row.fit_scenarios ?? ''),
-    tags: asJson<string[]>(row.tags_json, []),
+    tags: asStringList(row.tags_json),
     securityReport: normalizeSecurityReport(row.security_report_json),
     modelName: String(row.model_name ?? ''),
     analyzedAt: toIso(row.analyzed_at),
@@ -146,6 +166,8 @@ function mapItemCard(row: Record<string, unknown>, authenticated: boolean): Item
       ? row.source_pack_code.trim()
       : null;
 
+  const analysis = mapAnalysis(row);
+
   return {
     id: Number(row.id),
     sourceId:
@@ -159,6 +181,12 @@ function mapItemCard(row: Record<string, unknown>, authenticated: boolean): Item
     contentType: String(row.content_type ?? 'article'),
     provenance: String(row.provenance ?? 'community'),
     title: String(row.title),
+    titleZh: analysis?.titleZh ?? null,
+    titleEn: analysis?.titleEn ?? null,
+    summaryZh: analysis?.summaryZh ?? null,
+    summaryEn: analysis?.summaryEn ?? null,
+    highlightsZh: analysis?.highlightsZh ?? [],
+    highlightsEn: analysis?.highlightsEn ?? [],
     author: row.author !== null && row.author !== undefined ? String(row.author) : '',
     rawSummary:
       row.raw_summary !== null && row.raw_summary !== undefined ? String(row.raw_summary) : '',
@@ -166,7 +194,7 @@ function mapItemCard(row: Record<string, unknown>, authenticated: boolean): Item
     status: String(row.status ?? 'pending'),
     publishedAt: toIso(row.published_at ?? row.fetched_at),
     fetchedAt: toIso(row.fetched_at),
-    analysis: mapAnalysis(row),
+    analysis,
     note: mapNote(row, authenticated),
   };
 }
@@ -276,9 +304,14 @@ export async function queryItemCards(
     const searchClauses = [
       `POSITION(${p} IN LOWER(COALESCE(i.title, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.raw_summary, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(i.raw_content, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.author, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.canonical_url, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(a.one_liner, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.title_zh, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.title_en, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.summary_zh, ''))) > 0`,
+      `POSITION(${p} IN LOWER(COALESCE(a.summary_en, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(a.fit_scenarios, ''))) > 0`,
       `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE POSITION(${p} IN LOWER(t)) > 0)`,
     ];
@@ -314,6 +347,12 @@ export async function queryItemCards(
       s.pack_code AS source_pack_code,
       a.id AS analysis_id,
       a.one_liner,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
       a.verdict,
       a.score,
       a.highlights_json,
@@ -363,6 +402,12 @@ export async function getItemDetailById(
           s.pack_code AS source_pack_code,
           a.id AS analysis_id,
           a.one_liner,
+          a.title_zh,
+          a.title_en,
+          a.summary_zh,
+          a.summary_en,
+          a.highlights_zh_json,
+          a.highlights_en_json,
           a.verdict,
           a.score,
           a.highlights_json,
@@ -402,6 +447,12 @@ export async function getItemDetailById(
           s.pack_code AS source_pack_code,
           a.id AS analysis_id,
           a.one_liner,
+          a.title_zh,
+          a.title_en,
+          a.summary_zh,
+          a.summary_en,
+          a.highlights_zh_json,
+          a.highlights_en_json,
           a.verdict,
           a.score,
           a.highlights_json,

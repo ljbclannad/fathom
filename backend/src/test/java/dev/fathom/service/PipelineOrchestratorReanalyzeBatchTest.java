@@ -62,7 +62,7 @@ class PipelineOrchestratorReanalyzeBatchTest {
 
         assertThat(PipelineOrchestrator.normalizeBatchLimit(null)).isEqualTo(8);
         assertThat(PipelineOrchestrator.normalizeBatchLimit(0)).isEqualTo(1);
-        assertThat(PipelineOrchestrator.normalizeBatchLimit(100)).isEqualTo(25);
+        assertThat(PipelineOrchestrator.normalizeBatchLimit(100)).isEqualTo(20);
         assertThat(PipelineOrchestrator.normalizeMinScore(null)).isEqualTo(50);
         assertThat(PipelineOrchestrator.normalizeMinScore(-10)).isEqualTo(0);
         assertThat(PipelineOrchestrator.normalizeMinScore(120)).isEqualTo(100);
@@ -95,30 +95,39 @@ class PipelineOrchestratorReanalyzeBatchTest {
         ItemAnalysisEntity aChinese = new ItemAnalysisEntity();
         aChinese.setId(101L);
         aChinese.setItemId(1L);
+        aChinese.setVerdict("must_read");
         aChinese.setScore(98);
         aChinese.setOneLiner("解决多 Agent 并行编排延迟问题，吞吐提升 2.3 倍。");
+        aChinese.setTitleZh("多 Agent 并行编排框架大幅降低调度延迟");
+        aChinese.setTitleEn("Multi-Agent Orchestrator Cuts Scheduling Latency");
+        aChinese.setSummaryZh("解决多 Agent 并行编排延迟问题，吞吐提升 2.3 倍。");
+        aChinese.setSummaryEn("Reduces multi-agent scheduling latency and improves throughput by 2.3x.");
 
         ItemAnalysisEntity aEngHigh = new ItemAnalysisEntity();
         aEngHigh.setId(102L);
         aEngHigh.setItemId(2L);
+        aEngHigh.setVerdict("must_read");
         aEngHigh.setScore(92);
         aEngHigh.setOneLiner("Sandboxed MCP runtime for agent workflows.");
 
         ItemAnalysisEntity aEngMid = new ItemAnalysisEntity();
         aEngMid.setId(103L);
         aEngMid.setItemId(3L);
+        aEngMid.setVerdict("must_read");
         aEngMid.setScore(78);
-        aEngMid.setOneLiner("Zero-copy inference kernel for MoE models.");
+        aEngMid.setOneLiner("已有旧版中文摘要但缺少双语标题和英文摘要。");
 
         ItemAnalysisEntity aEngThird = new ItemAnalysisEntity();
         aEngThird.setId(104L);
         aEngThird.setItemId(4L);
+        aEngThird.setVerdict("skim");
         aEngThird.setScore(65);
         aEngThird.setOneLiner("Context window evaluation benchmark suite.");
 
         ItemAnalysisEntity aEngLow = new ItemAnalysisEntity();
         aEngLow.setId(105L);
         aEngLow.setItemId(5L);
+        aEngLow.setVerdict("skip");
         aEngLow.setScore(35);
         aEngLow.setOneLiner("Low score PR post.");
 
@@ -131,23 +140,36 @@ class PipelineOrchestratorReanalyzeBatchTest {
         when(verificationAnalyzer.analyze(engHigh)).thenAnswer(inv -> {
             ItemAnalysisEntity updated = new ItemAnalysisEntity();
             updated.setItemId(2L);
+            updated.setVerdict("must_read");
             updated.setScore(93);
             updated.setOneLiner("面向 Agent 工具链的沙箱 MCP 运行时，隔离高危命令执行。");
+            updated.setTitleZh("沙箱 MCP 运行时隔离 Agent 高危命令");
+            updated.setTitleEn("Sandboxed MCP Runtime Isolates Agent Commands");
+            updated.setSummaryZh("面向 Agent 工具链的沙箱 MCP 运行时，隔离高危命令执行。");
+            updated.setSummaryEn("Sandboxed MCP runtime isolating risky agent tool execution.");
             return updated;
         });
         when(verificationAnalyzer.analyze(engMid)).thenAnswer(inv -> {
             ItemAnalysisEntity updated = new ItemAnalysisEntity();
             updated.setItemId(3L);
+            updated.setVerdict("must_read");
             updated.setScore(80);
             updated.setOneLiner("面向 MoE 模型的零拷贝推理内核，显著降低首字延迟。");
+            updated.setTitleZh("MoE 零拷贝推理内核显著降低首字延迟");
+            updated.setTitleEn("Zero-Copy MoE Inference Kernel Reduces TTFT");
+            updated.setSummaryZh("面向 MoE 模型的零拷贝推理内核，显著降低首字延迟。");
+            updated.setSummaryEn("Zero-copy inference kernel for MoE models cutting time-to-first-token.");
             return updated;
         });
 
         ReanalyzeBatchResponse result = orchestrator.reanalyzeBatch(2, 50, true);
 
+        assertThat(result.requested()).isEqualTo(2);
         assertThat(result.processed()).isEqualTo(2);
         assertThat(result.updated()).isEqualTo(2);
-        assertThat(result.remaining()).isEqualTo(1); // Only engThird (score 65) still non-Chinese >= 50
+        assertThat(result.failed()).isEqualTo(0);
+        assertThat(result.remaining()).isEqualTo(1); // Only engThird (score 65) still missing bilingual >= 50
+        assertThat(result.remainingMissingBilingual()).isEqualTo(1);
         assertThat(result.errors()).isEmpty();
         verify(verificationAnalyzer).analyze(engHigh);
         verify(verificationAnalyzer).analyze(engMid);
@@ -207,10 +229,80 @@ class PipelineOrchestratorReanalyzeBatchTest {
 
         ReanalyzeBatchResponse result = orchestrator.reanalyzeBatch(2, 50, false);
 
+        assertThat(result.requested()).isEqualTo(2);
         assertThat(result.processed()).isEqualTo(2);
         assertThat(result.updated()).isEqualTo(1);
+        assertThat(result.failed()).isEqualTo(1);
         assertThat(result.remaining()).isEqualTo(1); // itemC not yet processed
         assertThat(result.errors()).hasSize(1);
         assertThat(result.errors().get(0)).contains("Item 11").contains("LLM upstream timeout");
+    }
+
+    @Test
+    void prioritizesNonSkipThenHighestScoreThenNewestPublishedAt() {
+        PipelineOrchestrator orchestrator = createOrchestrator();
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+
+        ItemEntity skipHigh = new ItemEntity();
+        skipHigh.setId(31L);
+        skipHigh.setTitle("Skip High Score");
+        skipHigh.setPublishedAt(now);
+
+        ItemEntity olderTop = new ItemEntity();
+        olderTop.setId(32L);
+        olderTop.setTitle("Older Top");
+        olderTop.setPublishedAt(now.minusDays(2));
+
+        ItemEntity newerTop = new ItemEntity();
+        newerTop.setId(33L);
+        newerTop.setTitle("Newer Top");
+        newerTop.setPublishedAt(now.minusHours(1));
+
+        ItemAnalysisEntity aSkip = new ItemAnalysisEntity();
+        aSkip.setId(301L);
+        aSkip.setItemId(31L);
+        aSkip.setVerdict("skip");
+        aSkip.setScore(95);
+        aSkip.setOneLiner("Skip noise");
+
+        ItemAnalysisEntity aOlder = new ItemAnalysisEntity();
+        aOlder.setId(302L);
+        aOlder.setItemId(32L);
+        aOlder.setVerdict("must_read");
+        aOlder.setScore(88);
+        aOlder.setOneLiner("Older English");
+
+        ItemAnalysisEntity aNewer = new ItemAnalysisEntity();
+        aNewer.setId(303L);
+        aNewer.setItemId(33L);
+        aNewer.setVerdict("must_read");
+        aNewer.setScore(88);
+        aNewer.setOneLiner("Newer English");
+
+        when(itemMapper.selectList(null)).thenReturn(List.of(skipHigh, olderTop, newerTop));
+        when(analysisMapper.selectList(null)).thenReturn(List.of(aSkip, aOlder, aNewer));
+        when(analysisMapper.selectOne(any())).thenReturn(aNewer);
+        when(analysisMapper.updateById(any(ItemAnalysisEntity.class))).thenReturn(1);
+        when(itemMapper.updateById(any(ItemEntity.class))).thenReturn(1);
+        when(verificationAnalyzer.analyze(newerTop)).thenAnswer(inv -> {
+            ItemAnalysisEntity updated = new ItemAnalysisEntity();
+            updated.setItemId(33L);
+            updated.setVerdict("must_read");
+            updated.setScore(88);
+            updated.setOneLiner("最新中文摘要");
+            updated.setTitleZh("最新中文标题");
+            updated.setTitleEn("Newer Top");
+            updated.setSummaryZh("最新中文摘要");
+            updated.setSummaryEn("Newer English summary");
+            return updated;
+        });
+
+        ReanalyzeBatchResponse result = orchestrator.reanalyzeBatch(1, 0, null, true);
+        assertThat(result.processed()).isEqualTo(1);
+        assertThat(result.updated()).isEqualTo(1);
+        assertThat(result.remainingMissingBilingual()).isEqualTo(2);
+        verify(verificationAnalyzer).analyze(newerTop);
+        verify(verificationAnalyzer, never()).analyze(skipHigh);
+        verify(verificationAnalyzer, never()).analyze(olderTop);
     }
 }

@@ -428,7 +428,7 @@ describe('Heuristic Verification Analyzer', () => {
     expect(fallbackResult.verdict).toBe('skip');
   });
 
-  it('builds zh-CN system prompts by default and supports en override with identical JSON schema keys', async () => {
+  it('builds single-call bilingual system prompts, parses bilingual JSON, and handles heuristic fallbacks cleanly', async () => {
     expect(normalizeAnalysisLanguage(undefined)).toBe('zh-CN');
     expect(normalizeAnalysisLanguage('  ')).toBe('zh-CN');
     expect(normalizeAnalysisLanguage('en')).toBe('en');
@@ -436,22 +436,33 @@ describe('Heuristic Verification Analyzer', () => {
     const zhPrompt = buildSystemPrompt();
     expect(zhPrompt).toContain('Simplified Chinese');
     expect(zhPrompt).toContain('简体中文');
-    expect(zhPrompt).toContain('30-65');
+    expect(zhPrompt).toContain('说人话');
+    expect(zhPrompt).toContain('16-28');
     expect(zhPrompt).toContain('这是一个开发者工具');
-    expect(zhPrompt).toContain('2-4');
-    expect(zhPrompt).toContain('35');
     expect(zhPrompt).toContain('SKILL.md');
     expect(zhPrompt).toContain('MCP');
     expect(zhPrompt).toContain('Worktree');
     expect(zhPrompt).toContain('FlashMLA');
+    expect(zhPrompt).toContain('title_zh');
+    expect(zhPrompt).toContain('title_en');
+    expect(zhPrompt).toContain('summary_zh');
+    expect(zhPrompt).toContain('summary_en');
+    expect(zhPrompt).toContain('highlights_zh');
+    expect(zhPrompt).toContain('highlights_en');
     expect(zhPrompt).toContain('oneLiner');
     expect(zhPrompt).toContain('highlights');
     expect(zhPrompt).toContain('fitScenarios');
     expect(zhPrompt).toContain('securitySummary');
 
     const enPrompt = buildSystemPrompt('en');
-    expect(enPrompt).toContain('concise, natural technical English');
+    expect(enPrompt).toContain('Simplified Chinese headline');
     expect(enPrompt).not.toContain('简体中文');
+    expect(enPrompt).toContain('title_zh');
+    expect(enPrompt).toContain('title_en');
+    expect(enPrompt).toContain('summary_zh');
+    expect(enPrompt).toContain('summary_en');
+    expect(enPrompt).toContain('highlights_zh');
+    expect(enPrompt).toContain('highlights_en');
     expect(enPrompt).toContain('oneLiner');
     expect(enPrompt).toContain('highlights');
     expect(enPrompt).toContain('fitScenarios');
@@ -466,7 +477,7 @@ describe('Heuristic Verification Analyzer', () => {
     expect(enDigestPrompt).toContain('concise technical English');
     expect(enDigestPrompt).not.toContain('简体中文');
 
-    // Verify analyzeItem sends the zh-CN system prompt to the LLM endpoint by default
+    // Verify analyzeItem makes 1 single LLM call and populates both bilingual & legacy fields
     const capturedBodies: Array<{ messages?: Array<{ role: string; content: string }> }> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
@@ -476,10 +487,26 @@ describe('Heuristic Verification Analyzer', () => {
             {
               message: {
                 content: JSON.stringify({
-                  oneLiner: '用于 Worktree 并行编码的 MCP 执行框架。',
+                  title_zh: 'MCP Worktree 并行编码沙箱框架发布',
+                  title_en: 'MCP Worktree Sandbox Framework for Parallel Coding Agents',
+                  summary_zh:
+                    '用于 Git Worktree（独立工作区）并行编码的 MCP 执行框架，通过隔离沙箱防止多智能体并发改坏代码。开发者可直接接入主流编程助手并自动回收环境。',
+                  summary_en:
+                    'An MCP execution framework running coding agents inside isolated git worktree sandboxes to prevent merge conflicts across parallel tasks.',
+                  highlights_zh: [
+                    '原生支持 SKILL.md 权限隔离',
+                    'FlashMLA 加速推理评测',
+                    '自动创建并清理独立 worktree 沙箱',
+                    '超出三条应截断',
+                  ],
+                  highlights_en: [
+                    'Native SKILL.md permission isolation',
+                    'FlashMLA-accelerated inference evaluation',
+                    'Automatic git worktree sandbox lifecycle',
+                    'Fourth item trimmed',
+                  ],
                   verdict: 'must_read',
                   score: 88,
-                  highlights: ['原生支持 SKILL.md 权限隔离', 'FlashMLA 加速推理评测'],
                   fitScenarios: '适合构建多 Agent 工程工具链的研发团队。',
                   tags: ['mcp', 'agent-skills', 'harness'],
                   securitySummary: '未发现高危命令或注入规则命中。',
@@ -513,13 +540,62 @@ describe('Heuristic Verification Analyzer', () => {
       );
 
       expect(llmResult.modelName).toBe('deepseek-chat');
-      expect(llmResult.oneLiner).toContain('MCP');
+      expect(llmResult.titleZh).toBe('MCP Worktree 并行编码沙箱框架发布');
+      expect(llmResult.titleEn).toBe('MCP Worktree Sandbox Framework for Parallel Coding Agents');
+      expect(llmResult.summaryZh).toContain('Worktree');
+      expect(llmResult.summaryEn).toContain('isolated git worktree sandboxes');
+      expect(llmResult.highlightsZh).toHaveLength(3);
+      expect(llmResult.highlightsEn).toHaveLength(3);
+      // Legacy fields stay populated for older clients, RSS & digests
+      expect(llmResult.oneLiner).toBe(llmResult.summaryZh);
+      expect(llmResult.highlights).toEqual(llmResult.highlightsZh);
       expect(capturedBodies).toHaveLength(1);
       expect(capturedBodies[0].messages?.[0]?.content).toContain('简体中文');
+      expect(capturedBodies[0].messages?.[0]?.content).toContain('title_zh');
       expect(capturedBodies[0].messages?.[0]?.content).toContain('SKILL.md');
     } finally {
       fetchSpy.mockRestore();
     }
+
+    // Heuristic fallback leaves titleZh null for Latin titles so reanalyze-batch knows it needs bilingual enrichment
+    const heuristicEn = analyzeItemHeuristically(
+      {
+        canonicalUrl: 'https://example.dev/lean4-tool',
+        contentType: 'article',
+        provenance: 'engineering_blog',
+        title: 'Lean 4 Formal Verification in Production',
+        author: 'Engineer',
+        rawSummary: 'Applies Lean 4 proofs to verify distributed state machines.',
+        rawContent: 'Detailed architecture and benchmark results.',
+        metadata: {},
+      },
+      scanSkillSecurity(null, '', false)
+    );
+    expect(heuristicEn.titleEn).toBe('Lean 4 Formal Verification in Production');
+    expect(heuristicEn.titleZh).toBeNull();
+    expect(heuristicEn.summaryEn).toContain('Lean 4');
+    expect(heuristicEn.summaryZh).toBeNull();
+    expect(heuristicEn.highlightsEn.length).toBeGreaterThan(0);
+    expect(heuristicEn.highlightsEn.length).toBeLessThanOrEqual(3);
+    expect(heuristicEn.highlightsZh).toEqual([]);
+
+    const heuristicZh = analyzeItemHeuristically(
+      {
+        canonicalUrl: 'https://example.cn/lean4-zh',
+        contentType: 'article',
+        provenance: 'engineering_blog',
+        title: 'Lean 4 形式化验证在生产系统的落地实践',
+        author: 'Engineer',
+        rawSummary: '本文介绍如何用 Lean 4 对分布式状态机进行形式化验证并接入持续集成。',
+        rawContent: '详细工程实践。',
+        metadata: {},
+      },
+      scanSkillSecurity(null, '', false)
+    );
+    expect(heuristicZh.titleZh).toBe('Lean 4 形式化验证在生产系统的落地实践');
+    expect(heuristicZh.titleEn).toBeNull();
+    expect(heuristicZh.summaryZh).toContain('形式化验证');
+    expect(heuristicZh.summaryEn).toBeNull();
   });
 
   it('extracts the cleanest first informative sentence from rawContent in heuristic fallback mode', () => {

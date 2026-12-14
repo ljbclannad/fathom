@@ -27,10 +27,10 @@ type DbRow = Record<string, unknown>;
 
 const MAX_GITHUB_INSPECTIONS_PER_SOURCE = 5;
 const SOURCE_CONCURRENCY = 3;
-const REANALYZE_BATCH_CONCURRENCY = 3;
+const REANALYZE_BATCH_CONCURRENCY = 2;
 
 export const DEFAULT_REANALYZE_BATCH_LIMIT = 8;
-export const MAX_REANALYZE_BATCH_LIMIT = 25;
+export const MAX_REANALYZE_BATCH_LIMIT = 20;
 export const DEFAULT_REANALYZE_MIN_SCORE = 50;
 export const DEFAULT_CLEANUP_OLDER_THAN_DAYS = 30;
 export const MIN_CLEANUP_OLDER_THAN_DAYS = 7;
@@ -75,6 +75,20 @@ export function mapSourceRow(row: DbRow): SourceItem {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
+}
+
+function normalizeNullableText(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asStringList(val: unknown): string[] {
+  const parsed = asJson<unknown>(val, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+    .filter((entry) => entry.length > 0);
 }
 
 function defaultSecurityReport(): SecurityReport {
@@ -156,11 +170,21 @@ async function analyzeAndPersistOrThrow(
   try {
     const securityReport = scanSkillSecurity(skillMd, verifiable.rawContent, hasSkillMd);
     const result = await analyzeItem(verifiable, securityReport, env);
+    const highlightsZhText =
+      result.highlightsZh.length > 0 ? JSON.stringify(result.highlightsZh) : null;
+    const highlightsEnText =
+      result.highlightsEn.length > 0 ? JSON.stringify(result.highlightsEn) : null;
 
     await sql`
       INSERT INTO item_analyses (
         item_id,
         one_liner,
+        title_zh,
+        title_en,
+        summary_zh,
+        summary_en,
+        highlights_zh_json,
+        highlights_en_json,
         verdict,
         score,
         highlights_json,
@@ -173,6 +197,12 @@ async function analyzeAndPersistOrThrow(
       VALUES (
         ${itemId},
         ${result.oneLiner},
+        ${result.titleZh},
+        ${result.titleEn},
+        ${result.summaryZh},
+        ${result.summaryEn},
+        ${highlightsZhText},
+        ${highlightsEnText},
         ${result.verdict},
         ${result.score},
         ${JSON.stringify(result.highlights)}::jsonb,
@@ -184,6 +214,12 @@ async function analyzeAndPersistOrThrow(
       )
       ON CONFLICT (item_id) DO UPDATE SET
         one_liner = EXCLUDED.one_liner,
+        title_zh = EXCLUDED.title_zh,
+        title_en = EXCLUDED.title_en,
+        summary_zh = EXCLUDED.summary_zh,
+        summary_en = EXCLUDED.summary_en,
+        highlights_zh_json = EXCLUDED.highlights_zh_json,
+        highlights_en_json = EXCLUDED.highlights_en_json,
         verdict = EXCLUDED.verdict,
         score = EXCLUDED.score,
         highlights_json = EXCLUDED.highlights_json,
@@ -381,6 +417,12 @@ export async function getItemDetailById(
       s.name AS source_name,
       s.pack_code AS source_pack_code,
       a.one_liner,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
       a.verdict,
       a.score,
       a.highlights_json,
@@ -419,6 +461,12 @@ export async function getItemDetailById(
         : 'ai_agent';
 
   const hasAnalysis = row.one_liner != null || row.verdict != null;
+  const titleZh = hasAnalysis ? normalizeNullableText(row.title_zh) : null;
+  const titleEn = hasAnalysis ? normalizeNullableText(row.title_en) : null;
+  const summaryZh = hasAnalysis ? normalizeNullableText(row.summary_zh) : null;
+  const summaryEn = hasAnalysis ? normalizeNullableText(row.summary_en) : null;
+  const highlightsZh = hasAnalysis ? asStringList(row.highlights_zh_json) : [];
+  const highlightsEn = hasAnalysis ? asStringList(row.highlights_en_json) : [];
 
   return {
     id: Number(row.id),
@@ -432,6 +480,12 @@ export async function getItemDetailById(
     contentType: String(row.content_type ?? 'article'),
     provenance: String(row.provenance ?? 'community'),
     title: String(row.title ?? ''),
+    titleZh,
+    titleEn,
+    summaryZh,
+    summaryEn,
+    highlightsZh,
+    highlightsEn,
     author: String(row.author ?? ''),
     rawSummary: String(row.raw_summary ?? ''),
     rawContent: String(row.raw_content ?? ''),
@@ -442,11 +496,17 @@ export async function getItemDetailById(
     analysis: hasAnalysis
       ? {
           oneLiner: String(row.one_liner ?? ''),
+          titleZh,
+          titleEn,
+          summaryZh,
+          summaryEn,
+          highlightsZh,
+          highlightsEn,
           verdict: String(row.verdict ?? 'skim'),
           score: Number(row.score ?? 50),
-          highlights: asJson<string[]>(row.highlights_json, []),
+          highlights: asStringList(row.highlights_json),
           fitScenarios: String(row.fit_scenarios ?? ''),
-          tags: asJson<string[]>(row.tags_json, []),
+          tags: asStringList(row.tags_json),
           securityReport: asJson<SecurityReport>(
             row.security_report_json,
             defaultSecurityReport()
@@ -619,6 +679,14 @@ export async function reanalyzeItemById(
   return getItemDetailById(env, itemId, userId);
 }
 
+export const MISSING_BILINGUAL_SQL_CONDITION = `(
+  a.id IS NULL
+  OR COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
+  OR NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
+  OR NULLIF(BTRIM(COALESCE(a.summary_zh, '')), '') IS NULL
+  OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
+)`;
+
 export async function reanalyzeBatch(
   env: WorkerEnv,
   options?: ReanalyzeBatchRequest,
@@ -627,16 +695,27 @@ export async function reanalyzeBatch(
   const sql = sqlOverride ?? getSql(env);
   const limit = normalizeBatchLimit(options?.limit);
   const minScore = normalizeMinScore(options?.minScore);
-  const onlyNonChinese = options?.onlyNonChinese !== false;
+  const filterMissingBilingual =
+    options?.onlyMissingBilingual !== undefined
+      ? options.onlyMissingBilingual
+      : options?.onlyNonChinese !== false;
 
-  const selectSql = onlyNonChinese
+  const orderBySql = `
+    ORDER BY
+      CASE WHEN LOWER(COALESCE(a.verdict, '')) = 'skip' THEN 1 ELSE 0 END ASC,
+      COALESCE(a.score, 0) DESC,
+      COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST,
+      i.id DESC
+  `;
+
+  const selectSql = filterMissingBilingual
     ? `
       SELECT i.*
       FROM items i
       LEFT JOIN item_analyses a ON a.item_id = i.id
       WHERE COALESCE(a.score, 0) >= $1
-        AND COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
-      ORDER BY COALESCE(a.score, 0) DESC, i.id DESC
+        AND ${MISSING_BILINGUAL_SQL_CONDITION}
+      ${orderBySql}
       LIMIT $2
     `
     : `
@@ -644,7 +723,7 @@ export async function reanalyzeBatch(
       FROM items i
       LEFT JOIN item_analyses a ON a.item_id = i.id
       WHERE COALESCE(a.score, 0) >= $1
-      ORDER BY COALESCE(a.score, 0) DESC, i.id DESC
+      ${orderBySql}
       LIMIT $2
     `;
 
@@ -675,20 +754,24 @@ export async function reanalyzeBatch(
     );
   }
 
-  let remainingRows: DbRow[];
-  if (onlyNonChinese) {
-    remainingRows = (await sql.query(
-      `
-        SELECT COUNT(*)::int AS remaining
-        FROM items i
-        LEFT JOIN item_analyses a ON a.item_id = i.id
-        WHERE COALESCE(a.score, 0) >= $1
-          AND COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
-      `,
-      [minScore]
-    )) as DbRow[];
+  const missingRemainingRows = (await sql.query(
+    `
+      SELECT COUNT(*)::int AS remaining
+      FROM items i
+      LEFT JOIN item_analyses a ON a.item_id = i.id
+      WHERE COALESCE(a.score, 0) >= $1
+        AND ${MISSING_BILINGUAL_SQL_CONDITION}
+    `,
+    [minScore]
+  )) as DbRow[];
+  const remainingMissingBilingual =
+    missingRemainingRows.length > 0 ? Number(missingRemainingRows[0].remaining ?? 0) : 0;
+
+  let remaining: number;
+  if (filterMissingBilingual) {
+    remaining = remainingMissingBilingual;
   } else if (processedIds.length > 0) {
-    remainingRows = (await sql.query(
+    const remainingRows = (await sql.query(
       `
         SELECT COUNT(*)::int AS remaining
         FROM items i
@@ -698,8 +781,9 @@ export async function reanalyzeBatch(
       `,
       [minScore, processedIds]
     )) as DbRow[];
+    remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
   } else {
-    remainingRows = (await sql.query(
+    const remainingRows = (await sql.query(
       `
         SELECT COUNT(*)::int AS remaining
         FROM items i
@@ -708,14 +792,18 @@ export async function reanalyzeBatch(
       `,
       [minScore]
     )) as DbRow[];
+    remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
   }
 
-  const remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
+  const failed = Math.max(0, processed - updated);
 
   return {
+    requested: limit,
     processed,
     updated,
+    failed,
     remaining,
+    remainingMissingBilingual,
     errors,
   };
 }

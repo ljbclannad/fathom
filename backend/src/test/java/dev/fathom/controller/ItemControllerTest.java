@@ -110,16 +110,17 @@ class ItemControllerTest {
     @Test
     void forwardsReanalyzeBatchRequestAndHandlesNullBody() {
         ItemController controller = new ItemController(queryService, orchestrator, itemQaService);
-        ReanalyzeBatchResponse expected = new ReanalyzeBatchResponse(8, 8, 12, List.of());
-        when(orchestrator.reanalyzeBatch(10, 60, true)).thenReturn(expected);
-        when(orchestrator.reanalyzeBatch(null, null, null)).thenReturn(new ReanalyzeBatchResponse(0, 0, 0, List.of()));
+        ReanalyzeBatchResponse expected = new ReanalyzeBatchResponse(10, 8, 8, 0, 12, 12, List.of());
+        when(orchestrator.reanalyzeBatch(10, 60, true, true)).thenReturn(expected);
+        when(orchestrator.reanalyzeBatch(null, null, null, null))
+                .thenReturn(new ReanalyzeBatchResponse(8, 0, 0, 0, 0, 0, List.of()));
 
-        ReanalyzeBatchResponse response = controller.reanalyzeBatch(new ReanalyzeBatchRequest(10, 60, true));
+        ReanalyzeBatchResponse response = controller.reanalyzeBatch(new ReanalyzeBatchRequest(10, 60, true, true));
         assertThat(response).isEqualTo(expected);
-        verify(orchestrator).reanalyzeBatch(10, 60, true);
+        verify(orchestrator).reanalyzeBatch(10, 60, true, true);
 
         ReanalyzeBatchResponse defaultResp = controller.reanalyzeBatch(null);
         assertThat(defaultResp.processed()).isZero();
-        verify(orchestrator).reanalyzeBatch(null, null, null);
+        verify(orchestrator).reanalyzeBatch(null, null, null, null);
     }
 }

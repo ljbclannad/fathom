@@ -65,6 +65,12 @@ export interface SecurityReport {
 
 export interface Analysis {
   oneLiner: string;
+  titleZh: string | null;
+  titleEn: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  highlightsZh: string[];
+  highlightsEn: string[];
   verdict: 'must_read' | 'skim' | 'skip' | string;
   score: number;
   highlights: string[];
@@ -91,6 +97,12 @@ export interface ItemCard {
   contentType: string;
   provenance: string;
   title: string;
+  titleZh: string | null;
+  titleEn: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  highlightsZh: string[];
+  highlightsEn: string[];
   author: string;
   rawSummary: string;
   metadata: Record<string, unknown>;
@@ -175,6 +187,7 @@ export interface AuthStatus {
 export interface HealthStatus {
   status: string;
   database: string;
+  schemaVersion?: string | null;
   llmMode: string;
   storageBackend: string;
   pipelineRunning: boolean;
@@ -215,12 +228,16 @@ export interface ReanalyzeBatchRequest {
   limit?: number;
   minScore?: number;
   onlyNonChinese?: boolean;
+  onlyMissingBilingual?: boolean;
 }
 
 export interface ReanalyzeBatchResponse {
+  requested: number;
   processed: number;
   updated: number;
+  failed: number;
   remaining: number;
+  remainingMissingBilingual: number;
   errors: string[];
 }
 
@@ -339,6 +356,12 @@ export interface CollectedCandidate {
 
 export interface AnalysisResult {
   oneLiner: string;
+  titleZh: string | null;
+  titleEn: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  highlightsZh: string[];
+  highlightsEn: string[];
   verdict: 'must_read' | 'skim' | 'skip' | string;
   score: number;
   highlights: string[];

@@ -96,13 +96,21 @@ public final class ApiDtos {
     public record ReanalyzeBatchRequest(
             Integer limit,
             Integer minScore,
-            Boolean onlyNonChinese
-    ) {}
+            Boolean onlyNonChinese,
+            Boolean onlyMissingBilingual
+    ) {
+        public ReanalyzeBatchRequest(Integer limit, Integer minScore, Boolean onlyNonChinese) {
+            this(limit, minScore, onlyNonChinese, null);
+        }
+    }
 
     public record ReanalyzeBatchResponse(
+            int requested,
             int processed,
             int updated,
+            int failed,
             long remaining,
+            long remainingMissingBilingual,
             List<String> errors
     ) {}
 
@@ -242,6 +250,12 @@ public final class ApiDtos {
             String contentType,
             String provenance,
             String title,
+            String titleZh,
+            String titleEn,
+            String summaryZh,
+            String summaryEn,
+            List<String> highlightsZh,
+            List<String> highlightsEn,
             String author,
             String rawSummary,
             Map<String, Object> metadata,
@@ -261,6 +275,12 @@ public final class ApiDtos {
             String contentType,
             String provenance,
             String title,
+            String titleZh,
+            String titleEn,
+            String summaryZh,
+            String summaryEn,
+            List<String> highlightsZh,
+            List<String> highlightsEn,
             String author,
             String rawSummary,
             String rawContent,
@@ -274,6 +294,12 @@ public final class ApiDtos {
 
     public record AnalysisDto(
             String oneLiner,
+            String titleZh,
+            String titleEn,
+            String summaryZh,
+            String summaryEn,
+            List<String> highlightsZh,
+            List<String> highlightsEn,
             String verdict,
             Integer score,
             List<String> highlights,
@@ -287,16 +313,29 @@ public final class ApiDtos {
             if (entity == null) return null;
             return new AnalysisDto(
                     entity.getOneLiner(),
+                    normalizeNullableText(entity.getTitleZh()),
+                    normalizeNullableText(entity.getTitleEn()),
+                    normalizeNullableText(entity.getSummaryZh()),
+                    normalizeNullableText(entity.getSummaryEn()),
+                    entity.getHighlightsZhJson() != null ? entity.getHighlightsZhJson() : List.of(),
+                    entity.getHighlightsEnJson() != null ? entity.getHighlightsEnJson() : List.of(),
                     entity.getVerdict(),
                     entity.getScore(),
-                    entity.getHighlightsJson(),
+                    entity.getHighlightsJson() != null ? entity.getHighlightsJson() : List.of(),
                     entity.getFitScenarios(),
-                    entity.getTagsJson(),
+                    entity.getTagsJson() != null ? entity.getTagsJson() : List.of(),
                     entity.getSecurityReportJson(),
                     entity.getModelName(),
                     entity.getAnalyzedAt()
             );
         }
+    }
+
+    private static String normalizeNullableText(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        return text.trim();
     }
 
     public record NoteDto(
@@ -319,6 +358,7 @@ public final class ApiDtos {
     }
 
     public static ItemCardDto toCard(ItemEntity item, SourceEntity source, ItemAnalysisEntity analysis, UserNoteEntity note) {
+        AnalysisDto analysisDto = AnalysisDto.from(analysis);
         return new ItemCardDto(
                 item.getId(),
                 item.getSourceId(),
@@ -328,18 +368,25 @@ public final class ApiDtos {
                 item.getContentType(),
                 item.getProvenance(),
                 item.getTitle(),
+                analysisDto != null ? analysisDto.titleZh() : null,
+                analysisDto != null ? analysisDto.titleEn() : null,
+                analysisDto != null ? analysisDto.summaryZh() : null,
+                analysisDto != null ? analysisDto.summaryEn() : null,
+                analysisDto != null ? analysisDto.highlightsZh() : List.of(),
+                analysisDto != null ? analysisDto.highlightsEn() : List.of(),
                 item.getAuthor(),
                 item.getRawSummary(),
                 item.getMetadataJson(),
                 item.getStatus(),
                 item.getPublishedAt(),
                 item.getFetchedAt(),
-                AnalysisDto.from(analysis),
+                analysisDto,
                 NoteDto.from(note)
         );
     }
 
     public static ItemDetailDto toDetail(ItemEntity item, SourceEntity source, ItemAnalysisEntity analysis, UserNoteEntity note) {
+        AnalysisDto analysisDto = AnalysisDto.from(analysis);
         return new ItemDetailDto(
                 item.getId(),
                 item.getSourceId(),
@@ -349,6 +396,12 @@ public final class ApiDtos {
                 item.getContentType(),
                 item.getProvenance(),
                 item.getTitle(),
+                analysisDto != null ? analysisDto.titleZh() : null,
+                analysisDto != null ? analysisDto.titleEn() : null,
+                analysisDto != null ? analysisDto.summaryZh() : null,
+                analysisDto != null ? analysisDto.summaryEn() : null,
+                analysisDto != null ? analysisDto.highlightsZh() : List.of(),
+                analysisDto != null ? analysisDto.highlightsEn() : List.of(),
                 item.getAuthor(),
                 item.getRawSummary(),
                 item.getRawContent(),
@@ -356,7 +409,7 @@ public final class ApiDtos {
                 item.getStatus(),
                 item.getPublishedAt(),
                 item.getFetchedAt(),
-                AnalysisDto.from(analysis),
+                analysisDto,
                 NoteDto.from(note)
         );
     }

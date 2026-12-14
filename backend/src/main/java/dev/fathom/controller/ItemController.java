@@ -110,7 +110,8 @@ public class ItemController {
         Integer limit = request != null ? request.limit() : null;
         Integer minScore = request != null ? request.minScore() : null;
         Boolean onlyNonChinese = request != null ? request.onlyNonChinese() : null;
-        return orchestrator.reanalyzeBatch(limit, minScore, onlyNonChinese);
+        Boolean onlyMissingBilingual = request != null ? request.onlyMissingBilingual() : null;
+        return orchestrator.reanalyzeBatch(limit, minScore, onlyNonChinese, onlyMissingBilingual);
     }
 
     @PostMapping("/{id}/reanalyze")

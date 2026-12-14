@@ -510,13 +510,23 @@ itemActionRoutes.post('/ingest', requireAdmin, async (c) => {
 });
 
 itemActionRoutes.post('/reanalyze-batch', requireAdmin, async (c) => {
-  let body: { limit?: number; minScore?: number; onlyNonChinese?: boolean } = {};
+  let body: {
+    limit?: number;
+    minScore?: number;
+    onlyNonChinese?: boolean;
+    onlyMissingBilingual?: boolean;
+  } = {};
   try {
     const text = await c.req.text();
     if (text.trim()) {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        body = parsed as { limit?: number; minScore?: number; onlyNonChinese?: boolean };
+        body = parsed as {
+          limit?: number;
+          minScore?: number;
+          onlyNonChinese?: boolean;
+          onlyMissingBilingual?: boolean;
+        };
       } else {
         return c.json({ error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400);
       }
@@ -529,6 +539,8 @@ itemActionRoutes.post('/reanalyze-batch', requireAdmin, async (c) => {
     limit: typeof body.limit === 'number' ? body.limit : undefined,
     minScore: typeof body.minScore === 'number' ? body.minScore : undefined,
     onlyNonChinese: typeof body.onlyNonChinese === 'boolean' ? body.onlyNonChinese : undefined,
+    onlyMissingBilingual:
+      typeof body.onlyMissingBilingual === 'boolean' ? body.onlyMissingBilingual : undefined,
   });
   return c.json(result);
 });

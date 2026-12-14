@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import dev.fathom.model.SecurityReport;
+import dev.fathom.typehandler.JsonTextStringListTypeHandler;
 import dev.fathom.typehandler.JsonbSecurityReportTypeHandler;
 import dev.fathom.typehandler.JsonbStringListTypeHandler;
 
@@ -36,6 +37,17 @@ public class ItemAnalysisEntity {
 
     private String modelName;
     private OffsetDateTime analyzedAt;
+
+    private String titleZh;
+    private String titleEn;
+    private String summaryZh;
+    private String summaryEn;
+
+    @TableField(value = "highlights_zh_json", typeHandler = JsonTextStringListTypeHandler.class)
+    private List<String> highlightsZhJson = new ArrayList<>();
+
+    @TableField(value = "highlights_en_json", typeHandler = JsonTextStringListTypeHandler.class)
+    private List<String> highlightsEnJson = new ArrayList<>();
 
     public Long getId() {
         return id;
@@ -123,5 +135,53 @@ public class ItemAnalysisEntity {
 
     public void setAnalyzedAt(OffsetDateTime analyzedAt) {
         this.analyzedAt = analyzedAt;
+    }
+
+    public String getTitleZh() {
+        return titleZh;
+    }
+
+    public void setTitleZh(String titleZh) {
+        this.titleZh = titleZh;
+    }
+
+    public String getTitleEn() {
+        return titleEn;
+    }
+
+    public void setTitleEn(String titleEn) {
+        this.titleEn = titleEn;
+    }
+
+    public String getSummaryZh() {
+        return summaryZh;
+    }
+
+    public void setSummaryZh(String summaryZh) {
+        this.summaryZh = summaryZh;
+    }
+
+    public String getSummaryEn() {
+        return summaryEn;
+    }
+
+    public void setSummaryEn(String summaryEn) {
+        this.summaryEn = summaryEn;
+    }
+
+    public List<String> getHighlightsZhJson() {
+        return highlightsZhJson;
+    }
+
+    public void setHighlightsZhJson(List<String> highlightsZhJson) {
+        this.highlightsZhJson = highlightsZhJson != null ? highlightsZhJson : new ArrayList<>();
+    }
+
+    public List<String> getHighlightsEnJson() {
+        return highlightsEnJson;
+    }
+
+    public void setHighlightsEnJson(List<String> highlightsEnJson) {
+        this.highlightsEnJson = highlightsEnJson != null ? highlightsEnJson : new ArrayList<>();
     }
 }

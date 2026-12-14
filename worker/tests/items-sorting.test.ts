@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SqlClient } from '../src/db';
 import {
   buildItemOrderByClause,
+  getItemDetailById,
   normalizeFeedLimit,
   normalizeFeedOffset,
   normalizeItemSort,
@@ -26,6 +27,12 @@ interface MockRow extends Record<string, unknown> {
   fetched_at: string;
   analysis_id: number | null;
   one_liner: string | null;
+  title_zh?: string | null;
+  title_en?: string | null;
+  summary_zh?: string | null;
+  summary_en?: string | null;
+  highlights_zh_json?: string | string[] | null;
+  highlights_en_json?: string | string[] | null;
   verdict: string | null;
   score: number | null;
   highlights_json: string[];
@@ -425,5 +432,83 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     const clamped = await queryItemCards(sql, { limit: 500, offset: -5 }, null);
     expect(clamped).toHaveLength(4);
     expect(capturedParams[3]).toEqual([100, 0]);
+  });
+
+  it('maps bilingual fields onto ItemCard & ItemDetail DTOs and searches bilingual columns + raw_content + notes', async () => {
+    const bilingualRow = makeRow({
+      id: 501,
+      title: 'deer-flow: Multi-Agent Deep Research Framework',
+      score: 94,
+      verdict: 'must_read',
+      one_liner: '字节开源 deer-flow，用多智能体和隔离沙箱自动化完成深度技术调研。',
+      title_zh: '字节开源 deer-flow 多智能体深度研究框架',
+      title_en: 'ByteDance Open-Sources deer-flow Multi-Agent Research Framework',
+      summary_zh: '字节开源 deer-flow，用多智能体和隔离沙箱自动化完成深度技术调研。',
+      summary_en: 'ByteDance open-sources deer-flow for sandboxed multi-agent deep research.',
+      highlights_zh_json: JSON.stringify(['支持 MCP 工具接入', '内置沙箱代码执行']),
+      highlights_en_json: JSON.stringify(['Native MCP tool integration', 'Sandboxed code execution']),
+    });
+    const legacyRow = makeRow({
+      id: 502,
+      title: 'Legacy English Row',
+      score: 68,
+      verdict: 'skim',
+      one_liner: 'Legacy summary text',
+      title_zh: null,
+      title_en: null,
+      summary_zh: null,
+      summary_en: null,
+      highlights_zh_json: null,
+      highlights_en_json: null,
+    });
+
+    const { sql, capturedQueries, capturedParams } = createSortingMockSql([bilingualRow, legacyRow]);
+
+    // 1. Bilingual search SQL includes all bilingual columns + raw_content + authenticated notes
+    const cards = await queryItemCards(sql, { q: '多智能体' }, 7);
+    expect(capturedQueries[0]).toContain('a.title_zh');
+    expect(capturedQueries[0]).toContain('a.title_en');
+    expect(capturedQueries[0]).toContain('a.summary_zh');
+    expect(capturedQueries[0]).toContain('a.summary_en');
+    expect(capturedQueries[0]).toContain('a.highlights_zh_json');
+    expect(capturedQueries[0]).toContain('a.highlights_en_json');
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.raw_content, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_zh, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_en, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_zh, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_en, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(n.note_markdown, ''))) > 0");
+    expect(capturedParams[0]).toEqual([7, '多智能体', 40, 0]);
+
+    // 2. Bilingual fields mapped identically on ItemCard root & analysis
+    const mapped = cards.find((c) => c.id === 501)!;
+    expect(mapped.titleZh).toBe('字节开源 deer-flow 多智能体深度研究框架');
+    expect(mapped.titleEn).toBe('ByteDance Open-Sources deer-flow Multi-Agent Research Framework');
+    expect(mapped.summaryZh).toContain('多智能体');
+    expect(mapped.summaryEn).toContain('sandboxed multi-agent deep research');
+    expect(mapped.highlightsZh).toEqual(['支持 MCP 工具接入', '内置沙箱代码执行']);
+    expect(mapped.highlightsEn).toEqual(['Native MCP tool integration', 'Sandboxed code execution']);
+    expect(mapped.analysis?.titleZh).toBe(mapped.titleZh);
+    expect(mapped.analysis?.highlightsEn).toEqual(mapped.highlightsEn);
+
+    // 3. Legacy null bilingual columns map cleanly to null / []
+    const legacy = cards.find((c) => c.id === 502)!;
+    expect(legacy.titleZh).toBeNull();
+    expect(legacy.titleEn).toBeNull();
+    expect(legacy.summaryZh).toBeNull();
+    expect(legacy.summaryEn).toBeNull();
+    expect(legacy.highlightsZh).toEqual([]);
+    expect(legacy.highlightsEn).toEqual([]);
+
+    // 4. ItemDetail DTO exposes identical bilingual fields
+    const detailSql = Object.assign(
+      vi.fn(async () => [{ ...bilingualRow, raw_content: 'Full markdown body' }]),
+      { query: vi.fn() }
+    ) as unknown as SqlClient;
+    const detail = await getItemDetailById(detailSql, 501, null);
+    expect(detail).not.toBeNull();
+    expect(detail!.titleZh).toBe('字节开源 deer-flow 多智能体深度研究框架');
+    expect(detail!.analysis?.summaryEn).toContain('sandboxed multi-agent deep research');
+    expect(detail!.analysis?.highlightsZh).toEqual(['支持 MCP 工具接入', '内置沙箱代码执行']);
   });
 });

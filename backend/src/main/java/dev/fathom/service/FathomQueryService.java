@@ -704,12 +704,17 @@ public class FathomQueryService {
     }
 
     private boolean matchesQuery(ItemEntity item, ItemAnalysisEntity analysis, UserNoteEntity note, String q) {
-        if (contains(item.getTitle(), q) || contains(item.getRawSummary(), q) || contains(item.getAuthor(), q)
-                || contains(item.getCanonicalUrl(), q)) {
+        if (contains(item.getTitle(), q) || contains(item.getRawSummary(), q) || contains(item.getRawContent(), q)
+                || contains(item.getAuthor(), q) || contains(item.getCanonicalUrl(), q)) {
             return true;
         }
         if (analysis != null) {
-            if (contains(analysis.getOneLiner(), q) || contains(analysis.getFitScenarios(), q)) {
+            if (contains(analysis.getOneLiner(), q)
+                    || contains(analysis.getTitleZh(), q)
+                    || contains(analysis.getTitleEn(), q)
+                    || contains(analysis.getSummaryZh(), q)
+                    || contains(analysis.getSummaryEn(), q)
+                    || contains(analysis.getFitScenarios(), q)) {
                 return true;
             }
             if (analysis.getTagsJson() != null && analysis.getTagsJson().stream().anyMatch(t -> contains(t, q))) {

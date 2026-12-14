@@ -181,14 +181,19 @@ class FallbackVerificationAnalyzerTest {
         assertThat(zhPrompt)
                 .contains("Simplified Chinese")
                 .contains("简体中文")
-                .contains("30-65")
+                .contains("说人话")
+                .contains("16-28")
                 .contains("这是一个开发者工具")
-                .contains("2-4")
-                .contains("35")
                 .contains("SKILL.md")
                 .contains("MCP")
                 .contains("Worktree")
                 .contains("FlashMLA")
+                .contains("title_zh")
+                .contains("title_en")
+                .contains("summary_zh")
+                .contains("summary_en")
+                .contains("highlights_zh")
+                .contains("highlights_en")
                 .contains("one_liner")
                 .contains("highlights")
                 .contains("fit_scenarios")
@@ -204,8 +209,14 @@ class FallbackVerificationAnalyzerTest {
         String enPrompt = enAnalyzer.buildSystemPrompt();
 
         assertThat(enPrompt)
-                .containsIgnoringCase("concise, natural technical English")
+                .containsIgnoringCase("Simplified Chinese headline")
                 .doesNotContain("简体中文")
+                .contains("title_zh")
+                .contains("title_en")
+                .contains("summary_zh")
+                .contains("summary_en")
+                .contains("highlights_zh")
+                .contains("highlights_en")
                 .contains("one_liner")
                 .contains("highlights")
                 .contains("fit_scenarios")
@@ -382,5 +393,109 @@ class FallbackVerificationAnalyzerTest {
         ItemAnalysisEntity analysis = fallbackAnalyzer.analyze(mazdaStory);
         assertThat(analysis.getVerdict()).isNotEqualTo("must_read");
         assertThat(analysis.getScore()).isLessThan(60);
+    }
+
+    @Test
+    void parsesSingleCallBilingualLlmResponseAndPopulatesLegacyFields() {
+        ItemEntity item = new ItemEntity();
+        item.setId(10L);
+        item.setCanonicalUrl("https://github.com/bytedance/deer-flow");
+        item.setContentType("agent");
+        item.setProvenance("github_radar");
+        item.setTitle("bytedance/deer-flow — Community-driven deep research multi-agent framework");
+        item.setRawSummary("Multi-agent research harness with sandboxed code execution.");
+        item.setRawContent("Full README about deer-flow orchestration and MCP tool integration.");
+        item.setMetadataJson(Map.of("stars", 8400));
+
+        FathomProperties llmProps = new FathomProperties();
+        llmProps.getLlm().setApiKey("test-key");
+        llmProps.getLlm().setBaseUrl("https://llm.example.test/v1");
+        llmProps.getLlm().setModel("deepseek-chat");
+
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://llm.example.test/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {
+                          "choices": [
+                            {
+                              "message": {
+                                "content": "{\\"title_zh\\":\\"字节开源 deer-flow：多智能体深度研究框架\\",\\"title_en\\":\\"ByteDance Open-Sources deer-flow Multi-Agent Research Framework\\",\\"summary_zh\\":\\"deer-flow 是一套面向复杂调研任务的多智能体编排框架，将检索、代码沙箱（隔离执行环境）和报告生成串成可控流水线。开发者可直接接入 MCP 工具，快速搭建可复现的自动研究助手。\\",\\"summary_en\\":\\"deer-flow is an open-source multi-agent framework that orchestrates web retrieval, sandboxed code execution, and structured report synthesis. Developers can plug in MCP tools to build reproducible deep-research workflows.\\",\\"highlights_zh\\":[\\"内置多智能体规划与任务拆解流水线\\",\\"支持沙箱环境安全执行分析代码\\",\\"兼容 MCP 外部工具生态\\",\\"第四条应被截断到最多三条\\"],\\"highlights_en\\":[\\"Built-in multi-agent planning and task decomposition\\",\\"Sandboxed Python execution for verifiable analysis\\",\\"Native MCP tool integration\\",\\"Fourth item trimmed to three\\"],\\"verdict\\":\\"must_read\\",\\"score\\":89,\\"fit_scenarios\\":\\"适合搭建自动化研究与代码分析工作流的 AI 工程师。\\",\\"tags\\":[\\"ai-agents\\",\\"mcp\\",\\"research\\"]}"
+                              }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        VerificationAnalyzer llmAnalyzer = new VerificationAnalyzer(
+                llmProps, builder.build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        ItemAnalysisEntity result = llmAnalyzer.analyze(item);
+
+        server.verify(); // Exactly 1 LLM call
+        assertThat(result.getTitleZh()).isEqualTo("字节开源 deer-flow：多智能体深度研究框架");
+        assertThat(result.getTitleEn()).isEqualTo("ByteDance Open-Sources deer-flow Multi-Agent Research Framework");
+        assertThat(result.getSummaryZh()).contains("deer-flow").contains("沙箱");
+        assertThat(result.getSummaryEn()).contains("multi-agent framework");
+        assertThat(result.getHighlightsZhJson()).hasSize(3).doesNotContain("第四条应被截断到最多三条");
+        assertThat(result.getHighlightsEnJson()).hasSize(3).doesNotContain("Fourth item trimmed to three");
+        // Legacy backward compatibility
+        assertThat(result.getOneLiner()).isEqualTo(result.getSummaryZh());
+        assertThat(result.getHighlightsJson()).containsExactlyElementsOf(result.getHighlightsZhJson());
+    }
+
+    @Test
+    void heuristicFallbackPopulatesTitleEnForLatinAndTitleZhForChineseWithoutFalseZhEnrichment() {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+
+        ItemEntity englishItem = new ItemEntity();
+        englishItem.setId(11L);
+        englishItem.setCanonicalUrl("https://example.dev/worktree-sandbox");
+        englishItem.setContentType("harness");
+        englishItem.setProvenance("engineering_blog");
+        englishItem.setTitle("Isolated Git Worktree Sandboxes for Coding Agents");
+        englishItem.setRawSummary("Runs concurrent agent edits in isolated git worktrees to prevent merge conflicts.");
+        englishItem.setRawContent("Detailed architecture notes on worktree sandboxes.");
+        englishItem.setMetadataJson(Map.of());
+
+        ItemAnalysisEntity enAnalysis = analyzer.analyze(englishItem);
+        assertThat(enAnalysis.getTitleEn()).isEqualTo("Isolated Git Worktree Sandboxes for Coding Agents");
+        assertThat(enAnalysis.getTitleZh()).isNull();
+        assertThat(enAnalysis.getSummaryEn()).contains("isolated git worktrees");
+        assertThat(enAnalysis.getSummaryZh()).isNull();
+        assertThat(enAnalysis.getHighlightsEnJson()).isNotEmpty().hasSizeLessThanOrEqualTo(3);
+        assertThat(enAnalysis.getHighlightsZhJson()).isEmpty();
+
+        ItemEntity chineseItem = new ItemEntity();
+        chineseItem.setId(12L);
+        chineseItem.setCanonicalUrl("https://example.cn/agent-sandbox");
+        chineseItem.setContentType("article");
+        chineseItem.setProvenance("engineering_blog");
+        chineseItem.setTitle("面向编程智能体的隔离沙箱实践");
+        chineseItem.setRawSummary("本文介绍如何用轻量级容器和 Worktree 隔离多智能体并发修改，避免文件冲突。");
+        chineseItem.setRawContent("详细工程实践与基准测试结果。");
+        chineseItem.setMetadataJson(Map.of());
+
+        ItemAnalysisEntity zhAnalysis = analyzer.analyze(chineseItem);
+        assertThat(zhAnalysis.getTitleZh()).isEqualTo("面向编程智能体的隔离沙箱实践");
+        assertThat(zhAnalysis.getTitleEn()).isNull();
+        assertThat(zhAnalysis.getSummaryZh()).contains("Worktree");
+        assertThat(zhAnalysis.getSummaryEn()).isNull();
+    }
+
+    @Test
+    void v7FlywayMigrationAddsAllSixIdempotentBilingualColumns() throws Exception {
+        try (var stream = getClass().getClassLoader().getResourceAsStream("db/migration/V7__add_bilingual_analysis.sql")) {
+            assertThat(stream).isNotNull();
+            String sql = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(sql)
+                    .contains("ALTER TABLE item_analyses")
+                    .contains("ADD COLUMN IF NOT EXISTS title_zh TEXT")
+                    .contains("ADD COLUMN IF NOT EXISTS title_en TEXT")
+                    .contains("ADD COLUMN IF NOT EXISTS summary_zh TEXT")
+                    .contains("ADD COLUMN IF NOT EXISTS summary_en TEXT")
+                    .contains("ADD COLUMN IF NOT EXISTS highlights_zh_json TEXT")
+                    .contains("ADD COLUMN IF NOT EXISTS highlights_en_json TEXT");
+        }
     }
 }
