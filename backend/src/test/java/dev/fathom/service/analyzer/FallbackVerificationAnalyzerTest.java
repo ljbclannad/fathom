@@ -498,4 +498,153 @@ class FallbackVerificationAnalyzerTest {
                     .contains("ADD COLUMN IF NOT EXISTS highlights_en_json TEXT");
         }
     }
+
+    @Test
+    void v8FlywayMigrationTightensMcpTopicStarThresholdIdempotently() throws Exception {
+        try (var stream = getClass().getClassLoader().getResourceAsStream("db/migration/V8__tune_mcp_radar_thresholds.sql")) {
+            assertThat(stream).isNotNull();
+            String sql = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(sql)
+                    .contains("UPDATE sources")
+                    .contains("GitHub Topic: mcp-server")
+                    .contains("topic:mcp-server stars:>=150")
+                    .contains("NOT EXISTS")
+                    .doesNotContain("worktree")
+                    .doesNotContain("stablyai/orca");
+        }
+    }
+
+    @Test
+    void capsNicheRegionalLegalRepoWithSkillMdAndMcpServerWhilePreservingBilingualFields() {
+        ItemEntity mexicanLaw = new ItemEntity();
+        mexicanLaw.setId(841L);
+        mexicanLaw.setCanonicalUrl("https://github.com/CoyStan/lean-mexican-law");
+        mexicanLaw.setContentType("skill");
+        mexicanLaw.setProvenance("github_radar");
+        mexicanLaw.setTitle("CoyStan/lean-mexican-law — Machine-checked Mexican federal & state law in Lean 4: 824 statutes, 175 audited theorems");
+        mexicanLaw.setAuthor("CoyStan");
+        mexicanLaw.setRawSummary("Machine-checked Mexican federal & state law in Lean 4: 824 statutes, 175 audited theorems, SCJN invalidations, SKILL.md & read-only MCP server");
+        mexicanLaw.setRawContent("# Mexican Law in Lean 4\nRead-only MCP server and SKILL.md for querying 824 Mexican statutes.");
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("stars", 92);
+        meta.put("language", "Lean");
+        meta.put("topics", List.of("computational-law", "formal-verification", "lean4", "legal-tech", "mcp-server", "mexican-law"));
+        meta.put("detected_files", List.of("AGENTS.md", "SKILL.md"));
+        meta.put("repo_full_name", "CoyStan/lean-mexican-law");
+        meta.put("skill_md_content", "# Mexican Law Verifier\nQuery read-only statute URNs.");
+        mexicanLaw.setMetadataJson(meta);
+
+        // Prompt includes audience generality calibration rule
+        VerificationAnalyzer fallbackAnalyzer = createFallbackAnalyzer();
+        assertThat(fallbackAnalyzer.buildSystemPrompt())
+                .contains("Audience Generality")
+                .contains("60-72")
+                .contains("skim");
+
+        // 1) Heuristic fallback caps score <= 72 (70) and verdict = skim
+        ItemAnalysisEntity heuristic = fallbackAnalyzer.analyze(mexicanLaw);
+        assertThat(heuristic.getScore()).isLessThanOrEqualTo(72).isEqualTo(70);
+        assertThat(heuristic.getVerdict()).isEqualTo("skim");
+        assertThat(heuristic.getSecurityReportJson().isHasSkillMd()).isTrue();
+        assertThat(heuristic.getSecurityReportJson().getRiskLevel()).isEqualTo("low");
+
+        // 2) Mocked LLM returning inflated 88 / must_read -> capped to 70 / skim, bilingual fields untouched
+        FathomProperties llmProps = new FathomProperties();
+        llmProps.getLlm().setApiKey("test-key");
+        llmProps.getLlm().setBaseUrl("https://llm.example.test/v1");
+        llmProps.getLlm().setModel("deepseek-chat");
+
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://llm.example.test/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {
+                          "choices": [
+                            {
+                              "message": {
+                                "content": "{\\"title_zh\\":\\"Lean 4 验证墨西哥 824 部法律\\",\\"title_en\\":\\"Lean 4 Machine-Checked Mexican Law: 824 Statutes\\",\\"summary_zh\\":\\"用 Lean 4 对 824 部墨西哥联邦和州法律做形式化验证，并提供只读 MCP 和 SKILL.md 查询。\\",\\"summary_en\\":\\"Encodes 824 Mexican federal and state statutes in Lean 4 with a read-only MCP server and SKILL.md.\\",\\"highlights_zh\\":[\\"覆盖 824 部墨西哥法律\\",\\"附带只读 MCP 查询服务\\"],\\"highlights_en\\":[\\"Covers 824 Mexican statutes\\",\\"Ships read-only MCP server\\"],\\"verdict\\":\\"must_read\\",\\"score\\":88,\\"fit_scenarios\\":\\"适合关注法律科技与形式化验证的研究者。\\",\\"tags\\":[\\"lean4\\",\\"mcp-server\\",\\"legal-tech\\"]}"
+                              }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        VerificationAnalyzer llmAnalyzer = new VerificationAnalyzer(
+                llmProps, builder.build(), new ObjectMapper(), new SkillSecurityScanner()
+        );
+        ItemAnalysisEntity llmResult = llmAnalyzer.analyze(mexicanLaw);
+        server.verify();
+
+        assertThat(llmResult.getScore()).isEqualTo(70);
+        assertThat(llmResult.getVerdict()).isEqualTo("skim");
+        assertThat(llmResult.getTitleZh()).isEqualTo("Lean 4 验证墨西哥 824 部法律");
+        assertThat(llmResult.getTitleEn()).isEqualTo("Lean 4 Machine-Checked Mexican Law: 824 Statutes");
+        assertThat(llmResult.getSummaryZh()).contains("墨西哥");
+        assertThat(llmResult.getSummaryEn()).contains("824 Mexican");
+        assertThat(llmResult.getHighlightsZhJson()).containsExactly("覆盖 824 部墨西哥法律", "附带只读 MCP 查询服务");
+        assertThat(llmResult.getHighlightsEnJson()).containsExactly("Covers 824 Mexican statutes", "Ships read-only MCP server");
+        assertThat(llmResult.getSecurityReportJson().isHasSkillMd()).isTrue();
+    }
+
+    @Test
+    void doesNotCapGeneralMcpHarnessFrontierLaunchOrOfficialCompilerRelease() {
+        // 1) Broad general-purpose agent harness (bytedance/deer-flow) stays 88 / must_read
+        ItemEntity deerFlow = new ItemEntity();
+        deerFlow.setId(736L);
+        deerFlow.setCanonicalUrl("https://github.com/bytedance/deer-flow");
+        deerFlow.setContentType("harness");
+        deerFlow.setProvenance("github_radar");
+        deerFlow.setTitle("bytedance/deer-flow — Long-horizon SuperAgent harness");
+        deerFlow.setRawSummary("Open-source SuperAgent harness with sandbox, memory, tools, skills, and MCP support.");
+        deerFlow.setRawContent("General-purpose coding and research agent harness.");
+        deerFlow.setMetadataJson(Map.of("stars", 86400, "topics", List.of("agent", "harness", "mcp-server", "python")));
+
+        // 2) General MCP coding tool stays 88 / must_read
+        ItemEntity generalMcp = new ItemEntity();
+        generalMcp.setId(901L);
+        generalMcp.setCanonicalUrl("https://github.com/acme/mcp-code-search");
+        generalMcp.setContentType("harness");
+        generalMcp.setProvenance("github_radar");
+        generalMcp.setTitle("acme/mcp-code-search — Fast AST-aware MCP server for coding agents");
+        generalMcp.setRawSummary("General-purpose MCP server exposing ripgrep and tree-sitter symbol navigation.");
+        generalMcp.setRawContent("Works across any TypeScript, Python, Java, or Rust codebase.");
+        generalMcp.setMetadataJson(Map.of("stars", 1200, "topics", List.of("mcp-server", "developer-tools", "coding-agent")));
+
+        // 3) Official language/compiler release (leanprover/lean4) stays 88 / must_read
+        ItemEntity leanRelease = new ItemEntity();
+        leanRelease.setId(902L);
+        leanRelease.setCanonicalUrl("https://github.com/leanprover/lean4/releases/tag/v4.16.0");
+        leanRelease.setContentType("repo");
+        leanRelease.setProvenance("official");
+        leanRelease.setTitle("leanprover/lean4 v4.16.0");
+        leanRelease.setRawSummary("Official Lean 4 compiler and theorem prover release with faster kernel elaboration.");
+        leanRelease.setRawContent("Compiler optimizations, standard library updates, and Lake build tool improvements.");
+        leanRelease.setMetadataJson(Map.of("stars", 6500, "topics", List.of("lean4", "compiler", "formal-verification")));
+
+        // 4) Frontier model launch stays >= 84 / must_read
+        ItemEntity frontierLaunch = new ItemEntity();
+        frontierLaunch.setId(903L);
+        frontierLaunch.setCanonicalUrl("https://openai.com/index/introducing-gpt-6-3-astra/");
+        frontierLaunch.setContentType("article");
+        frontierLaunch.setProvenance("official");
+        frontierLaunch.setTitle("Introducing GPT-6.3 Astra");
+        frontierLaunch.setRawSummary("Introducing GPT-6.3 Astra, our new flagship model.");
+        frontierLaunch.setRawContent("Flagship model release.");
+        frontierLaunch.setMetadataJson(Map.of("feed_format", "rss"));
+
+        assertThat(VerificationAnalyzer.isNicheRegionalDomainRepo(deerFlow, List.of("harness", "mcp"))).isFalse();
+        assertThat(VerificationAnalyzer.isNicheRegionalDomainRepo(generalMcp, List.of("mcp-server"))).isFalse();
+        assertThat(VerificationAnalyzer.isNicheRegionalDomainRepo(leanRelease, List.of("lean4", "compiler"))).isFalse();
+        assertThat(VerificationAnalyzer.isNicheRegionalDomainRepo(frontierLaunch, List.of("openai", "gpt"))).isFalse();
+
+        assertThat(VerificationAnalyzer.applyNicheDomainCap(deerFlow, 88, "must_read", List.of("harness")))
+                .isEqualTo(new VerificationAnalyzer.ScoreVerdict(88, "must_read"));
+        assertThat(VerificationAnalyzer.applyNicheDomainCap(generalMcp, 88, "must_read", List.of("mcp-server")))
+                .isEqualTo(new VerificationAnalyzer.ScoreVerdict(88, "must_read"));
+        assertThat(VerificationAnalyzer.applyNicheDomainCap(leanRelease, 88, "must_read", List.of("lean4")))
+                .isEqualTo(new VerificationAnalyzer.ScoreVerdict(88, "must_read"));
+        assertThat(VerificationAnalyzer.applyNicheDomainCap(frontierLaunch, 88, "must_read", List.of("model-launch")))
+                .isEqualTo(new VerificationAnalyzer.ScoreVerdict(88, "must_read"));
+    }
 }

@@ -34,6 +34,8 @@ public class VerificationAnalyzer {
 
     private static final int FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
     private static final int BENCHMARK_REVIEW_MIN_SCORE = 78;
+    private static final int NICHE_DOMAIN_SCORE_THRESHOLD = 72;
+    private static final int NICHE_DOMAIN_SCORE_CAP = 70;
 
     private static final List<String> TECHNICAL_SIGNAL_MARKERS = List.of(
             "technical report", "system card", "model card", "architecture", "benchmark",
@@ -64,6 +66,39 @@ public class VerificationAnalyzer {
 
     private static final List<String> FRONTIER_GITHUB_ORG_PREFIXES = List.of(
             "/openai/", "/anthropics/", "/google-deepmind/", "/deepseek-ai/", "/qwenlm/", "/meta-llama/"
+    );
+
+    private static final List<String> PROTECTED_CORE_DEV_GITHUB_ORG_PREFIXES = List.of(
+            "/leanprover/", "/modelcontextprotocol/", "/rust-lang/", "/golang/",
+            "/python/", "/llvm/", "/nodejs/", "/astral-sh/", "/oven-sh/", "/denoland/"
+    );
+
+    private static final List<String> NICHE_DOMAIN_STRONG_MARKERS = List.of(
+            "mexican-law", "mexican law",
+            "eu-law", "eu law",
+            "computational-law", "computational law",
+            "federal & state law", "federal and state law",
+            "federal statutes", "state statutes",
+            "reglamentos", "scjn invalidations",
+            "tax-code", "tax code",
+            "penal code", "civil code", "criminal code",
+            "municipal code", "municipal budget",
+            "electoral data", "electoral roll",
+            "legal corpus", "law corpus", "statutory corpus",
+            "constitutional law"
+    );
+
+    private static final List<Pattern> NICHE_DOMAIN_TERM_PATTERNS = List.of(
+            Pattern.compile("\\blegal-tech\\b|\\blegaltech\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bstatutes?\\b|\\bstatutory\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\blegislation\\b|\\blegislative\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bparliament(?:ary)?\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bmunicipal(?:it(?:y|ies))?\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\belectoral\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bconstitutional\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bjurisdiction(?:al|s)?\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\bordinances?\\b|\\bbylaws?\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\b(?:federal|state|national|local|mexican|spanish|french|german|japanese|chinese|indian|brazilian|uk|us|eu)\\s+(?:&\\s+state\\s+)?laws?\\b", Pattern.CASE_INSENSITIVE)
     );
 
     private static final Pattern CORPORATE_PR_TITLE_PATTERN = Pattern.compile(
@@ -272,6 +307,10 @@ public class VerificationAnalyzer {
         List<String> tags = inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview);
         String fitScenarios = buildFitScenarios(item, securityReport, isLikelyPrFluff);
 
+        ScoreVerdict calibrated = applyNicheDomainCap(item, score, verdict, tags, oneLiner);
+        score = calibrated.score();
+        verdict = calibrated.verdict();
+
         String cleanedTitle = cleanHeadline(item.getTitle());
         boolean titleIsChinese = containsChinese(cleanedTitle);
         boolean oneLinerIsChinese = containsChinese(oneLiner);
@@ -398,9 +437,6 @@ public class VerificationAnalyzer {
             score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
             rawVerdict = "must_read";
         }
-        analysis.setVerdict(rawVerdict);
-        analysis.setScore(score);
-
         List<String> legacyHighlights = readStringArrayField(parsed, Integer.MAX_VALUE, "highlights");
         List<String> highlightsZh = readStringArrayField(parsed, MAX_BILINGUAL_HIGHLIGHTS, "highlights_zh", "highlightsZh");
         List<String> highlightsEn = readStringArrayField(parsed, MAX_BILINGUAL_HIGHLIGHTS, "highlights_en", "highlightsEn");
@@ -442,6 +478,10 @@ public class VerificationAnalyzer {
                 if (!t.asText().isBlank()) tags.add(t.asText().trim().toLowerCase(Locale.ROOT));
             }
         }
+
+        ScoreVerdict calibrated = applyNicheDomainCap(item, score, rawVerdict, tags, summaryEn, summaryZh, resolvedOneLiner);
+        analysis.setVerdict(calibrated.verdict());
+        analysis.setScore(calibrated.score());
         analysis.setTagsJson(tags);
         analysis.setSecurityReportJson(securityReport);
         analysis.setModelName(modelName);
@@ -502,6 +542,14 @@ public class VerificationAnalyzer {
                 "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
                 "(\"How <Company> and OpenAI...\"), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements " +
                 "from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. " +
+                "5) Audience Generality & Broad Developer Utility: " +
+                "Score 80-100 (verdict 'must_read') is STRICTLY reserved for broadly applicable AI/software engineering signals — " +
+                "frontier model launches/evals, widely reusable agent harnesses/frameworks/SDKs, general-purpose developer/CLI/MCP tools, " +
+                "architecture/performance breakthroughs, or widely applicable engineering practices. " +
+                "Ultra-niche, single-country/regional, or non-software domain dataset/registry repositories (e.g., a single country's statutes/laws, " +
+                "local tax/municipal/electoral data, narrow legal/medical/academic corpora where MCP or SKILL.md is only a secondary query interface) " +
+                "MUST NOT receive 'must_read' (>= 80), even if the README is highly rigorous, has zero marketing fluff, or passes SKILL.md security checks; " +
+                "cap them at score 60-72 with verdict 'skim'. " +
                 bilingualGuidance +
                 "Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), " +
                 "highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), " +
@@ -620,6 +668,128 @@ public class VerificationAnalyzer {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    record ScoreVerdict(int score, String verdict) {
+    }
+
+    private static boolean isGitHubRepoUrl(String canonicalUrl) {
+        if (canonicalUrl == null || canonicalUrl.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(canonicalUrl.trim());
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            if (!host.equals("github.com") && !host.endsWith(".github.com")) {
+                return false;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            String[] segments = Arrays.stream(path.split("/")).filter(s -> !s.isBlank()).toArray(String[]::new);
+            return segments.length >= 2;
+        } catch (Exception ignored) {
+            return canonicalUrl.toLowerCase(Locale.ROOT).contains("github.com/");
+        }
+    }
+
+    private static boolean isProtectedCoreDevGitHubRepo(String canonicalUrl) {
+        if (canonicalUrl == null || canonicalUrl.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(canonicalUrl.trim());
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            if (!host.equals("github.com") && !host.endsWith(".github.com")) {
+                return false;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            for (String prefix : PROTECTED_CORE_DEV_GITHUB_ORG_PREFIXES) {
+                if (path.startsWith(prefix)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isNicheRegionalDomainRepo(ItemEntity item, Collection<String> tags, String... extraSummaries) {
+        if (item == null) {
+            return false;
+        }
+        if (isFrontierModelLaunch(item.getTitle(), item.getCanonicalUrl(), item.getProvenance())
+                || isFrontierLabUrl(item.getCanonicalUrl())
+                || isProtectedCoreDevGitHubRepo(item.getCanonicalUrl())) {
+            return false;
+        }
+        boolean isRepoSignal = isGitHubRepoUrl(item.getCanonicalUrl())
+                || "github_radar".equalsIgnoreCase(item.getProvenance() == null ? "" : item.getProvenance().trim());
+        if (!isRepoSignal) {
+            return false;
+        }
+
+        StringBuilder corpusBuilder = new StringBuilder();
+        if (item.getTitle() != null) corpusBuilder.append(' ').append(item.getTitle());
+        if (item.getCanonicalUrl() != null) corpusBuilder.append(' ').append(item.getCanonicalUrl());
+        if (item.getRawSummary() != null) corpusBuilder.append(' ').append(item.getRawSummary());
+        Map<String, Object> meta = item.getMetadataJson();
+        if (meta != null) {
+            Object topics = meta.get("topics");
+            if (topics instanceof Collection<?> col) {
+                for (Object topic : col) {
+                    if (topic != null) corpusBuilder.append(' ').append(topic);
+                }
+            }
+            Object repoFullName = meta.get("repo_full_name");
+            if (repoFullName != null) {
+                corpusBuilder.append(' ').append(repoFullName);
+            }
+        }
+        if (tags != null) {
+            for (String tag : tags) {
+                if (tag != null) corpusBuilder.append(' ').append(tag);
+            }
+        }
+        if (extraSummaries != null) {
+            for (String extra : extraSummaries) {
+                if (extra != null && !extra.isBlank()) {
+                    corpusBuilder.append(' ').append(extra);
+                }
+            }
+        }
+
+        String corpus = corpusBuilder.toString().toLowerCase(Locale.ROOT);
+        if (corpus.isBlank()) {
+            return false;
+        }
+        for (String marker : NICHE_DOMAIN_STRONG_MARKERS) {
+            if (corpus.contains(marker)) {
+                return true;
+            }
+        }
+        int termMatches = 0;
+        for (Pattern pattern : NICHE_DOMAIN_TERM_PATTERNS) {
+            if (pattern.matcher(corpus).find()) {
+                termMatches++;
+                if (termMatches >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static ScoreVerdict applyNicheDomainCap(ItemEntity item,
+                                            int score,
+                                            String verdict,
+                                            Collection<String> tags,
+                                            String... extraSummaries) {
+        if (!isNicheRegionalDomainRepo(item, tags, extraSummaries)) {
+            return new ScoreVerdict(score, verdict);
+        }
+        int cappedScore = score > NICHE_DOMAIN_SCORE_THRESHOLD ? Math.min(score, NICHE_DOMAIN_SCORE_CAP) : score;
+        String cappedVerdict = "must_read".equalsIgnoreCase(verdict) ? "skim" : verdict;
+        return new ScoreVerdict(cappedScore, cappedVerdict);
     }
 
     private static int countDistinctMatchesStatic(String corpus, List<String> markers) {

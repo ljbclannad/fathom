@@ -36,6 +36,8 @@ const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
 const FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
 const BENCHMARK_REVIEW_MIN_SCORE = 78;
+const NICHE_DOMAIN_SCORE_THRESHOLD = 72;
+const NICHE_DOMAIN_SCORE_CAP = 70;
 const MAX_BILINGUAL_HIGHLIGHTS = 3;
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -179,6 +181,60 @@ const FRONTIER_GITHUB_ORG_PREFIXES: readonly string[] = [
   '/meta-llama/',
 ];
 
+const PROTECTED_CORE_DEV_GITHUB_ORG_PREFIXES: readonly string[] = [
+  '/leanprover/',
+  '/modelcontextprotocol/',
+  '/rust-lang/',
+  '/golang/',
+  '/python/',
+  '/llvm/',
+  '/nodejs/',
+  '/astral-sh/',
+  '/oven-sh/',
+  '/denoland/',
+];
+
+const NICHE_DOMAIN_STRONG_MARKERS: readonly string[] = [
+  'mexican-law',
+  'mexican law',
+  'eu-law',
+  'eu law',
+  'computational-law',
+  'computational law',
+  'federal & state law',
+  'federal and state law',
+  'federal statutes',
+  'state statutes',
+  'reglamentos',
+  'scjn invalidations',
+  'tax-code',
+  'tax code',
+  'penal code',
+  'civil code',
+  'criminal code',
+  'municipal code',
+  'municipal budget',
+  'electoral data',
+  'electoral roll',
+  'legal corpus',
+  'law corpus',
+  'statutory corpus',
+  'constitutional law',
+];
+
+const NICHE_DOMAIN_TERM_PATTERNS: readonly RegExp[] = [
+  /\blegal-tech\b|\blegaltech\b/i,
+  /\bstatutes?\b|\bstatutory\b/i,
+  /\blegislation\b|\blegislative\b/i,
+  /\bparliament(?:ary)?\b/i,
+  /\bmunicipal(?:it(?:y|ies))?\b/i,
+  /\belectoral\b/i,
+  /\bconstitutional\b/i,
+  /\bjurisdiction(?:al|s)?\b/i,
+  /\bordinances?\b|\bbylaws?\b/i,
+  /\b(?:federal|state|national|local|mexican|spanish|french|german|japanese|chinese|indian|brazilian|uk|us|eu)\s+(?:&\s+state\s+)?laws?\b/i,
+];
+
 const CORPORATE_PR_TITLE_REGEX =
   /\bhow\b.*\band\s+(?:openai|anthropic|google|deepmind|meta|deepseek|qwen)\b|\bpartners?\s+with\b|\bpartnerships?\b|\bacquires?\b|\bacquisition\b|\bboard\b|\bpolicy\b(?!\s+(?:gradient|optimization|learning|iteration|network|search|distillation))|\bfunding\b|\bhiring\b|\bcareers?\b|\bautomotive\b|\bretail\b|\benterprise\s+case\s+study\b|\bcustomer\s+story\b|\bcase\s+study\b|\binvesting\s+in\b|\bhonoring\b|\bcelebrating\b|\bsponsor(?:ing|ship)?\b|\bphilanthrop\w*\b|\bnonprofit\b|\bsummit\b|\bfireside\s+chat\b|\bpress\s+release\b|\bwebinar\b|\baward\b|\bnew\s+office\b/i;
 
@@ -297,6 +353,104 @@ function isEngineeringBlogUrl(canonicalUrl: string | null | undefined): boolean 
   } catch {
     return false;
   }
+}
+
+function isGitHubRepoUrl(canonicalUrl: string | null | undefined): boolean {
+  if (!canonicalUrl || !canonicalUrl.trim()) return false;
+  try {
+    const parsed = new URL(canonicalUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && !host.endsWith('.github.com')) return false;
+    const segments = parsed.pathname.split('/').filter((s) => s.trim().length > 0);
+    return segments.length >= 2;
+  } catch {
+    return canonicalUrl.toLowerCase().includes('github.com/');
+  }
+}
+
+function isProtectedCoreDevGitHubRepo(canonicalUrl: string | null | undefined): boolean {
+  if (!canonicalUrl || !canonicalUrl.trim()) return false;
+  try {
+    const parsed = new URL(canonicalUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && !host.endsWith('.github.com')) return false;
+    const path = parsed.pathname.toLowerCase();
+    return PROTECTED_CORE_DEV_GITHUB_ORG_PREFIXES.some((prefix) => path.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}
+
+export function isNicheRegionalDomainRepo(
+  item: VerifiableItem,
+  tags: readonly string[] = [],
+  extraSummaries: readonly (string | null | undefined)[] = []
+): boolean {
+  if (!item) return false;
+  if (
+    isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance) ||
+    isFrontierLabUrl(item.canonicalUrl) ||
+    isProtectedCoreDevGitHubRepo(item.canonicalUrl)
+  ) {
+    return false;
+  }
+  const prov = (item.provenance ?? '').trim().toLowerCase();
+  const isRepoSignal = isGitHubRepoUrl(item.canonicalUrl) || prov === 'github_radar';
+  if (!isRepoSignal) return false;
+
+  const parts: string[] = [];
+  if (item.title) parts.push(item.title);
+  if (item.canonicalUrl) parts.push(item.canonicalUrl);
+  if (item.rawSummary) parts.push(item.rawSummary);
+  const meta = item.metadata ?? {};
+  if (Array.isArray(meta.topics)) {
+    for (const topic of meta.topics) {
+      if (topic != null) parts.push(String(topic));
+    }
+  }
+  if (typeof meta.repo_full_name === 'string' && meta.repo_full_name.trim()) {
+    parts.push(meta.repo_full_name);
+  }
+  for (const tag of tags) {
+    if (tag) parts.push(tag);
+  }
+  for (const extra of extraSummaries) {
+    if (extra && extra.trim()) parts.push(extra);
+  }
+
+  const corpus = parts.join(' ').toLowerCase();
+  if (!corpus.trim()) return false;
+
+  if (NICHE_DOMAIN_STRONG_MARKERS.some((marker) => corpus.includes(marker))) {
+    return true;
+  }
+
+  let termMatches = 0;
+  for (const pattern of NICHE_DOMAIN_TERM_PATTERNS) {
+    if (pattern.test(corpus)) {
+      termMatches++;
+      if (termMatches >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function applyNicheDomainCap(
+  item: VerifiableItem,
+  score: number,
+  verdict: 'must_read' | 'skim' | 'skip',
+  tags: readonly string[] = [],
+  extraSummaries: readonly (string | null | undefined)[] = []
+): { score: number; verdict: 'must_read' | 'skim' | 'skip' } {
+  if (!isNicheRegionalDomainRepo(item, tags, extraSummaries)) {
+    return { score, verdict };
+  }
+  const cappedScore =
+    score > NICHE_DOMAIN_SCORE_THRESHOLD ? Math.min(score, NICHE_DOMAIN_SCORE_CAP) : score;
+  const cappedVerdict: 'must_read' | 'skim' | 'skip' = verdict === 'must_read' ? 'skim' : verdict;
+  return { score: cappedScore, verdict: cappedVerdict };
 }
 
 export function isCorporatePrOrCustomerTitle(title: string | null | undefined): boolean {
@@ -745,6 +899,11 @@ export function analyzeItemHeuristically(
   const oneLinerIsChinese = containsChineseText(oneLiner);
   const highlightsAreChinese = highlights.some((h) => containsChineseText(h));
   const topHighlights = highlights.slice(0, MAX_BILINGUAL_HIGHLIGHTS);
+  const tags = inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview);
+
+  const calibrated = applyNicheDomainCap(item, score, verdict, tags, [oneLiner]);
+  score = calibrated.score;
+  verdict = calibrated.verdict;
 
   return {
     oneLiner,
@@ -758,7 +917,7 @@ export function analyzeItemHeuristically(
     score,
     highlights,
     fitScenarios: buildFitScenarios(item, securityReport, isLikelyPrFluff),
-    tags: inferTags(item, meta, securityReport, frontierLaunch, benchmarkReview),
+    tags,
     securityReport,
     securitySummary: buildSecuritySummary(securityReport),
     modelName: 'heuristic-v1',
@@ -826,6 +985,14 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
     "4) Still penalize LOW (verdict 'skip', score 10-35) pure marketing, corporate PR, enterprise customer case studies " +
     '("How <Company> and OpenAI..."), partnership/sponsorship/award/funding/hiring/policy/board/office/event-only announcements ' +
     'from AI lab blogs, automated canary builds with no changelog, and casual non-technical chat threads when they lack concrete engineering substance. ' +
+    '5) Audience Generality & Broad Developer Utility: ' +
+    "Score 80-100 (verdict 'must_read') is STRICTLY reserved for broadly applicable AI/software engineering signals — " +
+    'frontier model launches/evals, widely reusable agent harnesses/frameworks/SDKs, general-purpose developer/CLI/MCP tools, ' +
+    'architecture/performance breakthroughs, or widely applicable engineering practices. ' +
+    "Ultra-niche, single-country/regional, or non-software domain dataset/registry repositories (e.g., a single country's statutes/laws, " +
+    'local tax/municipal/electoral data, narrow legal/medical/academic corpora where MCP or SKILL.md is only a secondary query interface) ' +
+    "MUST NOT receive 'must_read' (>= 80), even if the README is highly rigorous, has zero marketing fluff, or passes SKILL.md security checks; " +
+    "cap them at score 60-72 with verdict 'skim'. " +
     bilingualGuidance +
     'Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), ' +
     'highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), ' +
@@ -1032,6 +1199,14 @@ export function parseLlmVerificationPayload(
         .map((t) => String(t).trim().toLowerCase())
         .filter((t) => t.length > 0)
     : [];
+
+  const calibrated = applyNicheDomainCap(item, score, verdict, tags, [
+    summaryEn,
+    summaryZh,
+    oneLiner,
+  ]);
+  score = calibrated.score;
+  verdict = calibrated.verdict;
 
   const rawSecSummary = readStringField(parsed, 'securitySummary', 'security_summary');
   const securitySummary = rawSecSummary || buildSecuritySummary(securityReport);

@@ -24,10 +24,12 @@ import { scanSkillSecurity } from '../src/analyzer/securityScanner';
 import {
   analyzeItem,
   analyzeItemHeuristically,
+  applyNicheDomainCap,
   buildSystemPrompt,
   extractInformativeSnippet,
   isFrontierModelLaunch,
   isHandsOnBenchmarkReview,
+  isNicheRegionalDomainRepo,
   normalizeAnalysisLanguage,
 } from '../src/analyzer/verifier';
 import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
@@ -974,5 +976,172 @@ describe('Short-RSS enrichment & frontier model / benchmark scoring safeguards',
     const heuristic = analyzeItemHeuristically(mazdaStory, cleanSec);
     expect(heuristic.verdict).not.toBe('must_read');
     expect(heuristic.score).toBeLessThan(60);
+  });
+
+  it('caps niche regional legal repos (CoyStan/lean-mexican-law) to <= 72 / skim while keeping general MCP, frontier launches, and Lean 4 releases uncapped', async () => {
+    const prompt = buildSystemPrompt();
+    expect(prompt).toContain('Audience Generality');
+    expect(prompt).toContain('60-72');
+    expect(prompt).toContain("'skim'");
+
+    const mexicanLaw = {
+      id: 841,
+      canonicalUrl: 'https://github.com/CoyStan/lean-mexican-law',
+      contentType: 'skill',
+      provenance: 'github_radar',
+      title:
+        'CoyStan/lean-mexican-law — Machine-checked Mexican federal & state law in Lean 4: 824 statutes, 175 audited theorems',
+      author: 'CoyStan',
+      rawSummary:
+        'Machine-checked Mexican federal & state law in Lean 4: 824 statutes, 175 audited theorems, SCJN invalidations, SKILL.md & read-only MCP server',
+      rawContent:
+        '# Mexican Law in Lean 4\nRead-only MCP server and SKILL.md for querying 824 Mexican statutes.',
+      metadata: {
+        stars: 92,
+        language: 'Lean',
+        topics: [
+          'computational-law',
+          'formal-verification',
+          'lean4',
+          'legal-tech',
+          'mcp-server',
+          'mexican-law',
+        ],
+        detected_files: ['AGENTS.md', 'SKILL.md'],
+        repo_full_name: 'CoyStan/lean-mexican-law',
+      },
+    };
+
+    const cleanSkillSec = scanSkillSecurity('# Mexican Law Skill\nQuery statute URNs.', '', true);
+    expect(isNicheRegionalDomainRepo(mexicanLaw, ['lean4', 'mcp-server'])).toBe(true);
+
+    // 1a) Heuristic fallback caps score to 70 and verdict to skim
+    const heuristicCapped = analyzeItemHeuristically(mexicanLaw, cleanSkillSec);
+    expect(heuristicCapped.score).toBeLessThanOrEqual(72);
+    expect(heuristicCapped.score).toBe(70);
+    expect(heuristicCapped.verdict).toBe('skim');
+    expect(heuristicCapped.securityReport.has_skill_md).toBe(true);
+
+    // 1b) Mocked LLM returning 88 / must_read -> capped to 70 / skim, bilingual fields untouched
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title_zh: 'Lean 4 验证墨西哥 824 部法律',
+                  title_en: 'Lean 4 Machine-Checked Mexican Law: 824 Statutes',
+                  summary_zh:
+                    '用 Lean 4 对 824 部墨西哥联邦和州法律做形式化验证，并提供只读 MCP 和 SKILL.md 查询。',
+                  summary_en:
+                    'Encodes 824 Mexican federal and state statutes in Lean 4 with a read-only MCP server and SKILL.md.',
+                  highlights_zh: ['覆盖 824 部墨西哥法律', '附带只读 MCP 查询服务'],
+                  highlights_en: ['Covers 824 Mexican statutes', 'Ships read-only MCP server'],
+                  verdict: 'must_read',
+                  score: 88,
+                  fitScenarios: '适合关注法律科技与形式化验证的研究者。',
+                  tags: ['lean4', 'mcp-server', 'legal-tech'],
+                  securitySummary: 'SKILL.md 检查无高危规则命中。',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const llmCapped = await analyzeItem(mexicanLaw, cleanSkillSec, {
+        FATHOM_LLM_API_KEY: 'test-key',
+        FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
+        FATHOM_LLM_MODEL: 'deepseek-chat',
+      });
+      expect(llmCapped.score).toBe(70);
+      expect(llmCapped.verdict).toBe('skim');
+      expect(llmCapped.titleZh).toBe('Lean 4 验证墨西哥 824 部法律');
+      expect(llmCapped.titleEn).toBe('Lean 4 Machine-Checked Mexican Law: 824 Statutes');
+      expect(llmCapped.summaryZh).toContain('墨西哥');
+      expect(llmCapped.summaryEn).toContain('824 Mexican');
+      expect(llmCapped.highlightsZh).toEqual(['覆盖 824 部墨西哥法律', '附带只读 MCP 查询服务']);
+      expect(llmCapped.highlightsEn).toEqual([
+        'Covers 824 Mexican statutes',
+        'Ships read-only MCP server',
+      ]);
+      expect(llmCapped.securityReport.has_skill_md).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 2) Broad general-purpose agent harness / MCP coding tool stays 88 / must_read
+    const deerFlow = {
+      canonicalUrl: 'https://github.com/bytedance/deer-flow',
+      contentType: 'harness',
+      provenance: 'github_radar',
+      title: 'bytedance/deer-flow — Long-horizon SuperAgent harness',
+      author: 'bytedance',
+      rawSummary:
+        'Open-source SuperAgent harness with sandbox, memory, tools, skills, and MCP support.',
+      rawContent: 'General-purpose coding and research agent harness.',
+      metadata: { stars: 86400, topics: ['agent', 'harness', 'mcp-server', 'python'] },
+    };
+    expect(isNicheRegionalDomainRepo(deerFlow, ['harness', 'mcp'])).toBe(false);
+    expect(applyNicheDomainCap(deerFlow, 88, 'must_read', ['harness', 'mcp'])).toEqual({
+      score: 88,
+      verdict: 'must_read',
+    });
+
+    const generalMcp = {
+      canonicalUrl: 'https://github.com/acme/mcp-code-search',
+      contentType: 'harness',
+      provenance: 'github_radar',
+      title: 'acme/mcp-code-search — Fast AST-aware MCP server for coding agents',
+      author: 'acme',
+      rawSummary:
+        'General-purpose MCP server exposing ripgrep and tree-sitter symbol navigation.',
+      rawContent: 'Works across any TypeScript, Python, Java, or Rust codebase.',
+      metadata: { stars: 1200, topics: ['mcp-server', 'developer-tools', 'coding-agent'] },
+    };
+    expect(isNicheRegionalDomainRepo(generalMcp, ['mcp-server'])).toBe(false);
+    expect(applyNicheDomainCap(generalMcp, 88, 'must_read', ['mcp-server'])).toEqual({
+      score: 88,
+      verdict: 'must_read',
+    });
+
+    // 3) Frontier model launch stays >= 84 / must_read
+    const frontierLaunch = {
+      canonicalUrl: 'https://openai.com/index/introducing-gpt-6-3-astra',
+      contentType: 'article',
+      provenance: 'official',
+      title: 'Introducing GPT-6.3 Astra',
+      author: 'OpenAI',
+      rawSummary: "We're introducing GPT-6.3 Astra, our new flagship model.",
+      rawContent: 'Flagship model launch.',
+      metadata: { feed_format: 'rss' },
+    };
+    expect(isNicheRegionalDomainRepo(frontierLaunch, ['openai', 'gpt'])).toBe(false);
+    expect(applyNicheDomainCap(frontierLaunch, 90, 'must_read', ['openai'])).toEqual({
+      score: 90,
+      verdict: 'must_read',
+    });
+
+    // 4) Official language/compiler release (leanprover/lean4) stays uncapped
+    const leanRelease = {
+      canonicalUrl: 'https://github.com/leanprover/lean4/releases/tag/v4.16.0',
+      contentType: 'repo',
+      provenance: 'official',
+      title: 'leanprover/lean4 v4.16.0',
+      author: 'leanprover',
+      rawSummary:
+        'Official Lean 4 compiler and theorem prover release with faster kernel elaboration.',
+      rawContent: 'Compiler optimizations, standard library updates, and Lake build improvements.',
+      metadata: { stars: 6500, topics: ['lean4', 'compiler', 'formal-verification'] },
+    };
+    expect(isNicheRegionalDomainRepo(leanRelease, ['lean4', 'compiler'])).toBe(false);
+    expect(applyNicheDomainCap(leanRelease, 88, 'must_read', ['lean4', 'compiler'])).toEqual({
+      score: 88,
+      verdict: 'must_read',
+    });
   });
 });
