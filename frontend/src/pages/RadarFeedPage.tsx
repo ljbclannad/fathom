@@ -1690,15 +1690,15 @@ function SplitListRow({
       className={cn(
         'group relative cursor-pointer overflow-hidden rounded-xl border px-4 py-3.5 transition-colors',
         selected
-          ? 'border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
+          ? 'border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700 xl:border-foreground/20 xl:bg-zinc-100/85 xl:ring-1 xl:ring-foreground/10 xl:shadow-xs dark:xl:bg-zinc-800/85'
           : 'border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700',
         showReadState && !selected && 'opacity-70',
       )}
     >
-      {/* Crisp 3px rounded foreground left accent bar when selected */}
+      {/* Crisp 3px rounded foreground left accent bar when selected (desktop split pane only) */}
       {selected && (
         <span
-          className="absolute bottom-2 left-0.5 top-2 w-[3px] rounded-full bg-foreground"
+          className="absolute bottom-2 left-0.5 top-2 hidden w-[3px] rounded-full bg-foreground xl:block"
           aria-hidden="true"
         />
       )}

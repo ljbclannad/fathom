@@ -31,7 +31,7 @@ const SOURCE_NAME_MAP: Record<string, { 'zh-CN': string; en: string }> = {
     en: 'Claude Code & Codex TUIs',
   },
   'github topic: mcp-server': {
-    'zh-CN': 'MCP 生态',
+    'zh-CN': 'MCP 仓库',
     en: 'MCP Servers',
   },
   'github topic: agent-skills': {

@@ -996,28 +996,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </Button>
 
             {/* Account Display / Sign In Button */}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={toggleTheme}
-              className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-              title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
-              aria-label={t('theme.toggleAria')}
-            >
-              {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setShortcutsOpen(true)}
-              className="font-mono text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-              title={t('nav.shortcutsTitle')}
-              aria-label={t('nav.shortcutsAria')}
-            >
-              ?
-            </Button>
             {isAuthenticated && user ? (
               <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-input bg-background pl-1.5 pr-1 text-xs shadow-xs dark:bg-input/30 md:h-8">
                 <UserAvatar user={user} size="sm" />
