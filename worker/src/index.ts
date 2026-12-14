@@ -166,11 +166,17 @@ export default {
     const scheduledTime = controller?.scheduledTime ?? Date.now();
     ctx.waitUntil(
       (async () => {
-        await runFetchCycle(env, { batchSize });
+        // Check/generate daily digest first (1 SQL query when already present; ~4 subrequests once/day)
+        // so heavy source batches never starve daily digest generation under Worker subrequest budgets.
         try {
           await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
         } catch (err) {
           console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
+        }
+        try {
+          await runFetchCycle(env, { batchSize });
+        } catch (err) {
+          console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
         }
         if (shouldRunScheduledCleanup(scheduledTime)) {
           try {
