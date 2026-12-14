@@ -30,7 +30,7 @@ export interface GitHubInspectionResult {
 }
 
 const GITHUB_API_BASE = 'https://api.github.com';
-const USER_AGENT = 'Fathom-Worker';
+const USER_AGENT = 'Fathom-Radar/1.0';
 const NOISY_PRERELEASE_PATTERN = /canary|nightly|alpha|snapshot|dev-\d+/i;
 const MIN_PRERELEASE_BODY_LENGTH = 60;
 
@@ -193,7 +193,7 @@ function parseIsoOrNow(raw: unknown): string {
   return new Date().toISOString();
 }
 
-function buildGitHubHeaders(env?: Partial<WorkerEnv>): HeadersInit {
+export function buildGitHubHeaders(env?: Partial<WorkerEnv>): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',

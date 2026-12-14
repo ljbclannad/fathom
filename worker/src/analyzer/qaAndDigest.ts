@@ -1,4 +1,4 @@
-import { asJson, getSql, toIso, toIsoOrNull } from '../db';
+import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
 import { sendWebhookPayload } from '../routes/webhooks';
 import type { DigestItem, ItemAskResponse, WorkerEnv } from '../types';
 import type { SecurityReport } from './securityScanner';
@@ -417,9 +417,11 @@ export async function askAboutItem(
 // Daily Digest Service
 // =============================================================================
 
-interface DigestCandidate {
+export interface DigestCandidate {
   itemId: number;
   title: string;
+  titleZh?: string | null;
+  titleEn?: string | null;
   canonicalUrl: string;
   rawSummary: string;
   sourceName: string;
@@ -427,9 +429,76 @@ interface DigestCandidate {
   score: number;
   verdict: string;
   oneLiner: string;
+  summaryZh?: string | null;
+  summaryEn?: string | null;
   highlights: string[];
+  highlightsZh?: string[];
+  highlightsEn?: string[];
   securityReport: SecurityReport | null;
   effectiveTime: string;
+}
+
+export interface EnsureDailyDigestResult {
+  generated: boolean;
+  reason: 'generated' | 'already_exists' | 'no_analyzed_items';
+  digestDate: string;
+  digest: DigestItem | null;
+}
+
+function normalizeOptionalText(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseStringArray(val: unknown): string[] {
+  const parsed = asJson<unknown>(val, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+    .filter((entry) => entry.length > 0);
+}
+
+export function formatDigestDateUtc(nowMs: number = Date.now()): string {
+  const date = new Date(nowMs);
+  if (Number.isNaN(date.getTime())) {
+    return new Date().toISOString().slice(0, 10);
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function isZhLanguage(analysisLanguage?: string | null): boolean {
+  const normalized = analysisLanguage?.trim() || 'zh-CN';
+  return normalized.toLowerCase().startsWith('zh');
+}
+
+export function resolveDigestCandidateDisplay(
+  c: DigestCandidate,
+  analysisLanguage?: string | null
+): {
+  displayTitle: string;
+  originalTitle: string;
+  displayOneLiner: string;
+  displayHighlights: string[];
+} {
+  const zh = isZhLanguage(analysisLanguage);
+  const originalTitle = c.title.trim();
+  const displayTitle = zh
+    ? c.titleZh?.trim() || originalTitle
+    : c.titleEn?.trim() || originalTitle;
+  const displayOneLiner = zh
+    ? c.summaryZh?.trim() || c.oneLiner?.trim() || c.rawSummary?.trim() || ''
+    : c.summaryEn?.trim() || c.oneLiner?.trim() || c.rawSummary?.trim() || '';
+  const localizedHighlights = zh ? c.highlightsZh : c.highlightsEn;
+  const displayHighlights =
+    localizedHighlights && localizedHighlights.length > 0 ? localizedHighlights : c.highlights;
+
+  return {
+    displayTitle,
+    originalTitle,
+    displayOneLiner,
+    displayHighlights,
+  };
 }
 
 function formatDateOnly(val: unknown): string {
@@ -472,16 +541,25 @@ export async function listDigests(env: WorkerEnv, limit = 30): Promise<DigestIte
   return rows.map(mapDigestRow);
 }
 
-function appendCandidateEntry(lines: string[], rank: number, c: DigestCandidate): void {
-  lines.push(
-    `${rank}. **[${c.title}](${c.canonicalUrl})** — Score \`${c.score}/100\` · \`${c.packCode}\` · ${c.sourceName}`
+function appendCandidateEntry(
+  lines: string[],
+  rank: number,
+  c: DigestCandidate,
+  analysisLanguage?: string | null
+): void {
+  const zh = isZhLanguage(analysisLanguage);
+  const { displayTitle, displayOneLiner, displayHighlights } = resolveDigestCandidateDisplay(
+    c,
+    analysisLanguage
   );
-  const oneLiner = c.oneLiner || c.rawSummary;
-  if (oneLiner) {
-    lines.push(`   - ${oneLiner.trim()}`);
+  lines.push(
+    `${rank}. **[${displayTitle}](${c.canonicalUrl})** — ${zh ? '评分' : 'Score'} \`${c.score}/100\` · \`${c.packCode}\` · ${c.sourceName}`
+  );
+  if (displayOneLiner) {
+    lines.push(`   - ${displayOneLiner}`);
   }
-  if (c.highlights.length > 0) {
-    lines.push(`   - Key takeaway: ${c.highlights[0]}`);
+  if (displayHighlights.length > 0) {
+    lines.push(`   - ${zh ? '核心要点' : 'Key takeaway'}: ${displayHighlights[0]}`);
   }
   lines.push('');
 }
@@ -491,18 +569,29 @@ export function buildDeterministicDigestMarkdown(
   hours: number,
   totalCount: number,
   mustReadCount: number,
-  topCandidates: DigestCandidate[]
+  topCandidates: DigestCandidate[],
+  analysisLanguage?: string | null
 ): string {
-  const lines: string[] = [
-    `# Fathom Daily Signal Digest — ${digestDate}`,
-    '',
-    `> Window: Last **${hours}h** | Signals Captured: **${totalCount}** | Must-Read: **${mustReadCount}**`,
-    '',
-  ];
+  const zh = isZhLanguage(analysisLanguage);
+  const lines: string[] = zh
+    ? [
+        `# Fathom 每日信号简报 — ${digestDate}`,
+        '',
+        `> 时间窗口：近 **${hours}h** | 收录信号：**${totalCount}** | 必读精选：**${mustReadCount}**`,
+        '',
+      ]
+    : [
+        `# Fathom Daily Signal Digest — ${digestDate}`,
+        '',
+        `> Window: Last **${hours}h** | Signals Captured: **${totalCount}** | Must-Read: **${mustReadCount}**`,
+        '',
+      ];
 
   if (topCandidates.length === 0) {
     lines.push(
-      `No new developer signals were captured in the last ${hours} hours. Run a source fetch or expand the digest time window.`
+      zh
+        ? `近 ${hours} 小时内暂无新的开发者信号。可手动触发抓取或扩大简报时间窗口。`
+        : `No new developer signals were captured in the last ${hours} hours. Run a source fetch or expand the digest time window.`
     );
     return `${lines.join('\n')}\n`;
   }
@@ -517,21 +606,22 @@ export function buildDeterministicDigestMarkdown(
   });
 
   if (mustReads.length > 0) {
-    lines.push('## Must-Read Signals', '');
-    mustReads.forEach((c, idx) => appendCandidateEntry(lines, idx + 1, c));
+    lines.push(zh ? '## 必读精选 (Must-Read Highlights)' : '## Must-Read Signals', '');
+    mustReads.forEach((c, idx) => appendCandidateEntry(lines, idx + 1, c, analysisLanguage));
   }
 
   if (notable.length > 0) {
-    lines.push('## Worth Skimming', '');
-    notable.forEach((c, idx) => appendCandidateEntry(lines, idx + 1, c));
+    lines.push(zh ? '## 值得速览 (Notable Signals)' : '## Worth Skimming', '');
+    notable.forEach((c, idx) => appendCandidateEntry(lines, idx + 1, c, analysisLanguage));
   }
 
   if (securityAlerts.length > 0) {
-    lines.push('## Security & Hygiene Alerts', '');
+    lines.push(zh ? '## 安全与卫生提醒 (Security Alerts)' : '## Security & Hygiene Alerts', '');
     for (const c of securityAlerts) {
       const sr = c.securityReport!;
+      const { displayTitle } = resolveDigestCandidateDisplay(c, analysisLanguage);
       lines.push(
-        `- **${c.title}** (\`${sr.risk_level}\` risk, ${sr.findings.length} finding(s)) — ${c.canonicalUrl}`
+        `- **${displayTitle}** (\`${sr.risk_level}\` risk, ${sr.findings.length} finding(s)) — ${c.canonicalUrl}`
       );
     }
     lines.push('');
@@ -541,9 +631,9 @@ export function buildDeterministicDigestMarkdown(
   for (const c of topCandidates) {
     byPack.set(c.packCode, (byPack.get(c.packCode) ?? 0) + 1);
   }
-  lines.push('## Signal Breakdown', '');
+  lines.push(zh ? '## 频道分布 (Signal Breakdown)' : '## Signal Breakdown', '');
   for (const [pack, count] of byPack.entries()) {
-    lines.push(`- \`${pack}\`: ${count} top item(s)`);
+    lines.push(zh ? `- \`${pack}\`：${count} 条精选信号` : `- \`${pack}\`: ${count} top item(s)`);
   }
 
   return `${lines.join('\n')}\n`;
@@ -596,12 +686,17 @@ async function generateDigestMarkdownWithLlm(
     '',
   ];
   for (const c of topSlice) {
-    ctxLines.push(`- Title: ${c.title}`);
+    const { displayTitle, originalTitle, displayOneLiner, displayHighlights } =
+      resolveDigestCandidateDisplay(c, env.FATHOM_ANALYSIS_LANGUAGE);
+    ctxLines.push(`- Title: ${displayTitle}`);
+    if (originalTitle && originalTitle !== displayTitle) {
+      ctxLines.push(`  Original Title: ${originalTitle}`);
+    }
     ctxLines.push(`  URL: ${c.canonicalUrl}`);
     ctxLines.push(`  Pack: ${c.packCode} | Verdict: ${c.verdict} | Score: ${c.score}`);
-    if (c.oneLiner) ctxLines.push(`  One-liner: ${c.oneLiner}`);
-    if (c.highlights.length > 0) {
-      ctxLines.push(`  Highlights: ${c.highlights.join('; ')}`);
+    if (displayOneLiner) ctxLines.push(`  One-liner: ${displayOneLiner}`);
+    if (displayHighlights.length > 0) {
+      ctxLines.push(`  Highlights: ${displayHighlights.join('; ')}`);
     }
   }
 
@@ -639,15 +734,20 @@ async function generateDigestMarkdownWithLlm(
 
 export async function generateDigest(
   env: WorkerEnv,
-  options?: { hours?: number; push?: boolean }
+  options?: { hours?: number; push?: boolean; nowMs?: number },
+  sqlOverride?: SqlClient
 ): Promise<DigestItem> {
   const hours =
     options?.hours && options.hours > 0 ? Math.min(Math.trunc(options.hours), 720) : 24;
   const push = Boolean(options?.push);
-  const cutoffIso = new Date(Date.now() - hours * 3_600_000).toISOString();
-  const digestDate = new Date().toISOString().slice(0, 10);
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const cutoffIso = new Date(nowMs - hours * 3_600_000).toISOString();
+  const digestDate = formatDigestDateUtc(nowMs);
 
-  const sql = getSql(env);
+  const sql = sqlOverride ?? getSql(env);
   const rows = (await sql`
     SELECT
       i.id,
@@ -660,6 +760,12 @@ export async function generateDigest(
       s.name AS source_name,
       s.pack_code AS source_pack_code,
       a.one_liner,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
       a.verdict,
       a.score,
       a.highlights_json,
@@ -668,7 +774,10 @@ export async function generateDigest(
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
     WHERE COALESCE(i.published_at, i.fetched_at) >= ${cutoffIso}::timestamptz
-    ORDER BY COALESCE(a.score, 50) DESC, COALESCE(i.published_at, i.fetched_at) DESC
+    ORDER BY
+      CASE WHEN LOWER(COALESCE(a.verdict, '')) = 'skip' THEN 1 ELSE 0 END ASC,
+      COALESCE(a.score, 50) DESC,
+      COALESCE(i.published_at, i.fetched_at) DESC
   `) as DbRow[];
 
   const candidates: DigestCandidate[] = rows.map((row) => {
@@ -682,6 +791,8 @@ export async function generateDigest(
     return {
       itemId: Number(row.id),
       title: String(row.title ?? ''),
+      titleZh: normalizeOptionalText(row.title_zh),
+      titleEn: normalizeOptionalText(row.title_en),
       canonicalUrl: String(row.canonical_url ?? ''),
       rawSummary: String(row.raw_summary ?? ''),
       sourceName:
@@ -692,7 +803,11 @@ export async function generateDigest(
       score: row.score == null ? 50 : Number(row.score),
       verdict: row.verdict == null ? 'skim' : String(row.verdict),
       oneLiner: String(row.one_liner ?? row.raw_summary ?? ''),
-      highlights: asJson<string[]>(row.highlights_json, []),
+      summaryZh: normalizeOptionalText(row.summary_zh),
+      summaryEn: normalizeOptionalText(row.summary_en),
+      highlights: parseStringArray(row.highlights_json),
+      highlightsZh: parseStringArray(row.highlights_zh_json),
+      highlightsEn: parseStringArray(row.highlights_en_json),
       securityReport: asJson<SecurityReport | null>(row.security_report_json, null),
       effectiveTime: toIso(row.published_at ?? row.fetched_at),
     };
@@ -700,20 +815,29 @@ export async function generateDigest(
 
   const itemCount = candidates.length;
   const mustReadCount = candidates.filter((c) => c.verdict.toLowerCase() === 'must_read').length;
-  const topSlice = candidates.slice(0, 10);
+  const nonSkipCandidates = candidates.filter((c) => c.verdict.toLowerCase() !== 'skip');
+  const topSlice = (nonSkipCandidates.length > 0 ? nonSkipCandidates : candidates).slice(0, 10);
 
-  const topItemsJson = topSlice.map((c) => ({
-    itemId: c.itemId,
-    title: c.title,
-    canonicalUrl: c.canonicalUrl,
-    url: c.canonicalUrl,
-    packCode: c.packCode,
-    sourceName: c.sourceName,
-    verdict: c.verdict,
-    score: c.score,
-    oneLiner: c.oneLiner,
-    publishedAt: c.effectiveTime,
-  }));
+  const topItemsJson = topSlice.map((c) => {
+    const { displayTitle, displayOneLiner } = resolveDigestCandidateDisplay(
+      c,
+      env.FATHOM_ANALYSIS_LANGUAGE
+    );
+    return {
+      itemId: c.itemId,
+      title: displayTitle,
+      titleZh: c.titleZh ?? null,
+      titleEn: c.titleEn ?? null,
+      canonicalUrl: c.canonicalUrl,
+      url: c.canonicalUrl,
+      packCode: c.packCode,
+      sourceName: c.sourceName,
+      verdict: c.verdict,
+      score: c.score,
+      oneLiner: displayOneLiner,
+      publishedAt: c.effectiveTime,
+    };
+  });
 
   const title = `Fathom Daily Signal Digest — ${digestDate}`;
   let summaryMarkdown = '';
@@ -737,7 +861,8 @@ export async function generateDigest(
       hours,
       itemCount,
       mustReadCount,
-      topSlice
+      topSlice,
+      env.FATHOM_ANALYSIS_LANGUAGE
     );
   }
 
@@ -819,4 +944,72 @@ export async function generateDigest(
   }
 
   return mapDigestRow(digestRow);
+}
+
+export const generateDailyDigest = generateDigest;
+
+/**
+ * Idempotently generates today's daily digest at most once per UTC day
+ * (UTC 00:00 == Asia/Shanghai 08:00) when at least one analyzed signal exists in the window.
+ */
+export async function ensureDailyDigest(
+  env: WorkerEnv,
+  options?: { hours?: number; push?: boolean; nowMs?: number },
+  sqlOverride?: SqlClient
+): Promise<EnsureDailyDigestResult> {
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const parsedEnvHours = Number(env.FATHOM_DIGEST_HOURS || 24);
+  const defaultHours =
+    Number.isFinite(parsedEnvHours) && parsedEnvHours > 0 ? Math.trunc(parsedEnvHours) : 24;
+  const hours =
+    options?.hours && options.hours > 0 ? Math.min(Math.trunc(options.hours), 720) : defaultHours;
+  const digestDate = formatDigestDateUtc(nowMs);
+  const cutoffIso = new Date(nowMs - hours * 3_600_000).toISOString();
+  const sql = sqlOverride ?? getSql(env);
+
+  const existing = (await sql`
+    SELECT id
+    FROM daily_digests
+    WHERE digest_date = ${digestDate}::date
+    LIMIT 1
+  `) as DbRow[];
+  if (existing.length > 0) {
+    return {
+      generated: false,
+      reason: 'already_exists',
+      digestDate,
+      digest: null,
+    };
+  }
+
+  const analyzedRows = (await sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM items i
+    INNER JOIN item_analyses a ON a.item_id = i.id
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ${cutoffIso}::timestamptz
+  `) as DbRow[];
+  const analyzedCount = Number(analyzedRows[0]?.cnt ?? 0);
+  if (analyzedCount <= 0) {
+    return {
+      generated: false,
+      reason: 'no_analyzed_items',
+      digestDate,
+      digest: null,
+    };
+  }
+
+  const digest = await generateDigest(
+    env,
+    { hours, push: Boolean(options?.push), nowMs },
+    sql
+  );
+  return {
+    generated: true,
+    reason: 'generated',
+    digestDate,
+    digest,
+  };
 }

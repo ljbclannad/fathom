@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
+import { ensureDailyDigest } from './analyzer/qaAndDigest';
 import { attachUser, authRoutes } from './auth';
 import { cleanupOldSkipNoise, runFetchCycle } from './collectors/pipeline';
 import { feedRoutes } from './routes/feed';
@@ -166,6 +167,11 @@ export default {
     ctx.waitUntil(
       (async () => {
         await runFetchCycle(env, { batchSize });
+        try {
+          await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
+        } catch (err) {
+          console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
+        }
         if (shouldRunScheduledCleanup(scheduledTime)) {
           try {
             await cleanupOldSkipNoise(env);
