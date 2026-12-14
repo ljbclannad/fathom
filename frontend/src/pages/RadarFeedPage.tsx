@@ -12,9 +12,11 @@ import {
   Languages,
   Layers,
   Loader2,
+  MessageSquare,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
@@ -27,9 +29,12 @@ import {
   formatShortDate,
 } from '../lib/packs';
 import {
+  extractDisplayDomain,
   formatCompactNumber,
   formatShortSourceName,
-  getCardSummary,
+  getLocalizedSummary,
+  getLocalizedTitle,
+  getSemanticCategory,
   groupSignalItems,
   type DisplaySignal,
 } from '../lib/signals';
@@ -37,6 +42,7 @@ import { cn } from '../lib/utils';
 import { useWorkbench } from '../lib/workbench';
 import type { ItemCard } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
+import { SourceAvatar } from '../components/SourceAvatar';
 import { SplitPreviewPane } from '../components/SplitPreviewPane';
 import {
   badgeVariants,
@@ -57,6 +63,7 @@ import {
 const HIDE_SKIP_STORAGE_KEY = 'fathom_hide_skip';
 const GROUP_RELEASES_STORAGE_KEY = 'fathom_group_releases';
 const FEED_DAYS_STORAGE_KEY = 'fathom_feed_days_v2';
+const GUIDE_DISMISSED_STORAGE_KEY = 'fathom_guide_dismissed_v1';
 const PAGE_SIZE = 40;
 
 type TimeWindow = 'all' | '1' | '3' | '7' | '30';
@@ -169,7 +176,23 @@ export function RadarFeedPage() {
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const dismissGuide = () => {
+    setGuideDismissed(true);
+    try {
+      localStorage.setItem(GUIDE_DISMISSED_STORAGE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+  };
 
   const itemRefs = useRef<Map<number, HTMLElement>>(new Map());
 
@@ -371,18 +394,19 @@ export function RadarFeedPage() {
   });
 
   const reanalyzeBatchMutation = useMutation({
-    mutationFn: () => api.reanalyzeBatch({ limit: 8, minScore: 50, onlyNonChinese: true }),
+    mutationFn: () => api.reanalyzeBatch({ limit: 15, onlyMissingBilingual: true }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['items'] });
       void queryClient.invalidateQueries({ queryKey: ['stats'] });
       void queryClient.invalidateQueries({ queryKey: ['item'] });
-      if (res.updated === 0 && res.remaining === 0) {
+      const remaining = res.remainingMissingBilingual ?? res.remaining;
+      if (res.updated === 0 && remaining === 0) {
         setBannerMessage(t('admin.reanalyzeBatchEmpty'));
-      } else if (res.remaining > 0) {
+      } else if (remaining > 0) {
         setBannerMessage(
           t('admin.reanalyzeBatchProgress', {
             updated: res.updated,
-            remaining: res.remaining,
+            remaining,
           }),
         );
       } else {
@@ -1069,6 +1093,28 @@ export function RadarFeedPage() {
           </div>
         </div>
       </div>
+
+      {/* Super-slim Dismissible Newbie Quick Guide Bar */}
+      {!guideDismissed && (
+        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[12px] text-muted-foreground sm:px-4">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Sparkles
+              className="size-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 leading-snug sm:truncate">{t('feed.newbieGuide')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissGuide}
+            aria-label={t('feed.newbieGuideDismissAria')}
+            title={t('feed.newbieGuideDismissAria')}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 
@@ -1476,16 +1522,17 @@ function MoreReleasesQuietButton({
         expanded ? t('feed.moreReleasesCollapseAria') : t('feed.moreReleasesExpandAria')
       }
       className={cn(
-        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         expanded
           ? 'bg-muted font-medium text-foreground'
-          : 'text-muted-foreground/80 hover:bg-muted/70 hover:text-foreground',
+          : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
       )}
     >
+      <MessageSquare className="size-3 shrink-0 opacity-75" aria-hidden="true" />
       <span className="tabular-nums">
         {count === 1
-          ? t('feed.moreReleasesCompactSingle')
-          : t('feed.moreReleasesCompact', { count })}
+          ? t('feed.relatedReleasesSingle')
+          : t('feed.relatedReleases', { count })}
       </span>
       <ChevronDown
         className={cn('size-3 shrink-0 transition-transform', expanded && 'rotate-180')}
@@ -1520,7 +1567,8 @@ function FoldedReleasesDrawer({
     <div className={containerClass}>
       {releases.map((rel) => {
         const relScore = typeof rel.analysis?.score === 'number' ? Math.round(rel.analysis.score) : 0;
-        const relSummary = getCardSummary(rel, 120);
+        const relTitle = getLocalizedTitle(rel, locale);
+        const relSummary = getLocalizedSummary(rel, locale, 120);
         const relTime =
           formatCompactRelativeDate(rel.publishedAt, locale) ||
           formatShortDate(rel.publishedAt, locale);
@@ -1553,7 +1601,7 @@ function FoldedReleasesDrawer({
               <ScorePill score={relScore} title={t('feed.compactScoreTitle', { score: relScore })} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate text-xs font-medium text-foreground">{rel.title}</span>
+                  <span className="truncate text-xs font-medium text-foreground">{relTitle}</span>
                   <time
                     dateTime={rel.publishedAt}
                     title={formatDateTime(rel.publishedAt, locale)}
@@ -1582,7 +1630,7 @@ function FoldedReleasesDrawer({
             <ScorePill score={relScore} title={t('feed.compactScoreTitle', { score: relScore })} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
-                <span className="truncate font-medium text-foreground">{rel.title}</span>
+                <span className="truncate font-medium text-foreground">{relTitle}</span>
                 {relSummary && (
                   <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
                     {relSummary}
@@ -1629,8 +1677,11 @@ function SplitListRow({
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
   const showReadState = isAuthenticated && item.note.isRead;
-  const summary = getCardSummary(item, 180);
-  const shortSource = formatShortSourceName(item.sourceName);
+  const localizedTitle = getLocalizedTitle(item, locale);
+  const summary = getLocalizedSummary(item, locale, 240);
+  const shortSource = formatShortSourceName(item.sourceName, locale);
+  const category = getSemanticCategory(item, locale);
+  const domain = extractDisplayDomain(item.canonicalUrl);
   const compactTime =
     formatCompactRelativeDate(item.publishedAt, locale) ||
     formatShortDate(item.publishedAt, locale);
@@ -1641,10 +1692,10 @@ function SplitListRow({
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'group relative cursor-pointer overflow-hidden rounded-lg border px-4 py-3.5 transition-colors',
+        'group relative cursor-pointer overflow-hidden rounded-xl border px-4 py-3.5 transition-colors',
         selected
-          ? 'border-border/80 bg-accent/70'
-          : 'border-border/60 bg-card hover:border-border/80 hover:bg-accent/35',
+          ? 'border-border bg-accent/65 shadow-xs'
+          : 'border-border/65 bg-card hover:border-border hover:bg-accent/30',
         showReadState && !selected && 'opacity-70',
       )}
     >
@@ -1656,80 +1707,101 @@ function SplitListRow({
         />
       )}
 
-      {/* Layer 1: Quiet Top Meta Row */}
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
+      {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
+      <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           {isAuthenticated && !item.note.isRead && (
             <span
-              className="size-1.5 shrink-0 rounded-full bg-foreground/75"
+              className="size-1.5 shrink-0 rounded-full bg-foreground/80"
               title={t('feed.unread')}
             />
           )}
-          <span className="truncate font-medium text-muted-foreground" title={item.sourceName}>
+          <SourceAvatar item={item} />
+          <span
+            className="truncate text-xs font-medium text-foreground/85"
+            title={item.sourceName}
+          >
             {shortSource}
           </span>
-          <span className="shrink-0 opacity-45" aria-hidden="true">
-            ·
-          </span>
-          <time
-            dateTime={item.publishedAt}
-            title={formatDateTime(item.publishedAt, locale)}
-            className="shrink-0 tabular-nums"
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight',
+              category.className,
+            )}
           >
-            {compactTime}
-          </time>
-          {stars !== null && stars > 0 && (
-            <>
-              <span className="shrink-0 opacity-45" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
-                title={t('detail.stars', { count: stars.toLocaleString() })}
-              >
-                <Star className="size-2.5" aria-hidden="true" />
-                <span>{formatCompactNumber(stars)}</span>
-              </span>
-            </>
-          )}
+            {category.label}
+          </span>
           {isAuthenticated && item.note.isBookmarked && (
             <Bookmark
-              className="size-2.5 shrink-0 fill-current text-foreground/70"
+              className="size-3 shrink-0 fill-current text-foreground/70"
               aria-label={t('feed.saved')}
             />
           )}
         </div>
 
-        <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
+          <time
+            dateTime={item.publishedAt}
+            title={formatDateTime(item.publishedAt, locale)}
+            className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-zinc-600 dark:bg-zinc-800/80 dark:text-zinc-400"
+          >
+            {compactTime}
+          </time>
+        </div>
       </div>
 
-      {/* Layer 2: Clear Title */}
+      {/* Headline */}
       <h3
         className={cn(
-          'mt-1.5 line-clamp-2 text-[14px] leading-snug tracking-tight',
+          'mt-2.5 line-clamp-2 text-[15px] leading-snug tracking-tight',
           showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
         )}
       >
-        {item.title}
+        {localizedTitle}
       </h3>
 
-      {/* Layer 3: One Clean Summary */}
+      {/* Summary Body */}
       {summary && (
-        <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-1.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
           {summary}
         </p>
       )}
 
-      {/* Quiet Folded Releases Indicator (only when folded items exist) */}
-      {olderReleasesCount > 0 && (
-        <div className="mt-2">
-          <MoreReleasesQuietButton
-            count={olderReleasesCount}
-            expanded={releasesExpanded}
-            onClick={onToggleReleases}
-          />
+      {/* Quiet Bottom Anchor Row */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          {olderReleasesCount > 0 ? (
+            <MoreReleasesQuietButton
+              count={olderReleasesCount}
+              expanded={releasesExpanded}
+              onClick={onToggleReleases}
+            />
+          ) : stars !== null && stars > 0 ? (
+            <span
+              className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
+              title={t('detail.stars', { count: stars.toLocaleString() })}
+            >
+              <Star className="size-3 fill-amber-400/70 text-amber-500/80" aria-hidden="true" />
+              <span>{formatCompactNumber(stars)}</span>
+            </span>
+          ) : domain ? (
+            <span className="truncate font-mono text-[11px] text-muted-foreground/75">
+              {domain}
+            </span>
+          ) : (
+            <span />
+          )}
         </div>
-      )}
+
+        <Link
+          to={`/items/${item.id}`}
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
+        >
+          {t('feed.detailsCue')}
+        </Link>
+      </div>
     </article>
   );
 }
@@ -1760,8 +1832,11 @@ function CardSignalRow({
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
-  const summary = getCardSummary(item, 200);
-  const shortSource = formatShortSourceName(item.sourceName);
+  const localizedTitle = getLocalizedTitle(item, locale);
+  const summary = getLocalizedSummary(item, locale, 240);
+  const shortSource = formatShortSourceName(item.sourceName, locale);
+  const category = getSemanticCategory(item, locale);
+  const domain = extractDisplayDomain(item.canonicalUrl);
   const compactTime =
     formatCompactRelativeDate(item.publishedAt, locale) ||
     formatShortDate(item.publishedAt, locale);
@@ -1776,7 +1851,7 @@ function CardSignalRow({
         'relative justify-between gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-colors',
         showReadState && !selected && 'opacity-70',
         selected
-          ? 'border-border/80 bg-accent/70'
+          ? 'border-border bg-accent/65'
           : 'border-border/65 bg-card hover:border-border hover:bg-accent/25',
       )}
     >
@@ -1788,81 +1863,92 @@ function CardSignalRow({
       )}
 
       <div>
-        {/* Layer 1: Quiet Top Meta Row */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
+        {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
+        <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {isAuthenticated && !item.note.isRead && (
               <span
-                className="size-1.5 shrink-0 rounded-full bg-foreground/75"
+                className="size-1.5 shrink-0 rounded-full bg-foreground/80"
                 title={t('feed.unread')}
               />
             )}
-            <span className="truncate font-medium text-muted-foreground" title={item.sourceName}>
+            <SourceAvatar item={item} />
+            <span
+              className="truncate text-xs font-medium text-foreground/85"
+              title={item.sourceName}
+            >
               {shortSource}
             </span>
-            <span className="shrink-0 opacity-45" aria-hidden="true">
-              ·
+            <span
+              className={cn(
+                'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight',
+                category.className,
+              )}
+            >
+              {category.label}
             </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
             <time
               dateTime={item.publishedAt}
               title={formatDateTime(item.publishedAt, locale)}
-              className="shrink-0 tabular-nums"
+              className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-zinc-600 dark:bg-zinc-800/80 dark:text-zinc-400"
             >
               {compactTime}
             </time>
-            {stars !== null && stars > 0 && (
-              <>
-                <span className="shrink-0 opacity-45" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
-                  title={t('detail.stars', { count: stars.toLocaleString() })}
-                >
-                  <Star className="size-2.5" aria-hidden="true" />
-                  <span>{formatCompactNumber(stars)}</span>
-                </span>
-              </>
-            )}
           </div>
-
-          <ScorePill score={score} title={t('feed.compactScoreTitle', { score })} />
         </div>
 
-        {/* Layer 2: Clear Title */}
-        <h3 className="mt-1.5">
+        {/* Headline */}
+        <h3 className="mt-2.5">
           <Link
             to={`/items/${item.id}`}
             className={cn(
-              'fathom-link line-clamp-2 text-[14px] leading-snug tracking-tight',
+              'fathom-link line-clamp-2 text-[15px] leading-snug tracking-tight',
               showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
             )}
           >
-            {item.title}
+            {localizedTitle}
           </Link>
         </h3>
 
-        {/* Layer 3: One Clean Summary */}
+        {/* Summary Body */}
         {summary && (
-          <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
+          <p className="mt-1.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
             {summary}
           </p>
         )}
       </div>
 
-      {/* Quiet Optional Footer: only when folded releases exist or authenticated */}
-      {(olderReleases.length > 0 || isAuthenticated) && (
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <div>
-            {olderReleases.length > 0 && (
-              <MoreReleasesQuietButton
-                count={olderReleases.length}
-                expanded={releasesExpanded}
-                onClick={onToggleReleases}
-              />
-            )}
-          </div>
+      {/* Quiet Bottom Anchor Row */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          {olderReleases.length > 0 ? (
+            <MoreReleasesQuietButton
+              count={olderReleases.length}
+              expanded={releasesExpanded}
+              onClick={onToggleReleases}
+            />
+          ) : stars !== null && stars > 0 ? (
+            <span
+              className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
+              title={t('detail.stars', { count: stars.toLocaleString() })}
+            >
+              <Star className="size-3 fill-amber-400/70 text-amber-500/80" aria-hidden="true" />
+              <span>{formatCompactNumber(stars)}</span>
+            </span>
+          ) : domain ? (
+            <span className="truncate font-mono text-[11px] text-muted-foreground/75">
+              {domain}
+            </span>
+          ) : (
+            <span />
+          )}
+        </div>
 
+        <div className="flex shrink-0 items-center gap-2">
           {isAuthenticated && (
             <div className="flex items-center gap-0.5">
               <Button
@@ -1909,8 +1995,16 @@ function CardSignalRow({
               </Button>
             </div>
           )}
+
+          <Link
+            to={`/items/${item.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
+          >
+            {t('feed.detailsCue')}
+          </Link>
         </div>
-      )}
+      </div>
 
       {releasesExpanded && olderReleases.length > 0 && (
         <FoldedReleasesDrawer releases={olderReleases} mode="cards" />
@@ -1945,8 +2039,9 @@ function CompactSignalRow({
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const showReadState = isAuthenticated && item.note.isRead;
-  const summary = getCardSummary(item, 140);
-  const shortSource = formatShortSourceName(item.sourceName);
+  const localizedTitle = getLocalizedTitle(item, locale);
+  const summary = getLocalizedSummary(item, locale, 140);
+  const shortSource = formatShortSourceName(item.sourceName, locale);
   const compactTime =
     formatCompactRelativeDate(item.publishedAt, locale) ||
     formatShortDate(item.publishedAt, locale);
@@ -1993,7 +2088,7 @@ function CompactSignalRow({
               showReadState ? 'font-normal text-foreground/80' : 'font-semibold text-foreground',
             )}
           >
-            {item.title}
+            {localizedTitle}
           </Link>
           {summary && (
             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
@@ -2033,7 +2128,7 @@ function CompactSignalRow({
       <time
         dateTime={item.publishedAt}
         title={formatDateTime(item.publishedAt, locale)}
-        className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground/80 sm:block"
+        className="hidden shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground/80 sm:block"
       >
         {compactTime}
       </time>

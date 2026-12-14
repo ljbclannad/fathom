@@ -9,12 +9,15 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Code2,
   Copy,
   ExternalLink,
   FileCode2,
   GitFork,
+  Languages,
   Link2,
   Loader2,
   Lock,
@@ -34,6 +37,18 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
+import {
+  buildTranslateUrl,
+  formatShortSourceName,
+  getExplicitHighlightsForLang,
+  getExplicitSummaryForLang,
+  getLocalizedHighlights,
+  getLocalizedSummary,
+  getLocalizedTitle,
+  getSecondaryTitle,
+  hasCjkText,
+  isPredominantlyLatin,
+} from '../lib/signals';
 import { cn } from '../lib/utils';
 import {
   ContentTypeBadge,
@@ -77,6 +92,10 @@ export function ItemDetailPage() {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<'reader' | 'skill'>('reader');
+  const [summaryLang, setSummaryLang] = useState<'zh' | 'en' | 'both'>(
+    locale === 'zh-CN' ? 'zh' : 'en',
+  );
+  const [excerptExpanded, setExcerptExpanded] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
@@ -121,9 +140,16 @@ export function ItemDetailPage() {
     localStorage.setItem(AUTO_READ_STORAGE_KEY, String(autoMarkRead));
   }, [autoMarkRead]);
 
+  // Sync AI scorecard language micro-toggle whenever global UI language switches
+  useEffect(() => {
+    setSummaryLang(locale === 'zh-CN' ? 'zh' : 'en');
+    setExcerptExpanded(false);
+  }, [locale]);
+
   // Reset per-item local state when switching articles
   useEffect(() => {
     setActiveTab('reader');
+    setExcerptExpanded(false);
     setQuestion('');
     setQaHistory([]);
     setQaError(null);
@@ -335,6 +361,57 @@ export function ItemDetailPage() {
     typeof item.metadata?.organization === 'string' ? item.metadata.organization : '';
   const security = item.analysis?.securityReport;
 
+  const primaryTitle = getLocalizedTitle(item, locale);
+  const secondaryTitle = getSecondaryTitle(item, locale);
+  const localizedSourceName = formatShortSourceName(item.sourceName, locale);
+  const translateUrl = buildTranslateUrl(item.canonicalUrl, locale);
+
+  const analysisScore =
+    typeof item.analysis?.score === 'number'
+      ? Math.max(0, Math.min(100, Math.round(item.analysis.score)))
+      : 0;
+  const scoreBarTone =
+    analysisScore >= 75
+      ? 'bg-emerald-500 dark:bg-emerald-400'
+      : analysisScore >= 55
+        ? 'bg-amber-500 dark:bg-amber-400'
+        : 'bg-muted-foreground/50';
+
+  const zhSummary = getExplicitSummaryForLang(item, 'zh', 600);
+  const enSummary = getExplicitSummaryForLang(item, 'en', 600);
+  const zhHighlights = getExplicitHighlightsForLang(item, 'zh', 3);
+  const enHighlights = getExplicitHighlightsForLang(item, 'en', 3);
+
+  const singleSummary =
+    summaryLang === 'en'
+      ? getLocalizedSummary(item, 'en', 600)
+      : getLocalizedSummary(item, 'zh-CN', 600);
+  const singleHighlights =
+    summaryLang === 'en'
+      ? getLocalizedHighlights(item, 'en', 3)
+      : getLocalizedHighlights(item, 'zh-CN', 3);
+
+  const bothPrimarySummary = zhSummary || getLocalizedSummary(item, 'zh-CN', 600);
+  const bothSecondarySummary =
+    enSummary && enSummary.trim() !== bothPrimarySummary.trim() ? enSummary : null;
+  const bothPrimaryHighlights =
+    zhHighlights.length > 0 ? zhHighlights : getLocalizedHighlights(item, 'zh-CN', 3);
+  const bothSecondaryHighlights =
+    enHighlights.length > 0 && enHighlights.join('|') !== bothPrimaryHighlights.join('|')
+      ? enHighlights
+      : [];
+
+  const rawBodyText = (item.rawContent || item.rawSummary || '').trim();
+  const hasChineseAiSummary = Boolean(
+    zhSummary || hasCjkText(item.analysis?.summaryZh || item.analysis?.oneLiner),
+  );
+  const shouldCollapseExcerptByDefault =
+    locale === 'zh-CN' &&
+    hasChineseAiSummary &&
+    rawBodyText.length > 0 &&
+    isPredominantlyLatin(rawBodyText);
+  const showExcerptContent = !shouldCollapseExcerptByDefault || excerptExpanded;
+
   return (
     <div className="space-y-5">
       {/* Reader Header Controls */}
@@ -462,6 +539,20 @@ export function ItemDetailPage() {
             <span>{t('detail.originalLink')}</span>
             <ExternalLink className="size-3.5" />
           </a>
+
+          <a
+            href={translateUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({ variant: 'outline', size: 'sm' }),
+              'min-h-[36px] gap-1.5 md:min-h-0',
+            )}
+            title={t('detail.translateOriginalTitle')}
+          >
+            <Languages className="size-3.5 text-muted-foreground" />
+            <span>{t('detail.translateOriginal')}</span>
+          </a>
         </div>
       </Card>
 
@@ -480,12 +571,19 @@ export function ItemDetailPage() {
             </div>
 
             <h1 className="mt-3.5 text-xl font-bold leading-snug tracking-tight text-foreground sm:text-2xl">
-              {item.title}
+              {primaryTitle}
             </h1>
+            {secondaryTitle && (
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground/80">
+                {secondaryTitle}
+              </p>
+            )}
 
             <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>{t('detail.author', { author: item.author || t('common.unknown') })}</span>
-              <span>{t('detail.source', { source: item.sourceName })}</span>
+              <span title={item.sourceName}>
+                {t('detail.source', { source: localizedSourceName || item.sourceName })}
+              </span>
               <time dateTime={item.publishedAt} className="font-mono tabular-nums">
                 {formatDateTime(item.publishedAt, locale)}
               </time>
@@ -592,27 +690,58 @@ export function ItemDetailPage() {
                   </pre>
                 </div>
               ) : (
-                <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    components={{
-                      pre: ({ children, ...props }) => (
-                        <pre className="max-w-full overflow-x-auto" {...props}>
-                          {children}
-                        </pre>
-                      ),
-                      table: ({ children, ...props }) => (
-                        <div className="my-4 max-w-full overflow-x-auto">
-                          <table {...props}>{children}</table>
-                        </div>
-                      ),
-                      img: ({ ...props }) => (
-                        <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
-                      ),
-                    }}
-                  >
-                    {item.rawContent || item.rawSummary || t('detail.noContentSnapshot')}
-                  </ReactMarkdown>
+                <div className="space-y-3">
+                  {shouldCollapseExcerptByDefault && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3.5 py-2.5">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t('preview.sourceExcerpt')}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setExcerptExpanded((v) => !v)}
+                        aria-expanded={excerptExpanded}
+                        className="h-7 gap-1 rounded-full bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                      >
+                        <span>
+                          {excerptExpanded
+                            ? t('preview.collapseOriginalExcerpt')
+                            : t('preview.expandOriginalExcerpt')}
+                        </span>
+                        {excerptExpanded ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                  )}
+
+                  {showExcerptContent && (
+                    <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          pre: ({ children, ...props }) => (
+                            <pre className="max-w-full overflow-x-auto" {...props}>
+                              {children}
+                            </pre>
+                          ),
+                          table: ({ children, ...props }) => (
+                            <div className="my-4 max-w-full overflow-x-auto">
+                              <table {...props}>{children}</table>
+                            </div>
+                          ),
+                          img: ({ ...props }) => (
+                            <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
+                          ),
+                        }}
+                      >
+                        {item.rawContent || item.rawSummary || t('detail.noContentSnapshot')}
+                      </ReactMarkdown>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -663,9 +792,76 @@ export function ItemDetailPage() {
 
             {item.analysis && (
               <CardContent className="space-y-4 px-5 text-sm">
-                <p className="font-medium leading-relaxed text-foreground">
-                  {item.analysis.oneLiner}
-                </p>
+                {/* Bilingual Micro-Toggle + Slim 0–100 Score Bar */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className="inline-flex h-6 items-center rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]"
+                      role="group"
+                      aria-label={t('bilingual.toggleAria')}
+                    >
+                      {(['zh', 'en', 'both'] as const).map((mode) => {
+                        const isActive = summaryLang === mode;
+                        const label =
+                          mode === 'zh'
+                            ? t('bilingual.zh')
+                            : mode === 'en'
+                              ? t('bilingual.en')
+                              : t('bilingual.both');
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setSummaryLang(mode)}
+                            aria-pressed={isActive}
+                            className={cn(
+                              'inline-flex h-full items-center rounded-[4px] px-2 font-medium leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                              isActive
+                                ? 'bg-foreground text-background shadow-2xs'
+                                : 'text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {analysisScore} / 100
+                    </span>
+                  </div>
+
+                  <div
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    aria-valuenow={analysisScore}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={t('badge.scoreTitle', { score: analysisScore })}
+                  >
+                    <div
+                      className={cn('h-full rounded-full transition-all duration-300', scoreBarTone)}
+                      style={{ width: `${analysisScore}%` }}
+                    />
+                  </div>
+                </div>
+
+                {summaryLang === 'both' ? (
+                  <div className="space-y-2">
+                    {bothPrimarySummary && (
+                      <p className="font-medium leading-relaxed text-foreground">
+                        {bothPrimarySummary}
+                      </p>
+                    )}
+                    {bothSecondarySummary && (
+                      <p className="border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground">
+                        {bothSecondarySummary}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="font-medium leading-relaxed text-foreground">{singleSummary}</p>
+                )}
 
                 <Separator />
 
@@ -673,17 +869,48 @@ export function ItemDetailPage() {
                   <h3 className="text-xs font-semibold text-muted-foreground">
                     {t('detail.keyHighlights')}
                   </h3>
-                  <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-foreground">
-                    {item.analysis.highlights.map((h, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span
-                          className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
-                          aria-hidden="true"
-                        />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
+                  {summaryLang === 'both' ? (
+                    <div className="mt-2 space-y-2.5">
+                      {bothPrimaryHighlights.length > 0 && (
+                        <ul className="space-y-1.5 text-xs leading-relaxed text-foreground">
+                          {bothPrimaryHighlights.map((h, idx) => (
+                            <li key={`zh-${idx}`} className="flex items-start gap-2">
+                              <span
+                                className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
+                                aria-hidden="true"
+                              />
+                              <span>{h}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {bothSecondaryHighlights.length > 0 && (
+                        <ul className="space-y-1.5 border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground">
+                          {bothSecondaryHighlights.map((h, idx) => (
+                            <li key={`en-${idx}`} className="flex items-start gap-2">
+                              <span
+                                className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/60"
+                                aria-hidden="true"
+                              />
+                              <span>{h}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ) : (
+                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-foreground">
+                      {singleHighlights.map((h, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span
+                            className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
+                            aria-hidden="true"
+                          />
+                          <span>{h}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
 
                 {item.analysis.fitScenarios && (

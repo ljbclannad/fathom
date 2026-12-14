@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
-import { getCardSummary } from '../lib/signals';
+import { getLocalizedSummary, getLocalizedTitle } from '../lib/signals';
 import { cn } from '../lib/utils';
 import {
   ContentTypeBadge,
@@ -219,7 +219,7 @@ export function LibraryPage() {
                       to={`/items/${item.id}`}
                       className="fathom-link text-base font-semibold leading-snug tracking-tight text-foreground"
                     >
-                      {item.title}
+                      {getLocalizedTitle(item, locale)}
                     </Link>
                     <a
                       href={item.canonicalUrl}
@@ -237,7 +237,7 @@ export function LibraryPage() {
                   </div>
 
                   <p className="max-w-[74ch] text-sm leading-relaxed text-foreground/80">
-                    {getCardSummary(item, 280)}
+                    {getLocalizedSummary(item, locale, 280)}
                   </p>
 
                   {item.note.noteMarkdown && (

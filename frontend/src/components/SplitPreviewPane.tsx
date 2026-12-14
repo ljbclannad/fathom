@@ -8,11 +8,14 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Copy,
   ExternalLink,
   FileCode2,
   Flame,
+  Languages,
   Link2,
   Loader2,
   Lock,
@@ -28,11 +31,24 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
-import { formatCompactNumber, getCardSummary } from '../lib/signals';
+import {
+  buildTranslateUrl,
+  formatCompactNumber,
+  formatShortSourceName,
+  getExplicitHighlightsForLang,
+  getExplicitSummaryForLang,
+  getLocalizedHighlights,
+  getLocalizedSummary,
+  getLocalizedTitle,
+  getSecondaryTitle,
+  hasCjkText,
+  isPredominantlyLatin,
+} from '../lib/signals';
 import { cn } from '../lib/utils';
 import type { ItemCard } from '../types';
 import { VerdictBadge } from './Badges';
 import { FathomMascot } from './FathomMascot';
+import { SourceAvatar } from './SourceAvatar';
 import {
   Button,
   buttonVariants,
@@ -73,12 +89,22 @@ export function SplitPreviewPane({
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const [contentTab, setContentTab] = useState<'reader' | 'skill'>('reader');
+  const [summaryLang, setSummaryLang] = useState<'zh' | 'en' | 'both'>(
+    locale === 'zh-CN' ? 'zh' : 'en',
+  );
+  const [excerptExpanded, setExcerptExpanded] = useState(false);
   const [question, setQuestion] = useState('');
   const [qaMessages, setQaMessages] = useState<QuickQaMessage[]>([]);
   const [qaError, setQaError] = useState<string | null>(null);
   const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const qaEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync AI scorecard language micro-toggle whenever global UI language switches
+  useEffect(() => {
+    setSummaryLang(locale === 'zh-CN' ? 'zh' : 'en');
+    setExcerptExpanded(false);
+  }, [locale]);
 
   const askPresets = [
     {
@@ -98,9 +124,10 @@ export function SplitPreviewPane({
     },
   ];
 
-  // Reset local tab, Q&A & copy feedback state when switching selected item
+  // Reset local tab, excerpt collapse, Q&A & copy feedback state when switching selected item
   useEffect(() => {
     setContentTab('reader');
+    setExcerptExpanded(false);
     setQuestion('');
     setQaMessages([]);
     setQaError(null);
@@ -222,12 +249,55 @@ export function SplitPreviewPane({
       security!.risk_level === 'medium' ||
       security!.findings.length > 0);
 
-  const visibleHighlights = active.analysis?.highlights?.slice(0, 3) ?? [];
+  const primaryTitle = getLocalizedTitle(active, locale);
+  const secondaryTitle = getSecondaryTitle(active, locale);
+  const localizedSourceName = formatShortSourceName(active.sourceName, locale);
+  const translateUrl = buildTranslateUrl(active.canonicalUrl, locale);
+
+  const zhSummary = getExplicitSummaryForLang(active, 'zh', 500);
+  const enSummary = getExplicitSummaryForLang(active, 'en', 500);
+  const zhHighlights = getExplicitHighlightsForLang(active, 'zh', 3);
+  const enHighlights = getExplicitHighlightsForLang(active, 'en', 3);
+
+  const singleSummary =
+    summaryLang === 'en'
+      ? getLocalizedSummary(active, 'en', 500)
+      : getLocalizedSummary(active, 'zh-CN', 500);
+  const singleHighlights =
+    summaryLang === 'en'
+      ? getLocalizedHighlights(active, 'en', 3)
+      : getLocalizedHighlights(active, 'zh-CN', 3);
+
+  const bothPrimarySummary = zhSummary || getLocalizedSummary(active, 'zh-CN', 500);
+  const bothSecondarySummary =
+    enSummary && enSummary.trim() !== bothPrimarySummary.trim() ? enSummary : null;
+  const bothPrimaryHighlights = zhHighlights.length > 0 ? zhHighlights : getLocalizedHighlights(active, 'zh-CN', 3);
+  const bothSecondaryHighlights =
+    enHighlights.length > 0 &&
+    enHighlights.join('|') !== bothPrimaryHighlights.join('|')
+      ? enHighlights
+      : [];
+
+  const hasAnyHighlights =
+    summaryLang === 'both'
+      ? bothPrimaryHighlights.length > 0 || bothSecondaryHighlights.length > 0
+      : singleHighlights.length > 0;
+
   const rawBodyText = (detail?.rawContent || detail?.rawSummary || active.rawSummary || '').trim();
   const isShortOrSimpleExcerpt =
     rawBodyText.length > 0 &&
     rawBodyText.length < 320 &&
     !/^#{1,6}\s|```|\n\s*[-*+]\s|\n\n/m.test(rawBodyText);
+
+  const hasChineseAiSummary = Boolean(
+    zhSummary || hasCjkText(active.analysis?.summaryZh || active.analysis?.oneLiner),
+  );
+  const shouldCollapseExcerptByDefault =
+    locale === 'zh-CN' &&
+    hasChineseAiSummary &&
+    rawBodyText.length > 0 &&
+    isPredominantlyLatin(rawBodyText);
+  const showExcerptContent = !shouldCollapseExcerptByDefault || excerptExpanded;
 
   const handleCopy = async (kind: 'link' | 'md') => {
     const text = kind === 'link' ? active.canonicalUrl : formatMarkdownCitation(active);
@@ -322,6 +392,20 @@ export function SplitPreviewPane({
             <ExternalLink className="size-3" />
           </a>
 
+          <a
+            href={translateUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({ variant: 'ghost', size: 'xs' }),
+              'h-7 gap-1 px-2 text-muted-foreground hover:text-foreground',
+            )}
+            title={t('detail.translateOriginalTitle')}
+          >
+            <Languages className="size-3" />
+            <span>{t('detail.translateOriginal')}</span>
+          </a>
+
           <Separator orientation="vertical" className="mx-0.5 h-4" />
 
           <Button
@@ -342,7 +426,9 @@ export function SplitPreviewPane({
             ) : (
               <Link2 className="size-3" />
             )}
-            <span>{copiedKind === 'link' ? t('common.copied') : t('detail.copyLink')}</span>
+            <span className="hidden 2xl:inline">
+              {copiedKind === 'link' ? t('common.copied') : t('detail.copyLink')}
+            </span>
           </Button>
 
           <Button
@@ -363,7 +449,9 @@ export function SplitPreviewPane({
             ) : (
               <Copy className="size-3" />
             )}
-            <span>{copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}</span>
+            <span className="hidden 2xl:inline">
+              {copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}
+            </span>
           </Button>
         </div>
 
@@ -379,16 +467,26 @@ export function SplitPreviewPane({
       {/* Scrollable Preview Body — Comfortable Folo-like Reading Measure */}
       <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-2xl space-y-6 px-6 py-6 sm:px-8">
-          {/* Calm Article Header: Title + Single Quiet Inline Metadata Line */}
+          {/* Calm Article Header: Localized Title + Secondary Original Title + Single Quiet Inline Metadata Line */}
           <header className="space-y-2.5">
-            <h2 className="text-xl font-semibold leading-snug tracking-tight text-foreground">
-              <Link to={`/items/${item.id}`} className="fathom-link text-foreground">
-                {active.title}
-              </Link>
-            </h2>
+            <div className="space-y-1">
+              <h2 className="text-xl font-semibold leading-snug tracking-tight text-foreground">
+                <Link to={`/items/${item.id}`} className="fathom-link text-foreground">
+                  {primaryTitle}
+                </Link>
+              </h2>
+              {secondaryTitle && (
+                <p className="text-xs leading-relaxed text-muted-foreground/80">
+                  {secondaryTitle}
+                </p>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground/85">{active.sourceName}</span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85" title={active.sourceName}>
+                <SourceAvatar item={active} className="size-4 text-[8.5px]" />
+                <span>{localizedSourceName || active.sourceName}</span>
+              </span>
               {active.author && active.author !== active.sourceName && (
                 <>
                   <span className="opacity-45" aria-hidden="true">
@@ -493,22 +591,55 @@ export function SplitPreviewPane({
                     : undefined
                 }
               >
-                {/* Clean Header: AI 验货 + Verdict on left, 86 / 100 on right */}
-                <div className="flex items-center justify-between gap-2">
+                {/* Clean Header: AI 验货 + Verdict on left, 中|EN|双语 + 86 / 100 on right */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <CardTitle className="text-xs font-semibold tracking-tight text-foreground">
                       {t('preview.aiCardTitleShort')}
                     </CardTitle>
                     <VerdictBadge verdict={active.analysis.verdict} />
                   </div>
-                  <div
-                    className="inline-flex items-baseline gap-1 font-mono tabular-nums"
-                    title={t('badge.scoreTitle', { score: analysisScore })}
-                  >
-                    <span className={cn('text-sm font-semibold leading-none', scoreTextTone)}>
-                      {analysisScore}
-                    </span>
-                    <span className="text-[11px] text-muted-foreground">/ 100</span>
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="inline-flex h-6 items-center rounded-md border border-border/80 bg-background/70 p-0.5 text-[11px]"
+                      role="group"
+                      aria-label={t('bilingual.toggleAria')}
+                    >
+                      {(['zh', 'en', 'both'] as const).map((mode) => {
+                        const isActive = summaryLang === mode;
+                        const label =
+                          mode === 'zh'
+                            ? t('bilingual.zh')
+                            : mode === 'en'
+                              ? t('bilingual.en')
+                              : t('bilingual.both');
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setSummaryLang(mode)}
+                            aria-pressed={isActive}
+                            className={cn(
+                              'inline-flex h-full items-center rounded-[4px] px-1.5 font-medium leading-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                              isActive
+                                ? 'bg-foreground text-background shadow-2xs'
+                                : 'text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div
+                      className="inline-flex items-baseline gap-1 font-mono tabular-nums"
+                      title={t('badge.scoreTitle', { score: analysisScore })}
+                    >
+                      <span className={cn('text-sm font-semibold leading-none', scoreTextTone)}>
+                        {analysisScore}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">/ 100</span>
+                    </div>
                   </div>
                 </div>
 
@@ -527,32 +658,76 @@ export function SplitPreviewPane({
                   />
                 </div>
 
-                {/* Spacious Chinese Summary */}
-                <p className="text-sm leading-relaxed text-foreground/90">
-                  {getCardSummary(active, 400)}
-                </p>
+                {/* Spacious Bilingual Summary */}
+                {summaryLang === 'both' ? (
+                  <div className="space-y-2">
+                    {bothPrimarySummary && (
+                      <p className="text-sm leading-relaxed text-foreground/90">
+                        {bothPrimarySummary}
+                      </p>
+                    )}
+                    {bothSecondarySummary && (
+                      <p className="border-l-2 border-border pl-3 text-[13px] leading-relaxed text-muted-foreground">
+                        {bothSecondarySummary}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm leading-relaxed text-foreground/90">{singleSummary}</p>
+                )}
               </CardHeader>
 
-              {(visibleHighlights.length > 0 || (hasSecurityAlert && security)) && (
+              {(hasAnyHighlights || (hasSecurityAlert && security)) && (
                 <CardContent className="space-y-3.5 px-5 pb-5 pt-0">
-                  {visibleHighlights.length > 0 && (
+                  {hasAnyHighlights && (
                     <>
                       <Separator className="bg-border/70" />
                       <div className="space-y-2">
                         <div className="text-[11px] font-medium text-muted-foreground">
                           {t('detail.keyHighlights')}
                         </div>
-                        <ul className="space-y-2 text-[13px] leading-relaxed text-foreground/85">
-                          {visibleHighlights.map((h, i) => (
-                            <li key={i} className="flex items-start gap-2.5">
-                              <span
-                                className="mt-2 size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
-                                aria-hidden="true"
-                              />
-                              <span>{h}</span>
-                            </li>
-                          ))}
-                        </ul>
+                        {summaryLang === 'both' ? (
+                          <div className="space-y-2.5">
+                            {bothPrimaryHighlights.length > 0 && (
+                              <ul className="space-y-1.5 text-[13px] leading-relaxed text-foreground/85">
+                                {bothPrimaryHighlights.map((h, i) => (
+                                  <li key={`zh-${i}`} className="flex items-start gap-2.5">
+                                    <span
+                                      className="mt-2 size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{h}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {bothSecondaryHighlights.length > 0 && (
+                              <ul className="space-y-1.5 border-l-2 border-border pl-3 text-[12.5px] leading-relaxed text-muted-foreground">
+                                {bothSecondaryHighlights.map((h, i) => (
+                                  <li key={`en-${i}`} className="flex items-start gap-2">
+                                    <span
+                                      className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/50"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{h}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        ) : (
+                          <ul className="space-y-2 text-[13px] leading-relaxed text-foreground/85">
+                            {singleHighlights.map((h, i) => (
+                              <li key={i} className="flex items-start gap-2.5">
+                                <span
+                                  className="mt-2 size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+                                  aria-hidden="true"
+                                />
+                                <span>{h}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     </>
                   )}
@@ -620,11 +795,34 @@ export function SplitPreviewPane({
             ) : (
               <>
                 {!skillMdContent && <Separator className="bg-border/70" />}
-                <div className="text-[11px] font-medium text-muted-foreground/80">
-                  {t('preview.sourceExcerpt')}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-medium text-muted-foreground/80">
+                    {t('preview.sourceExcerpt')}
+                  </div>
+                  {shouldCollapseExcerptByDefault && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setExcerptExpanded((v) => !v)}
+                      aria-expanded={excerptExpanded}
+                      className="h-6 gap-1 rounded-full px-2.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    >
+                      <span>
+                        {excerptExpanded
+                          ? t('preview.collapseOriginalExcerpt')
+                          : t('preview.expandOriginalExcerpt')}
+                      </span>
+                      {excerptExpanded ? (
+                        <ChevronUp className="size-3" />
+                      ) : (
+                        <ChevronDown className="size-3" />
+                      )}
+                    </Button>
+                  )}
                 </div>
 
-                {detail ? (
+                {showExcerptContent && (detail ? (
                   isShortOrSimpleExcerpt ? (
                     <p className="text-sm leading-7 text-muted-foreground">{rawBodyText}</p>
                   ) : (
@@ -676,7 +874,7 @@ export function SplitPreviewPane({
                       </div>
                     )}
                   </div>
-                )}
+                ))}
               </>
             )}
           </section>

@@ -33,6 +33,7 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, STARTER_PACKS } from '../lib/packs';
+import { formatShortSourceName } from '../lib/signals';
 import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { useWorkbench, type ViewMode } from '../lib/workbench';
@@ -289,11 +290,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
     if (activeSourceId !== null) {
       const foundStat = stats?.bySource?.find((s) => s.sourceId === activeSourceId);
       const foundSrc = sources.find((s) => s.id === activeSourceId);
+      const rawSourceName = foundStat?.sourceName || foundSrc?.name;
       return {
-        title:
-          foundStat?.sourceName ||
-          foundSrc?.name ||
-          t('feed.fallbackSourceName', { id: activeSourceId }),
+        title: rawSourceName
+          ? formatShortSourceName(rawSourceName, locale)
+          : t('feed.fallbackSourceName', { id: activeSourceId }),
         unread: isAuthenticated ? (foundStat?.unread ?? null) : null,
       };
     }
@@ -573,7 +574,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
                                   : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground',
                               )}
                             >
-                              <span className="truncate">{feed.sourceName}</span>
+                              <span className="truncate">
+                                {formatShortSourceName(feed.sourceName, locale)}
+                              </span>
                               {isAuthenticated && feed.unread > 0 && (
                                 <span
                                   className={cn(

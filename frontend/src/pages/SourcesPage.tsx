@@ -164,7 +164,7 @@ export function SourcesPage() {
   });
 
   const reanalyzeBatchMutation = useMutation({
-    mutationFn: () => api.reanalyzeBatch({ limit: 8, minScore: 50, onlyNonChinese: true }),
+    mutationFn: () => api.reanalyzeBatch({ limit: 15, onlyMissingBilingual: true }),
     onSuccess: (res) => {
       setReanalyzeResult(res);
       setNotice(null);
@@ -436,14 +436,20 @@ export function SourcesPage() {
         <div className="rounded-lg border border-border bg-muted/50 p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-foreground">
-              {reanalyzeResult.updated === 0 && reanalyzeResult.remaining === 0
-                ? t('admin.reanalyzeBatchEmpty')
-                : reanalyzeResult.remaining > 0
-                  ? t('admin.reanalyzeBatchProgress', {
-                      updated: reanalyzeResult.updated,
-                      remaining: reanalyzeResult.remaining,
-                    })
-                  : t('admin.reanalyzeBatchDone', { updated: reanalyzeResult.updated })}
+              {(() => {
+                const remaining =
+                  reanalyzeResult.remainingMissingBilingual ?? reanalyzeResult.remaining;
+                if (reanalyzeResult.updated === 0 && remaining === 0) {
+                  return t('admin.reanalyzeBatchEmpty');
+                }
+                if (remaining > 0) {
+                  return t('admin.reanalyzeBatchProgress', {
+                    updated: reanalyzeResult.updated,
+                    remaining,
+                  });
+                }
+                return t('admin.reanalyzeBatchDone', { updated: reanalyzeResult.updated });
+              })()}
             </span>
             <Button
               type="button"

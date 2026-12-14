@@ -11,12 +11,12 @@ export const STARTER_PACKS: StarterPackMeta[] = [
   {
     code: 'ai_agent',
     label: {
-      'zh-CN': 'AI Agent · Skill',
-      en: 'AI Agent · Skill',
+      'zh-CN': 'AI 智能体与技能',
+      en: 'AI Agent & Skill',
     },
     shortLabel: {
-      'zh-CN': 'AI Agent · Skill',
-      en: 'AI Agent · Skill',
+      'zh-CN': '智能体与技能',
+      en: 'AI Agent & Skill',
     },
     description: {
       'zh-CN': '追踪 Agent 框架、SKILL.md 技能生态与 Harness 工程工具链的官方发布与实践。',
@@ -26,11 +26,11 @@ export const STARTER_PACKS: StarterPackMeta[] = [
   {
     code: 'ai_engineering',
     label: {
-      'zh-CN': 'AI Engineering',
+      'zh-CN': 'AI 工程前沿',
       en: 'AI Engineering',
     },
     shortLabel: {
-      'zh-CN': 'AI Engineering',
+      'zh-CN': 'AI 工程前沿',
       en: 'AI Engineering',
     },
     description: {
@@ -41,12 +41,12 @@ export const STARTER_PACKS: StarterPackMeta[] = [
   {
     code: 'oss_design',
     label: {
-      'zh-CN': 'Show HN · OSS',
-      en: 'Show HN · OSS',
+      'zh-CN': '开源新品与讨论',
+      en: 'Show HN & OSS',
     },
     shortLabel: {
-      'zh-CN': 'Show HN · OSS',
-      en: 'Show HN · OSS',
+      'zh-CN': '开源新品与讨论',
+      en: 'Show HN & OSS',
     },
     description: {
       'zh-CN': '精选 Show HN 高热发布、独立开发者工具与优秀开源软件的交互与架构设计。',
@@ -112,11 +112,11 @@ export function formatCompactRelativeDate(iso?: string | null, locale: Locale = 
   const diffMs = Math.max(0, Date.now() - date.getTime());
   const diffMin = Math.floor(diffMs / 60_000);
   if (diffMin < 1) return locale === 'zh-CN' ? '刚刚' : 'now';
-  if (diffMin < 60) return `${diffMin}m`;
+  if (diffMin < 60) return locale === 'zh-CN' ? `${diffMin}分钟前` : `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
+  if (diffHr < 24) return locale === 'zh-CN' ? `${diffHr}小时前` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return locale === 'zh-CN' ? `${diffDay}天前` : `${diffDay}d`;
+  if (diffDay < 7) return locale === 'zh-CN' ? `${diffDay}天前` : `${diffDay}d ago`;
   if (locale === 'zh-CN') return `${date.getMonth() + 1}月${date.getDate()}日`;
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }

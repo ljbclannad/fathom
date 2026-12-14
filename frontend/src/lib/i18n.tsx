@@ -240,6 +240,28 @@ const zhCN = {
   'feed.markReadTitle': '标为已读 (m)',
   'feed.openCanonicalTitle': '打开原文链接',
   'feed.compactScoreTitle': '评分：{score}/100',
+  'feed.detailsCue': '详情 →',
+  'feed.relatedReleases': '{count} 条相关版本',
+  'feed.relatedReleasesSingle': '1 条相关版本',
+  'feed.relatedItems': '{count} 条相关动态',
+  'feed.newbieGuide':
+    '看分数挑重点：80+ 必读 · 60-79 值得看 · 点左侧看 AI 中文拆解，点「中文翻译原文」无障碍读外文',
+  'feed.newbieGuideDismissAria': '关闭新手引导条',
+
+  // Semantic Category Pills (1 per card)
+  'category.modelLaunch': '模型发布',
+  'category.agentSdk': 'Agent 与工具',
+  'category.paperEval': '论文与评测',
+  'category.release': '版本动态',
+  'category.engineering': '工程与开源',
+
+  // Bilingual AI Scorecard Controls
+  'bilingual.zh': '中',
+  'bilingual.en': 'EN',
+  'bilingual.both': '双语',
+  'bilingual.toggleAria': '切换 AI 摘要语言',
+  'bilingual.zhLabel': '中文',
+  'bilingual.enLabel': 'English',
 
   // Split Instant Preview Pane
   'preview.emptyTitle': '选择左侧任意信号开始即时预览',
@@ -248,6 +270,8 @@ const zhCN = {
   'preview.aiCardTitle': 'AI 验货卡',
   'preview.aiCardTitleShort': 'AI 验货',
   'preview.sourceExcerpt': '原文摘录',
+  'preview.expandOriginalExcerpt': '展开英文原文',
+  'preview.collapseOriginalExcerpt': '收起英文原文',
   'preview.loadingContent': '正在加载完整正文快照…',
   'preview.quickAskPlaceholder': '向 AI 提问关于这篇文章的问题…',
   'preview.quickAskLoginHint': '站长登录后可在此直接向 AI 提问。',
@@ -282,6 +306,8 @@ const zhCN = {
   'detail.bookmarked': '已收藏',
   'detail.bookmark': '收藏',
   'detail.originalLink': '查看原文',
+  'detail.translateOriginal': '中文翻译原文',
+  'detail.translateOriginalTitle': '在新标签页通过 Google 翻译阅读中文译文',
   'detail.copyLink': '复制链接',
   'detail.copyLinkTitle': '复制原文链接',
   'detail.copyMarkdown': '复制 MD',
@@ -348,14 +374,14 @@ const zhCN = {
   'rss.curatedTitle': '复制 Fathom AI 精选 RSS 订阅地址',
   'rss.curatedCopied': '已复制 RSS',
   'rss.curatedCopiedNotice': '已复制精选 RSS 订阅地址：{url}',
-  'admin.reanalyzeBatchBtn': '中文化旧摘要',
-  'admin.reanalyzeBatchRunning': '中文化处理中…',
-  'admin.reanalyzeBatchTitle': '批量将高分英文旧条目重新分析为中文摘要（每次最多 8 条）',
+  'admin.reanalyzeBatchBtn': '补全双语摘要',
+  'admin.reanalyzeBatchRunning': '双语分析中…',
+  'admin.reanalyzeBatchTitle': '批量为缺失双语标题与摘要的条目生成中英双语 AI 分析（每次最多 15 条）',
   'admin.reanalyzeBatchProgress':
-    '已中文化 {updated} 条高分摘要，还剩 {remaining} 条英文旧条目，可再次点击继续',
-  'admin.reanalyzeBatchDone': '已中文化 {updated} 条高分摘要，高分英文旧条目已全部处理完成。',
-  'admin.reanalyzeBatchEmpty': '暂无需要中文化的高分英文旧条目。',
-  'admin.reanalyzeBatchError': '批量中文化失败，请检查管理员登录状态或后端 LLM 配置。',
+    '已补全 {updated} 条双语分析，还剩 {remaining} 条缺失双语，可再次点击继续',
+  'admin.reanalyzeBatchDone': '已补全 {updated} 条双语分析，所有条目的中英双语摘要已处理完成。',
+  'admin.reanalyzeBatchEmpty': '暂无缺失双语摘要的条目。',
+  'admin.reanalyzeBatchError': '批量双语分析失败，请检查管理员登录状态或后端 LLM 配置。',
   'sources.subscribedNotice': '已订阅「{name}」，点击「立即抓取」即可拉取最新文章。',
   'sources.fetchAlreadyRunning': '后台已有抓取任务在运行，请稍候。',
   'sources.fetchComplete':
@@ -737,6 +763,28 @@ const en: Record<TranslationKey, string> = {
   'feed.markReadTitle': 'Mark read (m)',
   'feed.openCanonicalTitle': 'Open canonical source',
   'feed.compactScoreTitle': 'Score: {score}/100',
+  'feed.detailsCue': 'Details →',
+  'feed.relatedReleases': '{count} related',
+  'feed.relatedReleasesSingle': '1 related',
+  'feed.relatedItems': '{count} related',
+  'feed.newbieGuide':
+    'Scan by score: 80+ Must Read · 60–79 Worth It · Click any card for bilingual AI notes & full-page translation',
+  'feed.newbieGuideDismissAria': 'Dismiss quick guide',
+
+  // Semantic Category Pills (1 per card)
+  'category.modelLaunch': 'Model Launch',
+  'category.agentSdk': 'Agent & SDK',
+  'category.paperEval': 'Paper & Eval',
+  'category.release': 'Release',
+  'category.engineering': 'Engineering',
+
+  // Bilingual AI Scorecard Controls
+  'bilingual.zh': '中',
+  'bilingual.en': 'EN',
+  'bilingual.both': 'Bilingual',
+  'bilingual.toggleAria': 'Switch AI summary language',
+  'bilingual.zhLabel': '中文',
+  'bilingual.enLabel': 'English',
 
   // Split Instant Preview Pane
   'preview.emptyTitle': 'Select a signal on the left to preview',
@@ -746,6 +794,8 @@ const en: Record<TranslationKey, string> = {
   'preview.aiCardTitle': 'AI verification card',
   'preview.aiCardTitleShort': 'AI Verification',
   'preview.sourceExcerpt': 'Source excerpt',
+  'preview.expandOriginalExcerpt': 'Show Original Excerpt',
+  'preview.collapseOriginalExcerpt': 'Hide Original Excerpt',
   'preview.loadingContent': 'Loading full article snapshot…',
   'preview.quickAskPlaceholder': 'Ask AI about this item…',
   'preview.quickAskLoginHint': 'Sign in as Admin to ask grounded AI questions here.',
@@ -781,6 +831,8 @@ const en: Record<TranslationKey, string> = {
   'detail.bookmarked': 'Bookmarked',
   'detail.bookmark': 'Bookmark',
   'detail.originalLink': 'Original source',
+  'detail.translateOriginal': 'Translate',
+  'detail.translateOriginalTitle': 'Open translated page via Google Translate in a new tab',
   'detail.copyLink': 'Copy link',
   'detail.copyLinkTitle': 'Copy canonical link',
   'detail.copyMarkdown': 'Copy MD',
@@ -856,17 +908,17 @@ const en: Record<TranslationKey, string> = {
   'rss.curatedTitle': 'Copy Fathom AI-curated RSS feed URL',
   'rss.curatedCopied': 'RSS copied',
   'rss.curatedCopiedNotice': 'Copied curated RSS feed URL: {url}',
-  'admin.reanalyzeBatchBtn': 'Re-analyze in zh-CN',
-  'admin.reanalyzeBatchRunning': 'Re-analyzing…',
+  'admin.reanalyzeBatchBtn': 'Backfill bilingual',
+  'admin.reanalyzeBatchRunning': 'Backfilling…',
   'admin.reanalyzeBatchTitle':
-    'Batch re-analyze high-score non-Chinese items into zh-CN summaries (up to 8 per run)',
+    'Batch backfill missing zh/en bilingual titles and summaries (up to 15 per run)',
   'admin.reanalyzeBatchProgress':
-    'Re-analyzed {updated} item(s), {remaining} remaining — click again to continue',
+    'Backfilled {updated} item(s), {remaining} missing bilingual remaining — click again to continue',
   'admin.reanalyzeBatchDone':
-    'Re-analyzed {updated} item(s). All matching high-score items are now up to date.',
-  'admin.reanalyzeBatchEmpty': 'No remaining non-Chinese high-score items to re-analyze.',
+    'Backfilled {updated} item(s). All items now have complete bilingual summaries.',
+  'admin.reanalyzeBatchEmpty': 'All items already have complete bilingual summaries.',
   'admin.reanalyzeBatchError':
-    'Batch re-analysis failed. Check admin session or backend LLM configuration.',
+    'Batch bilingual backfill failed. Check admin session or backend LLM configuration.',
   'sources.subscribedNotice': 'Subscribed to "{name}". Click Fetch now to pull its latest posts.',
   'sources.fetchAlreadyRunning': 'A fetch cycle is already running.',
   'sources.fetchComplete':
@@ -1041,6 +1093,9 @@ export function resolveInitialLocale(): Locale {
   } catch {
     // ignore storage access errors
   }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
+    return navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+  }
   return 'zh-CN';
 }
 
@@ -1053,6 +1108,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage access errors
+    }
   }, []);
 
   const t = useCallback(
@@ -1070,11 +1130,6 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = locale;
     document.title = DICTIONARIES[locale]['app.documentTitle'];
-    try {
-      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
-    } catch {
-      // ignore storage access errors
-    }
   }, [locale]);
 
   return (

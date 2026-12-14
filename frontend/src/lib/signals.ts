@@ -1,22 +1,179 @@
+import type { Locale } from './i18n';
 import type { ItemCard } from '../types';
 
 const GITHUB_RELEASE_URL_RE = /github\.com\/([^/\s]+\/[^/\s]+)\/releases(?:\/|$)/i;
 const NOISY_SOURCE_PREFIX_RE = /^(?:GitHub Radar|GitHub Topic|Releases|Show HN):\s*/i;
 const TRAILING_UPVOTE_THRESHOLD_RE = /\s*\(Upvotes\s*>=\s*\d+\)\s*$/i;
 const MIN_ONELINER_LENGTH = 12;
+const MIN_LOCALIZED_SUMMARY_LENGTH = 8;
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
+const LATIN_LETTER_RE = /[A-Za-z]/g;
+
+const SOURCE_NAME_MAP: Record<string, { 'zh-CN': string; en: string }> = {
+  'github radar: multi-agent coding & worktrees': {
+    'zh-CN': '多智能体编程',
+    en: 'Multi-Agent Coding',
+  },
+  'github radar: worktree coding agents': {
+    'zh-CN': 'Worktree 编程智能体',
+    en: 'Worktree Agents',
+  },
+  'github radar: agent orchestrators': {
+    'zh-CN': '智能体编排',
+    en: 'Agent Orchestrators',
+  },
+  'github radar: claude code & codex workspaces / tuis': {
+    'zh-CN': 'Claude Code 生态',
+    en: 'Claude Code & Codex TUIs',
+  },
+  'github topic: claude code & codex workspaces / tuis': {
+    'zh-CN': 'Claude Code 生态',
+    en: 'Claude Code & Codex TUIs',
+  },
+  'github topic: mcp-server': {
+    'zh-CN': 'MCP 生态',
+    en: 'MCP Servers',
+  },
+  'github topic: agent-skills': {
+    'zh-CN': 'Agent 技能',
+    en: 'Agent Skills',
+  },
+  'github topic: agent-harness': {
+    'zh-CN': 'Agent Harness',
+    en: 'Agent Harness',
+  },
+  'github topic: coding-agent': {
+    'zh-CN': '编程智能体',
+    en: 'Coding Agents',
+  },
+  'fast-growing oss developer tools': {
+    'zh-CN': '热门开源工具',
+    en: 'Fast-Growing OSS',
+  },
+  'hugging face daily papers': {
+    'zh-CN': 'HF 每日论文',
+    en: 'HF Daily Papers',
+  },
+  'hugging face official blog': {
+    'zh-CN': 'HF 官方博客',
+    en: 'Hugging Face Blog',
+  },
+  'google deepmind blog': {
+    'zh-CN': 'DeepMind 博客',
+    en: 'DeepMind Blog',
+  },
+  'google developers ai / gemini blog': {
+    'zh-CN': 'Google Gemini 博客',
+    en: 'Google AI / Gemini',
+  },
+  'google research blog': {
+    'zh-CN': 'Google Research',
+    en: 'Google Research',
+  },
+  'openai news & research': {
+    'zh-CN': 'OpenAI 官方',
+    en: 'OpenAI News',
+  },
+  'anthropic engineering': {
+    'zh-CN': 'Anthropic 工程',
+    en: 'Anthropic Engineering',
+  },
+  'anthropic official repos & cookbooks': {
+    'zh-CN': 'Anthropic 官方仓库',
+    en: 'Anthropic Official',
+  },
+  'deepseek official repos & tech reports': {
+    'zh-CN': 'DeepSeek 官方',
+    en: 'DeepSeek Official',
+  },
+  'qwen official repos & tech reports': {
+    'zh-CN': 'Qwen 通义官方',
+    en: 'Qwen Official',
+  },
+  'hn ai engineering radar': {
+    'zh-CN': 'HN AI 工程',
+    en: 'HN AI Engineering',
+  },
+  'show hn engineering & tools': {
+    'zh-CN': 'Show HN 开源',
+    en: 'Show HN Tools',
+  },
+  'show hn: git worktree & agent workspaces': {
+    'zh-CN': 'Show HN 工作区',
+    en: 'Show HN Worktrees',
+  },
+  'show hn: coding agents & sandboxes': {
+    'zh-CN': 'Show HN 编程智能体',
+    en: 'Show HN Agents',
+  },
+  'show hn: claude code ecosystem & tools': {
+    'zh-CN': 'Show HN Claude 生态',
+    en: 'Show HN Claude',
+  },
+  'show hn: terminal & multi-agent orchestrators': {
+    'zh-CN': 'Show HN 多智能体',
+    en: 'Show HN Orchestrators',
+  },
+  'lobsters: ai & llms': {
+    'zh-CN': 'Lobsters AI 讨论',
+    en: 'Lobsters AI',
+  },
+  'lobsters: show (indie devtools & projects)': {
+    'zh-CN': 'Lobsters 独立开源',
+    en: 'Lobsters Show',
+  },
+  'lobsters: editors & ides': {
+    'zh-CN': 'Lobsters 编辑器',
+    en: 'Lobsters Editors',
+  },
+  'lobsters: programming & systems': {
+    'zh-CN': 'Lobsters 编程系统',
+    en: 'Lobsters Systems',
+  },
+  "simon willison's weblog": {
+    'zh-CN': 'Simon Willison 博客',
+    en: 'Simon Willison',
+  },
+  "lil'log (lilian weng)": {
+    'zh-CN': 'Lilian Weng 博客',
+    en: "Lil'Log",
+  },
+  'manual ingest': {
+    'zh-CN': '手动收录',
+    en: 'Manual Ingest',
+  },
+};
 
 /**
- * Produces a calm, compact source display label for list cards by stripping
- * verbose stream prefixes while preserving the core meaningful name.
- * Full source names remain intact in detail/preview headers.
+ * Produces a calm, compact, localized source display label for list cards and sidebar trees.
+ * Full source names remain available via tooltips.
  */
-export function formatShortSourceName(sourceName?: string | null): string {
+export function formatShortSourceName(
+  sourceName?: string | null,
+  lang: Locale = 'zh-CN'
+): string {
   const raw = (sourceName || '').trim();
   if (!raw) return '';
-  const stripped = raw
-    .replace(NOISY_SOURCE_PREFIX_RE, '')
-    .replace(TRAILING_UPVOTE_THRESHOLD_RE, '')
-    .trim();
+
+  const normalized = raw.replace(TRAILING_UPVOTE_THRESHOLD_RE, '').trim();
+  const key = normalized.toLowerCase();
+
+  const exact = SOURCE_NAME_MAP[key];
+  if (exact) {
+    return exact[lang];
+  }
+
+  if (/^releases:\s*/i.test(normalized)) {
+    return normalized.replace(/^releases:\s*/i, '').trim() || raw;
+  }
+
+  if (/^show hn:\s*/i.test(normalized)) {
+    return lang === 'zh-CN'
+      ? 'Show HN 开源'
+      : `Show HN: ${normalized.replace(/^show hn:\s*/i, '').trim()}`;
+  }
+
+  const stripped = normalized.replace(NOISY_SOURCE_PREFIX_RE, '').trim();
   return stripped || raw;
 }
 
@@ -95,8 +252,91 @@ function normalizeForComparison(text: string): string {
     .trim();
 }
 
+function cleanUniqueList(entries?: string[] | null, maxCount = 3): string[] {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const cleaned = cleanMarkdownToPlainText(entry);
+    if (!cleaned) continue;
+    const norm = normalizeForComparison(cleaned);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    result.push(cleaned);
+    if (result.length >= maxCount) break;
+  }
+  return result;
+}
+
+export function hasCjkText(text?: string | null): boolean {
+  if (!text) return false;
+  return /[\u4e00-\u9fff\u3400-\u4dbf]/.test(text);
+}
+
 /**
- * Primary compelling summary text for any card/row view.
+ * Returns true when text contains Latin letters and has < 10% CJK characters.
+ * Used to collapse raw English excerpts by default for zh-CN readers.
+ */
+export function isPredominantlyLatin(text?: string | null): boolean {
+  if (!text) return false;
+  const cleaned = cleanMarkdownToPlainText(text).replace(/https?:\/\/\S+/g, ' ');
+  const cjkCount = (cleaned.match(CJK_CHAR_RE) ?? []).length;
+  const latinCount = (cleaned.match(LATIN_LETTER_RE) ?? []).length;
+  const total = cjkCount + latinCount;
+  if (total === 0 || latinCount < 16) return false;
+  return cjkCount / total < 0.1;
+}
+
+/**
+ * Zero-cost full-page translation URL via Google Translate.
+ */
+export function buildTranslateUrl(canonicalUrl: string, lang: Locale): string {
+  const tl = lang === 'zh-CN' ? 'zh-CN' : 'en';
+  return `https://translate.google.com/translate?sl=auto&tl=${tl}&u=${encodeURIComponent(canonicalUrl)}`;
+}
+
+/**
+ * Clean hostname display for subtle card footers.
+ */
+export function extractDisplayDomain(canonicalUrl?: string | null): string {
+  if (!canonicalUrl) return '';
+  try {
+    return new URL(canonicalUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Localized title selector:
+ * - zh-CN: titleZh -> fallback original title
+ * - en: titleEn -> fallback original title
+ */
+export function getLocalizedTitle(item: ItemCard, lang: Locale): string {
+  const localized =
+    lang === 'zh-CN'
+      ? (item.titleZh || item.analysis?.titleZh || '').trim()
+      : (item.titleEn || item.analysis?.titleEn || '').trim();
+  return localized || item.title;
+}
+
+/**
+ * Returns original title as a subtle secondary subtitle ONLY when it meaningfully
+ * differs from the displayed localized title.
+ */
+export function getSecondaryTitle(item: ItemCard, lang: Locale): string | null {
+  const original = (item.title || '').trim();
+  if (!original) return null;
+  const primary = getLocalizedTitle(item, lang).trim();
+  if (!primary) return null;
+  if (normalizeForComparison(primary) === normalizeForComparison(original)) {
+    return null;
+  }
+  return original;
+}
+
+/**
+ * Primary compelling summary text (legacy fallback helper).
  * Prefers `item.analysis?.oneLiner`; falls back to cleaned `item.rawSummary`
  * when blank or too short to be informative.
  */
@@ -113,35 +353,112 @@ export function getCardSummary(item: ItemCard, maxLen = 220): string {
 }
 
 /**
- * Clean, deduplicated highlights for Cards & Split views.
+ * Localized summary selector:
+ * - zh-CN: summaryZh -> fallback cleaned oneLiner / rawSummary
+ * - en: summaryEn -> fallback cleaned oneLiner / rawSummary
  */
-export function getCardHighlights(item: ItemCard, maxCount = 2): string[] {
-  const rawHighlights = item.analysis?.highlights;
-  if (!Array.isArray(rawHighlights) || rawHighlights.length === 0) {
-    return [];
-  }
-  const result: string[] = [];
-  const seen = new Set<string>();
+export function getLocalizedSummary(item: ItemCard, lang: Locale, maxLen = 220): string {
+  const candidate =
+    lang === 'zh-CN'
+      ? cleanMarkdownToPlainText(item.summaryZh || item.analysis?.summaryZh)
+      : cleanMarkdownToPlainText(item.summaryEn || item.analysis?.summaryEn);
 
-  for (const entry of rawHighlights) {
-    const cleaned = cleanMarkdownToPlainText(entry);
-    if (!cleaned) continue;
-    const norm = normalizeForComparison(cleaned);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
-    result.push(cleaned);
-    if (result.length >= maxCount) break;
+  if (candidate.length >= MIN_LOCALIZED_SUMMARY_LENGTH) {
+    return trimWithEllipsis(candidate, maxLen);
   }
-
-  return result;
+  return getCardSummary(item, maxLen);
 }
 
 /**
- * Returns the first highlight that adds distinct context beyond the primary summary
- * (avoids repeating the same sentence directly below the one-liner in Split view).
+ * Explicit language summary getter for Bilingual (`双语`) mode.
+ * Returns null if the requested side has no dedicated content (prevents duplicating text).
  */
-export function getDistinctTopHighlight(item: ItemCard, summary: string): string | null {
-  const candidates = getCardHighlights(item, 3);
+export function getExplicitSummaryForLang(
+  item: ItemCard,
+  target: 'zh' | 'en',
+  maxLen = 400
+): string | null {
+  if (target === 'zh') {
+    const zh = cleanMarkdownToPlainText(item.summaryZh || item.analysis?.summaryZh);
+    if (zh.length >= MIN_LOCALIZED_SUMMARY_LENGTH) return trimWithEllipsis(zh, maxLen);
+    const oneLiner = cleanMarkdownToPlainText(item.analysis?.oneLiner);
+    if (oneLiner.length >= MIN_LOCALIZED_SUMMARY_LENGTH && hasCjkText(oneLiner)) {
+      return trimWithEllipsis(oneLiner, maxLen);
+    }
+    return null;
+  }
+
+  const en = cleanMarkdownToPlainText(item.summaryEn || item.analysis?.summaryEn);
+  if (en.length >= MIN_LOCALIZED_SUMMARY_LENGTH) return trimWithEllipsis(en, maxLen);
+  const oneLiner = cleanMarkdownToPlainText(item.analysis?.oneLiner);
+  if (oneLiner.length >= MIN_LOCALIZED_SUMMARY_LENGTH && !hasCjkText(oneLiner)) {
+    return trimWithEllipsis(oneLiner, maxLen);
+  }
+  return null;
+}
+
+/**
+ * Clean, deduplicated highlights (legacy fallback helper).
+ */
+export function getCardHighlights(item: ItemCard, maxCount = 2): string[] {
+  return cleanUniqueList(item.analysis?.highlights, maxCount);
+}
+
+/**
+ * Localized highlights selector:
+ * - zh-CN: highlightsZh -> fallback highlights
+ * - en: highlightsEn -> fallback highlights
+ */
+export function getLocalizedHighlights(
+  item: ItemCard,
+  lang: Locale,
+  maxCount = 3
+): string[] {
+  const raw =
+    lang === 'zh-CN'
+      ? (item.highlightsZh?.length ? item.highlightsZh : item.analysis?.highlightsZh)
+      : (item.highlightsEn?.length ? item.highlightsEn : item.analysis?.highlightsEn);
+  const localized = cleanUniqueList(raw, maxCount);
+  if (localized.length > 0) return localized;
+  return cleanUniqueList(item.analysis?.highlights, maxCount);
+}
+
+/**
+ * Explicit language highlights getter for Bilingual (`双语`) mode.
+ */
+export function getExplicitHighlightsForLang(
+  item: ItemCard,
+  target: 'zh' | 'en',
+  maxCount = 3
+): string[] {
+  if (target === 'zh') {
+    const zh = cleanUniqueList(
+      item.highlightsZh?.length ? item.highlightsZh : item.analysis?.highlightsZh,
+      maxCount
+    );
+    if (zh.length > 0) return zh;
+    const legacy = cleanUniqueList(item.analysis?.highlights, maxCount);
+    return legacy.some((h) => hasCjkText(h)) ? legacy : [];
+  }
+
+  const en = cleanUniqueList(
+    item.highlightsEn?.length ? item.highlightsEn : item.analysis?.highlightsEn,
+    maxCount
+  );
+  if (en.length > 0) return en;
+  const legacy = cleanUniqueList(item.analysis?.highlights, maxCount);
+  return legacy.length > 0 && !legacy.some((h) => hasCjkText(h)) ? legacy : [];
+}
+
+/**
+ * Returns the first highlight that adds distinct context beyond the primary summary.
+ */
+export function getDistinctTopHighlight(
+  item: ItemCard,
+  summary: string,
+  lang: Locale = 'zh-CN'
+): string | null {
+  const candidates = getLocalizedHighlights(item, lang, 3);
   if (candidates.length === 0) return null;
 
   const normSummary = normalizeForComparison(summary);
@@ -158,11 +475,280 @@ export function getDistinctTopHighlight(item: ItemCard, summary: string): string
 }
 
 /**
- * Clean fit-scenario one-liner for Cards view.
+ * Clean fit-scenario one-liner.
  */
 export function getCardFitScenario(item: ItemCard, maxLen = 140): string {
   const cleaned = cleanMarkdownToPlainText(item.analysis?.fitScenarios);
   return trimWithEllipsis(cleaned, maxLen);
+}
+
+export type SourceBadgeKind =
+  | 'github'
+  | 'hn'
+  | 'hf'
+  | 'anthropic'
+  | 'openai'
+  | 'google'
+  | 'deepseek'
+  | 'qwen'
+  | 'lobsters'
+  | 'blog';
+
+export interface SourceBadgeMeta {
+  kind: SourceBadgeKind;
+  monogram: string;
+  className: string;
+  label: string;
+}
+
+/**
+ * Returns crisp 20px circular visual badge metadata for immediate source recognition.
+ */
+export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
+  const source = (item.sourceName || '').toLowerCase();
+  const url = (item.canonicalUrl || '').toLowerCase();
+  const author = (item.author || '').toLowerCase();
+
+  if (
+    url.includes('anthropic.com') ||
+    url.includes('github.com/anthropics/') ||
+    source.includes('anthropic') ||
+    source.includes('claude-code')
+  ) {
+    return {
+      kind: 'anthropic',
+      monogram: 'A',
+      className:
+        'bg-orange-100 text-orange-800 ring-1 ring-orange-200/80 dark:bg-orange-950/80 dark:text-orange-300 dark:ring-orange-800/60',
+      label: 'Anthropic',
+    };
+  }
+
+  if (
+    url.includes('openai.com') ||
+    url.includes('github.com/openai/') ||
+    source.includes('openai')
+  ) {
+    return {
+      kind: 'openai',
+      monogram: 'O',
+      className:
+        'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-200/80 dark:bg-emerald-950/80 dark:text-emerald-300 dark:ring-emerald-800/60',
+      label: 'OpenAI',
+    };
+  }
+
+  if (
+    url.includes('deepmind.google') ||
+    url.includes('blog.google') ||
+    url.includes('research.google') ||
+    url.includes('developers.googleblog') ||
+    url.includes('github.com/google') ||
+    source.includes('google') ||
+    source.includes('deepmind') ||
+    source.includes('gemini')
+  ) {
+    return {
+      kind: 'google',
+      monogram: 'G',
+      className:
+        'bg-sky-100 text-sky-800 ring-1 ring-sky-200/80 dark:bg-sky-950/80 dark:text-sky-300 dark:ring-sky-800/60',
+      label: 'Google',
+    };
+  }
+
+  if (url.includes('deepseek') || source.includes('deepseek')) {
+    return {
+      kind: 'deepseek',
+      monogram: 'D',
+      className:
+        'bg-indigo-100 text-indigo-800 ring-1 ring-indigo-200/80 dark:bg-indigo-950/80 dark:text-indigo-300 dark:ring-indigo-800/60',
+      label: 'DeepSeek',
+    };
+  }
+
+  if (url.includes('qwen') || source.includes('qwen')) {
+    return {
+      kind: 'qwen',
+      monogram: 'Q',
+      className:
+        'bg-violet-100 text-violet-800 ring-1 ring-violet-200/80 dark:bg-violet-950/80 dark:text-violet-300 dark:ring-violet-800/60',
+      label: 'Qwen',
+    };
+  }
+
+  if (
+    url.includes('huggingface.co') ||
+    source.includes('hugging face') ||
+    item.metadata?.source_type === 'hf_papers'
+  ) {
+    return {
+      kind: 'hf',
+      monogram: 'HF',
+      className:
+        'bg-amber-100 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/80 dark:text-amber-300 dark:ring-amber-800/60',
+      label: 'Hugging Face',
+    };
+  }
+
+  if (
+    url.includes('news.ycombinator.com') ||
+    source.includes('show hn') ||
+    source.startsWith('hn ')
+  ) {
+    return {
+      kind: 'hn',
+      monogram: 'Y',
+      className:
+        'bg-orange-500/15 text-orange-700 ring-1 ring-orange-500/25 dark:bg-orange-500/25 dark:text-orange-300 dark:ring-orange-400/30',
+      label: 'Hacker News',
+    };
+  }
+
+  if (url.includes('lobste.rs') || source.includes('lobsters')) {
+    return {
+      kind: 'lobsters',
+      monogram: 'L',
+      className:
+        'bg-rose-100 text-rose-700 ring-1 ring-rose-200/80 dark:bg-rose-950/80 dark:text-rose-300 dark:ring-rose-800/60',
+      label: 'Lobsters',
+    };
+  }
+
+  if (
+    url.includes('github.com') ||
+    source.startsWith('github') ||
+    source.startsWith('releases:') ||
+    item.provenance === 'github_radar'
+  ) {
+    return {
+      kind: 'github',
+      monogram: 'GH',
+      className:
+        'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900',
+      label: 'GitHub',
+    };
+  }
+
+  const labelSeed = (item.sourceName || author || extractDisplayDomain(item.canonicalUrl) || 'S').trim();
+  const initial = (labelSeed.match(/[A-Za-z0-9\u4e00-\u9fff]/)?.[0] || 'S').toUpperCase();
+  return {
+    kind: 'blog',
+    monogram: initial,
+    className:
+      'bg-zinc-100 text-zinc-700 ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-200 dark:ring-zinc-700/70',
+    label: item.sourceName || 'Blog',
+  };
+}
+
+export type SemanticCategoryKey =
+  | 'model_launch'
+  | 'agent_sdk'
+  | 'paper_eval'
+  | 'release'
+  | 'engineering';
+
+export interface SemanticCategory {
+  key: SemanticCategoryKey;
+  label: string;
+  className: string;
+}
+
+const SEMANTIC_CATEGORY_META: Record<
+  SemanticCategoryKey,
+  { labels: Record<Locale, string>; className: string }
+> = {
+  model_launch: {
+    labels: { 'zh-CN': '模型发布', en: 'Model Launch' },
+    className:
+      'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
+  },
+  agent_sdk: {
+    labels: { 'zh-CN': 'Agent 与工具', en: 'Agent & SDK' },
+    className:
+      'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+  },
+  paper_eval: {
+    labels: { 'zh-CN': '论文与评测', en: 'Paper & Eval' },
+    className:
+      'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300',
+  },
+  release: {
+    labels: { 'zh-CN': '版本动态', en: 'Release' },
+    className:
+      'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+  },
+  engineering: {
+    labels: { 'zh-CN': '工程与开源', en: 'Engineering' },
+    className:
+      'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+  },
+};
+
+/**
+ * Returns EXACTLY ONE soft pastel semantic category pill per card.
+ */
+export function getSemanticCategory(item: ItemCard, lang: Locale): SemanticCategory {
+  const source = (item.sourceName || '').toLowerCase();
+  const url = (item.canonicalUrl || '').toLowerCase();
+  const title = (item.title || '').toLowerCase();
+  const contentType = (item.contentType || '').toLowerCase();
+  const tags = (item.analysis?.tags ?? []).map((tag) => tag.toLowerCase());
+  const meta = item.metadata ?? {};
+
+  const isRelease =
+    /^releases:/i.test(item.sourceName || '') ||
+    GITHUB_RELEASE_URL_RE.test(item.canonicalUrl || '') ||
+    meta.source_type === 'github_release' ||
+    typeof meta.tag_name === 'string' ||
+    typeof meta.release_tag === 'string';
+
+  const isPaper =
+    url.includes('huggingface.co/papers') ||
+    url.includes('arxiv.org') ||
+    source.includes('daily papers') ||
+    typeof meta.arxivId === 'string' ||
+    tags.some((t) => /^(paper|papers|arxiv|benchmark|benchmarks|eval|evals|research)$/.test(t));
+
+  const isModelLaunch =
+    !isRelease &&
+    ((item.provenance === 'official' &&
+      /\b(introducing|announcing|releasing|launch|gpt-?\d|claude\s*\d|gemini\s*\d|deepseek|qwen|llama|o[134]-|sonnet|opus|haiku|weights|checkpoint|model)\b/i.test(
+        title
+      )) ||
+      (/\b(gpt-?[45]|claude\s*[34]|gemini\s*[23]|deepseek-[rv]\d|qwen\s*[23]|llama\s*[34])\b/i.test(
+        title
+      ) &&
+        /\b(model|launch|release|introducing|weights|api|reasoning|frontier)\b/i.test(title)));
+
+  const isAgentSdk =
+    contentType === 'agent' ||
+    contentType === 'skill' ||
+    contentType === 'harness' ||
+    item.packCode === 'ai_agent' ||
+    tags.some((t) =>
+      /^(agent|agents|mcp|skill|skills|cli|sdk|harness|claude-code|codex|worktree|coding-agent)$/.test(
+        t
+      )
+    );
+
+  let key: SemanticCategoryKey = 'engineering';
+  if (isPaper) {
+    key = 'paper_eval';
+  } else if (isRelease) {
+    key = 'release';
+  } else if (isModelLaunch) {
+    key = 'model_launch';
+  } else if (isAgentSdk) {
+    key = 'agent_sdk';
+  }
+
+  const metaEntry = SEMANTIC_CATEGORY_META[key];
+  return {
+    key,
+    label: metaEntry.labels[lang],
+    className: metaEntry.className,
+  };
 }
 
 /**
