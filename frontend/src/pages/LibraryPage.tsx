@@ -7,6 +7,7 @@ import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
 import { getCardSummary } from '../lib/signals';
+import { cn } from '../lib/utils';
 import {
   ContentTypeBadge,
   ScoreDial,
@@ -14,6 +15,18 @@ import {
   VerdictBadge,
 } from '../components/Badges';
 import { FathomMascot } from '../components/FathomMascot';
+import {
+  Badge,
+  Button,
+  buttonVariants,
+  Card,
+  CardContent,
+  Input,
+  Skeleton,
+} from '../components/ui';
+
+const SELECT_CLASS =
+  'flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30';
 
 export function LibraryPage() {
   const { isAuthenticated, checking, openLoginModal } = useAuth();
@@ -46,31 +59,35 @@ export function LibraryPage() {
     return (
       <div className="space-y-6">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-ink">{t('library.title')}</h2>
-          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+          <h2 className="text-xl font-bold tracking-tight text-foreground">{t('library.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted-foreground sm:text-sm">
             {t('library.subtitle')}
           </p>
         </div>
 
-        <div className="rounded-card border border-line bg-surface px-6 py-12 text-center">
-          <div className="mx-auto flex max-w-md flex-col items-center">
-            <FathomMascot variant="reading" size="lg" />
-            <h3 className="mt-5 text-base font-bold tracking-tight text-ink">
-              {t('library.guestTitle')}
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-muted sm:text-sm">
-              {t('library.guestDesc')}
-            </p>
-            <button
-              type="button"
-              onClick={openLoginModal}
-              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>{t('nav.signIn')}</span>
-            </button>
-          </div>
-        </div>
+        <Card className="gap-0 py-0 text-center shadow-xs">
+          <CardContent className="px-6 py-12">
+            <div className="mx-auto flex max-w-md flex-col items-center">
+              <FathomMascot variant="reading" size="lg" />
+              <h3 className="mt-5 text-base font-semibold tracking-tight text-foreground">
+                {t('library.guestTitle')}
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                {t('library.guestDesc')}
+              </p>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={openLoginModal}
+                className="mt-5 gap-2 px-4"
+              >
+                <LogIn className="size-3.5" />
+                <span>{t('nav.signIn')}</span>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -79,52 +96,59 @@ export function LibraryPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-ink">{t('library.title')}</h2>
-          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+          <h2 className="text-xl font-bold tracking-tight text-foreground">{t('library.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted-foreground sm:text-sm">
             {t('library.subtitle')}
           </p>
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="default"
+          size="sm"
           onClick={handleExportMarkdown}
           disabled={exporting || isLoading}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3.5 py-2 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="shrink-0 px-3.5"
         >
           {exporting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="size-3.5 animate-spin" />
           ) : (
-            <Download className="h-3.5 w-3.5" />
+            <Download className="size-3.5" />
           )}
           <span>{exporting ? t('library.exporting') : t('library.exportMarkdown')}</span>
-        </button>
+        </Button>
       </div>
 
       {exportError && (
-        <div className="rounded-card border border-sem-red/30 bg-sem-red/[0.06] px-4 py-2.5 text-xs text-sem-red">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
           {exportError}
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
         <div className="relative sm:col-span-8">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted" />
-          <input
+          <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+          <Input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('library.searchPlaceholder')}
-            className="w-full rounded-lg border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink outline-none focus:border-ink"
+            className="bg-card pl-9"
           />
         </div>
         <select
           value={pack}
           onChange={(e) => setPack(e.target.value)}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-ink sm:col-span-4"
+          className={cn(SELECT_CLASS, 'bg-card sm:col-span-4')}
         >
-          <option value="all">{t('library.allPacks')}</option>
+          <option value="all" className="bg-popover text-popover-foreground">
+            {t('library.allPacks')}
+          </option>
           {STARTER_PACKS.map((p) => (
-            <option key={p.code} value={p.code}>
+            <option key={p.code} value={p.code} className="bg-popover text-popover-foreground">
               {getPackLabel(p.code, locale)}
             </option>
           ))}
@@ -134,54 +158,66 @@ export function LibraryPage() {
       {checking || isLoading ? (
         <div className="space-y-3">
           {[1, 2].map((n) => (
-            <div
-              key={n}
-              className="h-28 animate-pulse rounded-card border border-line bg-surface"
-            />
+            <Card key={n} className="gap-0 p-5 shadow-xs">
+              <div className="flex items-start gap-4">
+                <Skeleton className="size-11 shrink-0 rounded-lg" />
+                <div className="min-w-0 flex-1 space-y-2.5">
+                  <div className="flex gap-2">
+                    <Skeleton className="h-5 w-16" />
+                    <Skeleton className="h-5 w-16" />
+                    <Skeleton className="h-5 w-20" />
+                  </div>
+                  <Skeleton className="h-5 w-2/3" />
+                  <Skeleton className="h-4 w-full" />
+                </div>
+              </div>
+            </Card>
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-card border border-line bg-surface p-10 text-center">
+        <Card className="gap-0 p-10 text-center shadow-xs">
           <FathomMascot variant="reading" size="md" className="mx-auto" />
-          <p className="mt-4 text-sm font-semibold tracking-tight text-ink">
+          <p className="mt-4 text-sm font-semibold tracking-tight text-foreground">
             {t('library.emptyTitle')}
           </p>
-          <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-muted">
+          <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground">
             {t('library.emptyDesc')}
           </p>
-          <Link
-            to="/"
-            className="mt-4 inline-block rounded-lg border border-line bg-canvas px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
-          >
-            {t('library.browseRadar')}
-          </Link>
-        </div>
+          <div className="mt-4">
+            <Link to="/" className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}>
+              {t('library.browseRadar')}
+            </Link>
+          </div>
+        </Card>
       ) : (
         <div className="space-y-3">
           {items.map((item) => (
-            <article
+            <Card
               key={item.id}
-              className="rounded-card border border-line bg-surface p-5 transition-colors hover:border-ink/25"
+              className="gap-0 p-5 shadow-xs transition-colors hover:border-foreground/25"
             >
               <div className="flex items-start gap-4">
                 <ScoreDial score={item.analysis?.score} />
                 <div className="min-w-0 flex-1 space-y-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <VerdictBadge verdict={item.analysis?.verdict} />
                     <ContentTypeBadge type={item.contentType} />
                     <SecurityBadge
                       riskLevel={item.analysis?.securityReport?.risk_level}
                       hasSkillMd={item.analysis?.securityReport?.has_skill_md}
                     />
-                    <span className="text-xs text-muted">
+                    <Badge
+                      variant="secondary"
+                      className="h-5 border-border/60 px-1.5 py-0 text-[11px] font-normal text-muted-foreground"
+                    >
                       {getPackShortLabel(item.packCode, locale)}
-                    </span>
+                    </Badge>
                   </div>
 
                   <div className="flex items-start justify-between gap-3">
                     <Link
                       to={`/items/${item.id}`}
-                      className="fathom-link text-base font-bold leading-snug tracking-tight text-ink"
+                      className="fathom-link text-base font-semibold leading-snug tracking-tight text-foreground"
                     >
                       {item.title}
                     </Link>
@@ -189,30 +225,34 @@ export function LibraryPage() {
                       href={item.canonicalUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="shrink-0 rounded-lg border border-line p-1.5 text-muted hover:bg-elevated hover:text-ink"
+                      className={cn(
+                        buttonVariants({ variant: 'outline', size: 'icon-sm' }),
+                        'size-7 shrink-0 text-muted-foreground hover:text-foreground',
+                      )}
                       title={t('feed.openCanonicalTitle')}
+                      aria-label={t('feed.openCanonicalTitle')}
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ExternalLink className="size-3.5" />
                     </a>
                   </div>
 
-                  <p className="max-w-[74ch] text-sm leading-relaxed text-ink/80">
+                  <p className="max-w-[74ch] text-sm leading-relaxed text-foreground/80">
                     {getCardSummary(item, 280)}
                   </p>
 
                   {item.note.noteMarkdown && (
-                    <div className="rounded-lg border border-line bg-rail p-3.5">
-                      <div className="text-xs font-semibold text-muted">
+                    <div className="rounded-md border border-border bg-muted/40 p-3.5">
+                      <div className="text-xs font-semibold text-muted-foreground">
                         {t('library.personalNote')}
                       </div>
-                      <p className="mt-1.5 whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink">
+                      <p className="mt-1.5 whitespace-pre-wrap font-mono text-xs leading-relaxed text-foreground">
                         {item.note.noteMarkdown}
                       </p>
                     </div>
                   )}
                 </div>
               </div>
-            </article>
+            </Card>
           ))}
         </div>
       )}

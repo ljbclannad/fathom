@@ -2,6 +2,7 @@ import React from 'react';
 import { Home, RefreshCw } from 'lucide-react';
 import { resolveInitialLocale, translateForLocale } from '../lib/i18n';
 import { FathomMascot } from './FathomMascot';
+import { Button, Card, CardContent } from './ui';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -44,46 +45,40 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     const errorMessage = this.state.error?.message?.trim();
 
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas px-6 py-12 text-ink">
-        <div className="w-full max-w-md rounded-card border border-line bg-surface p-8 text-center">
-          <div className="flex justify-center">
-            <FathomMascot variant="radar" size="md" />
-          </div>
-
-          <h1 className="mt-5 text-base font-bold tracking-tight text-ink">
-            {t('errorBoundary.title')}
-          </h1>
-
-          <p className="mt-2 text-xs leading-relaxed text-muted">
-            {t('errorBoundary.description')}
-          </p>
-
-          {errorMessage && (
-            <div className="mt-4 overflow-x-auto rounded-lg border border-line bg-rail px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-muted">
-              {errorMessage}
+      <div className="flex min-h-screen items-center justify-center bg-background px-6 py-12 text-foreground">
+        <Card className="w-full max-w-md gap-0 py-0 text-center shadow-xs">
+          <CardContent className="p-8">
+            <div className="flex justify-center">
+              <FathomMascot variant="radar" size="md" />
             </div>
-          )}
 
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={this.handleReload}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-selected px-3.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{t('errorBoundary.reload')}</span>
-            </button>
+            <h1 className="mt-5 text-base font-semibold tracking-tight text-foreground">
+              {t('errorBoundary.title')}
+            </h1>
 
-            <button
-              type="button"
-              onClick={this.handleGoHome}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-canvas px-3 text-xs font-medium text-ink transition-colors hover:bg-elevated"
-            >
-              <Home className="h-3.5 w-3.5 text-muted" />
-              <span>{t('errorBoundary.goHome')}</span>
-            </button>
-          </div>
-        </div>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+              {t('errorBoundary.description')}
+            </p>
+
+            {errorMessage && (
+              <div className="mt-4 overflow-x-auto rounded-md border border-border bg-muted/50 px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-muted-foreground">
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              <Button type="button" variant="default" size="sm" onClick={this.handleReload}>
+                <RefreshCw className="size-3.5" />
+                <span>{t('errorBoundary.reload')}</span>
+              </Button>
+
+              <Button type="button" variant="outline" size="sm" onClick={this.handleGoHome}>
+                <Home className="size-3.5 text-muted-foreground" />
+                <span>{t('errorBoundary.goHome')}</span>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     );
   }

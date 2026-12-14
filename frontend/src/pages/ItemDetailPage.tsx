@@ -34,6 +34,7 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
+import { cn } from '../lib/utils';
 import {
   ContentTypeBadge,
   ProvenanceBadge,
@@ -41,6 +42,23 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
+import {
+  Badge,
+  badgeVariants,
+  Button,
+  buttonVariants,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Separator,
+  Skeleton,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+} from '../components/ui';
 
 const AUTO_READ_STORAGE_KEY = 'fathom_auto_mark_read';
 
@@ -230,21 +248,72 @@ export function ItemDetailPage() {
   };
 
   if (isLoading) {
-    return <div className="h-96 animate-pulse rounded-card border border-line bg-surface" />;
+    return (
+      <div className="space-y-5">
+        <Card className="gap-0 px-4 py-3 shadow-xs">
+          <div className="flex items-center justify-between gap-3">
+            <Skeleton className="h-5 w-28" />
+            <div className="flex items-center gap-2">
+              <Skeleton className="h-8 w-20" />
+              <Skeleton className="h-8 w-20" />
+              <Skeleton className="h-8 w-24" />
+            </div>
+          </div>
+        </Card>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
+          <Card className="gap-4 p-6 shadow-xs">
+            <div className="flex gap-2">
+              <Skeleton className="h-5 w-16" />
+              <Skeleton className="h-5 w-20" />
+              <Skeleton className="h-5 w-24" />
+            </div>
+            <Skeleton className="h-7 w-4/5" />
+            <Skeleton className="h-4 w-1/2" />
+            <Separator />
+            <div className="space-y-2.5">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-11/12" />
+              <Skeleton className="h-4 w-5/6" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-3/4" />
+            </div>
+          </Card>
+          <div className="space-y-4">
+            <Card className="gap-3 p-5 shadow-xs">
+              <div className="flex items-center gap-3">
+                <Skeleton className="size-11 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-32" />
+                  <Skeleton className="h-3 w-24" />
+                </div>
+              </div>
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-5/6" />
+            </Card>
+            <Card className="gap-3 p-5 shadow-xs">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-24 w-full" />
+            </Card>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (error || !item) {
     return (
-      <div className="rounded-card border border-line bg-surface p-8">
-        <p className="text-sm font-semibold text-ink">{t('detail.notFound')}</p>
-        <Link
-          to="/"
-          className="fathom-link mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-ink"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>{t('detail.backToRadar')}</span>
-        </Link>
-      </div>
+      <Card className="gap-3 p-8 shadow-xs">
+        <p className="text-sm font-semibold text-foreground">{t('detail.notFound')}</p>
+        <div>
+          <Link
+            to="/"
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'gap-1.5')}
+          >
+            <ArrowLeft className="size-3.5" />
+            <span>{t('detail.backToRadar')}</span>
+          </Link>
+        </div>
+      </Card>
     );
   }
 
@@ -269,33 +338,39 @@ export function ItemDetailPage() {
   return (
     <div className="space-y-5">
       {/* Reader Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3">
+      <Card className="flex-row flex-wrap items-center justify-between gap-3 px-4 py-3 shadow-xs">
         <Link
           to="/"
-          className="inline-flex min-h-[36px] items-center gap-1.5 text-sm font-medium text-muted transition-colors hover:text-ink md:min-h-0"
+          className={cn(
+            buttonVariants({ variant: 'ghost', size: 'sm' }),
+            '-ml-2 min-h-[36px] gap-1.5 text-muted-foreground hover:text-foreground md:min-h-0',
+          )}
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ArrowLeft className="size-4" />
           <span>{t('detail.backToRadar')}</span>
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
           {isAuthenticated && (
             <>
-              <button
+              <Button
                 type="button"
+                variant={autoMarkRead ? 'secondary' : 'outline'}
+                size="sm"
                 onClick={() => setAutoMarkRead((v) => !v)}
-                className={`inline-flex min-h-[36px] items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
-                  autoMarkRead
-                    ? 'border-line bg-elevated text-ink'
-                    : 'border-line bg-surface text-muted hover:text-ink'
-                }`}
+                className={cn(
+                  'min-h-[36px] px-2.5 md:min-h-0',
+                  !autoMarkRead && 'text-muted-foreground hover:text-foreground',
+                )}
                 title={t('detail.autoReadTitle')}
               >
                 {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
+                variant={item.note.isRead ? 'secondary' : 'outline'}
+                size="sm"
                 onClick={() =>
                   requireAuth(() => {
                     autoMarkedIdRef.current = item.id;
@@ -303,96 +378,99 @@ export function ItemDetailPage() {
                   })
                 }
                 disabled={noteMutation.isPending}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
-                  item.note.isRead
-                    ? 'border-line bg-elevated text-ink'
-                    : 'border-line bg-surface text-ink hover:bg-elevated'
-                }`}
+                className="min-h-[36px] md:min-h-0"
               >
                 {item.note.isRead ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-sem-green" />
+                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                 ) : (
-                  <Circle className="h-3.5 w-3.5 text-muted" />
+                  <Circle className="size-3.5 text-muted-foreground" />
                 )}
                 <span>{item.note.isRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
+                variant={item.note.isBookmarked ? 'default' : 'outline'}
+                size="sm"
                 onClick={() =>
                   requireAuth(() =>
-                    noteMutation.mutate({ isBookmarked: !item.note.isBookmarked })
+                    noteMutation.mutate({ isBookmarked: !item.note.isBookmarked }),
                   )
                 }
                 disabled={noteMutation.isPending}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
-                  item.note.isBookmarked
-                    ? 'border-selected bg-selected text-selected-ink'
-                    : 'border-line bg-surface text-ink hover:bg-elevated'
-                }`}
+                className="min-h-[36px] md:min-h-0"
               >
                 <Bookmark
-                  className={`h-3.5 w-3.5 ${item.note.isBookmarked ? 'fill-current' : ''}`}
+                  className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
                 />
                 <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
-              </button>
+              </Button>
             </>
           )}
 
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => void handleCopy('link')}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
+            className={cn(
+              'min-h-[36px] px-2.5 md:min-h-0',
               copiedKind === 'link'
-                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
-                : 'border-line bg-surface text-ink hover:bg-elevated'
-            }`}
+                ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
+                : 'text-foreground',
+            )}
             title={t('detail.copyLinkTitle')}
           >
             {copiedKind === 'link' ? (
-              <Check className="h-3.5 w-3.5" />
+              <Check className="size-3.5" />
             ) : (
-              <Link2 className="h-3.5 w-3.5 text-muted" />
+              <Link2 className="size-3.5 text-muted-foreground" />
             )}
             <span>{copiedKind === 'link' ? t('common.copied') : t('detail.copyLink')}</span>
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => void handleCopy('md')}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 ${
+            className={cn(
+              'min-h-[36px] px-2.5 md:min-h-0',
               copiedKind === 'md'
-                ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
-                : 'border-line bg-surface text-ink hover:bg-elevated'
-            }`}
+                ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
+                : 'text-foreground',
+            )}
             title={t('detail.copyMarkdownTitle')}
           >
             {copiedKind === 'md' ? (
-              <Check className="h-3.5 w-3.5" />
+              <Check className="size-3.5" />
             ) : (
-              <Copy className="h-3.5 w-3.5 text-muted" />
+              <Copy className="size-3.5 text-muted-foreground" />
             )}
             <span>{copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}</span>
-          </button>
+          </Button>
 
           <a
             href={item.canonicalUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated md:min-h-0"
+            className={cn(
+              buttonVariants({ variant: 'outline', size: 'sm' }),
+              'min-h-[36px] md:min-h-0',
+            )}
           >
             <span>{t('detail.originalLink')}</span>
-            <ExternalLink className="h-3.5 w-3.5" />
+            <ExternalLink className="size-3.5" />
           </a>
         </div>
-      </div>
+      </Card>
 
       {/* Split Two-Column Reader & Intelligence Panel */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
         {/* Left Column: Reader + GitHub Metrics + SKILL.md Inspector */}
         <section className="min-w-0 space-y-4">
-          <div className="min-w-0 rounded-card border border-line bg-surface p-4 sm:p-7">
-            <div className="flex flex-wrap items-center gap-2">
+          <Card className="min-w-0 gap-0 p-4 shadow-xs sm:p-7">
+            <div className="flex flex-wrap items-center gap-1.5">
               <ContentTypeBadge type={item.contentType} />
               <ProvenanceBadge provenance={item.provenance} />
               <SecurityBadge
@@ -401,11 +479,11 @@ export function ItemDetailPage() {
               />
             </div>
 
-            <h1 className="mt-3.5 text-xl font-bold leading-snug tracking-tight text-ink sm:text-2xl">
+            <h1 className="mt-3.5 text-xl font-bold leading-snug tracking-tight text-foreground sm:text-2xl">
               {item.title}
             </h1>
 
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>{t('detail.author', { author: item.author || t('common.unknown') })}</span>
               <span>{t('detail.source', { source: item.sourceName })}</span>
               <time dateTime={item.publishedAt} className="font-mono tabular-nums">
@@ -422,57 +500,58 @@ export function ItemDetailPage() {
               arxivId ||
               organization ||
               detectedFiles.length > 0) && (
-              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-rail px-3.5 py-2.5 font-mono text-xs tabular-nums">
+              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 font-mono text-xs tabular-nums">
                 {stars !== null && (
-                  <span className="inline-flex items-center gap-1 text-ink">
-                    <Star className="h-3.5 w-3.5 text-sem-amber" />
+                  <span className="inline-flex items-center gap-1 text-foreground">
+                    <Star className="size-3.5 text-amber-600 dark:text-amber-400" />
                     {t('detail.stars', { count: stars.toLocaleString() })}
                   </span>
                 )}
                 {forks !== null && (
-                  <span className="inline-flex items-center gap-1 text-muted">
-                    <GitFork className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-1 text-muted-foreground">
+                    <GitFork className="size-3.5" />
                     {t('detail.forks', { count: forks.toLocaleString() })}
                   </span>
                 )}
                 {hfUpvotes !== null && hfUpvotes > 0 && (
-                  <span className="inline-flex items-center gap-1 text-ink">
-                    <ArrowUp className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-1 text-foreground">
+                    <ArrowUp className="size-3.5" />
                     {t('feed.hfUpvotes', { count: hfUpvotes })}
                   </span>
                 )}
-                {organization && <span className="text-muted">{organization}</span>}
+                {organization && <span className="text-muted-foreground">{organization}</span>}
                 {arxivId && arxivUrl && (
                   <a
                     href={arxivUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="fathom-link text-ink"
+                    className="fathom-link text-foreground"
                   >
                     arXiv:{arxivId}
                   </a>
                 )}
                 {language && (
-                  <span className="inline-flex items-center gap-1 text-muted">
-                    <Code2 className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-1 text-muted-foreground">
+                    <Code2 className="size-3.5" />
                     {language}
                   </span>
                 )}
                 {license && (
-                  <span className="inline-flex items-center gap-1 text-muted">
-                    <Scale className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-1 text-muted-foreground">
+                    <Scale className="size-3.5" />
                     {license}
                   </span>
                 )}
                 {detectedFiles.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {detectedFiles.map((file) => (
-                      <span
+                      <Badge
                         key={file}
-                        className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink"
+                        variant="outline"
+                        className="h-5 bg-background px-1.5 py-0 font-mono text-[11px] font-normal text-foreground"
                       >
                         {file}
-                      </span>
+                      </Badge>
                     ))}
                   </div>
                 )}
@@ -481,46 +560,39 @@ export function ItemDetailPage() {
 
             {/* Reader vs SKILL.md Inspector Tabs */}
             {skillMdContent && (
-              <div className="mt-5 flex items-center gap-2 border-b border-line pb-3">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('reader')}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                    activeTab === 'reader'
-                      ? 'bg-selected text-selected-ink'
-                      : 'text-muted hover:bg-elevated hover:text-ink'
-                  }`}
+              <div className="mt-5 border-b border-border pb-3">
+                <Tabs
+                  value={activeTab}
+                  onValueChange={(next) => setActiveTab(next === 'skill' ? 'skill' : 'reader')}
                 >
-                  {t('detail.tabReader')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('skill')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
-                    activeTab === 'skill'
-                      ? 'bg-selected text-selected-ink'
-                      : 'border border-line text-muted hover:bg-elevated hover:text-ink'
-                  }`}
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span>{skillMdPath}</span>
-                </button>
+                  <TabsList className="h-8">
+                    <TabsTrigger value="reader" className="px-3 text-xs">
+                      {t('detail.tabReader')}
+                    </TabsTrigger>
+                    <TabsTrigger value="skill" className="px-3 font-mono text-xs">
+                      <FileCode2 className="size-3.5" />
+                      <span>{skillMdPath}</span>
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
               </div>
             )}
 
             <div className="mt-5 min-w-0 max-w-full">
               {activeTab === 'skill' && skillMdContent ? (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 font-mono text-xs tabular-nums text-muted">
+                  <div className="flex items-center justify-between rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs tabular-nums text-muted-foreground">
                     <span>{t('detail.inspectedFile', { path: skillMdPath })}</span>
-                    <span>{t('detail.charsCount', { count: skillMdContent.length.toLocaleString() })}</span>
+                    <span>
+                      {t('detail.charsCount', { count: skillMdContent.length.toLocaleString() })}
+                    </span>
                   </div>
-                  <pre className="max-w-full overflow-x-auto rounded-lg border border-line bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
+                  <pre className="max-w-full overflow-x-auto rounded-lg border border-border bg-[#161616] p-4 font-mono text-xs leading-relaxed text-neutral-200">
                     {skillMdContent}
                   </pre>
                 </div>
               ) : (
-                <div className="fathom-prose max-w-full overflow-x-auto text-ink">
+                <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
                   <ReactMarkdown
                     remarkPlugins={[remarkGfm]}
                     components={{
@@ -544,56 +616,70 @@ export function ItemDetailPage() {
                 </div>
               )}
             </div>
-          </div>
+          </Card>
         </section>
 
         {/* Right Column: Verification Scorecard, Ask AI Q&A, Security Report, Personal Notes */}
         <aside className="space-y-4">
           {/* Verification Scorecard */}
-          <div className="rounded-card border border-line bg-surface p-5">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <ScoreDial score={item.analysis?.score} />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-bold tracking-tight text-ink">
-                      {t('detail.scorecardTitle')}
-                    </h2>
-                    <VerdictBadge verdict={item.analysis?.verdict} />
+          <Card className="gap-4 py-5 shadow-xs">
+            <CardHeader className="block px-5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <ScoreDial score={item.analysis?.score} />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                        {t('detail.scorecardTitle')}
+                      </CardTitle>
+                      <VerdictBadge verdict={item.analysis?.verdict} />
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                      {t('detail.engine', {
+                        model: item.analysis?.modelName || t('detail.enginePending'),
+                      })}
+                    </p>
                   </div>
-                  <p className="mt-0.5 font-mono text-[11px] text-muted">
-                    {t('detail.engine', {
-                      model: item.analysis?.modelName || t('detail.enginePending'),
-                    })}
-                  </p>
                 </div>
-              </div>
 
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => requireAdmin(() => reanalyzeMutation.mutate())}
-                  disabled={reanalyzeMutation.isPending}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50"
-                  title={t('detail.reanalyzeTitle')}
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${reanalyzeMutation.isPending ? 'animate-spin' : ''}`}
-                  />
-                </button>
-              )}
-            </div>
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => requireAdmin(() => reanalyzeMutation.mutate())}
+                    disabled={reanalyzeMutation.isPending}
+                    className="rounded-full text-muted-foreground hover:text-foreground"
+                    title={t('detail.reanalyzeTitle')}
+                    aria-label={t('detail.reanalyzeTitle')}
+                  >
+                    <RefreshCw
+                      className={cn('size-3.5', reanalyzeMutation.isPending && 'animate-spin')}
+                    />
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
 
             {item.analysis && (
-              <div className="mt-4 space-y-4 text-sm">
-                <p className="font-medium leading-relaxed text-ink">{item.analysis.oneLiner}</p>
+              <CardContent className="space-y-4 px-5 text-sm">
+                <p className="font-medium leading-relaxed text-foreground">
+                  {item.analysis.oneLiner}
+                </p>
+
+                <Separator />
 
                 <div>
-                  <h3 className="text-xs font-semibold text-muted">{t('detail.keyHighlights')}</h3>
-                  <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-ink">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
+                    {t('detail.keyHighlights')}
+                  </h3>
+                  <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-foreground">
                     {item.analysis.highlights.map((h, idx) => (
                       <li key={idx} className="flex items-start gap-2">
-                        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-ink" />
+                        <span
+                          className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
+                          aria-hidden="true"
+                        />
                         <span>{h}</span>
                       </li>
                     ))}
@@ -601,9 +687,11 @@ export function ItemDetailPage() {
                 </div>
 
                 {item.analysis.fitScenarios && (
-                  <div className="rounded-lg border border-line bg-elevated p-3">
-                    <h3 className="text-xs font-semibold text-muted">{t('detail.fitScenarios')}</h3>
-                    <p className="mt-1 text-xs leading-relaxed text-ink">
+                  <div className="rounded-md border border-border bg-muted/45 p-3">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
+                      {t('detail.fitScenarios')}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-foreground">
                       {item.analysis.fitScenarios}
                     </p>
                   </div>
@@ -616,235 +704,290 @@ export function ItemDetailPage() {
                         key={tag}
                         to={`/?tag=${encodeURIComponent(tag)}`}
                         title={t('feed.filterByTagTitle', { tag })}
-                        className="rounded border border-line bg-elevated px-2 py-0.5 font-mono text-[11px] text-muted transition-colors hover:border-ink/30 hover:bg-surface hover:text-ink"
+                        className={cn(
+                          badgeVariants({ variant: 'outline' }),
+                          'h-5 bg-background px-2 py-0 font-mono text-[11px] font-normal text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
+                        )}
                       >
                         #{tag}
                       </Link>
                     ))}
                   </div>
                 )}
-              </div>
+              </CardContent>
             )}
-          </div>
+          </Card>
 
           {/* Ask AI about this article/repo */}
-          <div className="rounded-card border border-line bg-surface p-5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-ink" />
-                <h2 className="text-sm font-bold tracking-tight text-ink">
-                  {t('detail.askAiTitle')}
-                </h2>
-              </div>
-              {qaHistory.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setQaHistory([])}
-                  className="text-xs text-muted hover:text-ink"
-                >
-                  {t('detail.clearChat')}
-                </button>
-              )}
-            </div>
-
-            {!isAdmin ? (
-              <div className="mt-3 rounded-lg border border-line bg-elevated p-3.5 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
-                  <div className="space-y-2.5">
-                    <p className="leading-relaxed text-muted">
-                      {isAuthenticated ? t('detail.askAdminOnlyHint') : t('detail.askLoginHint')}
-                    </p>
-                    {!isAuthenticated && (
-                      <button
-                        type="button"
-                        onClick={openLoginModal}
-                        className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
-                      >
-                        {t('nav.signIn')}
-                      </button>
-                    )}
-                  </div>
+          <Card className="gap-3 py-5 shadow-xs">
+            <CardHeader className="block px-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="size-4 text-foreground" />
+                  <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                    {t('detail.askAiTitle')}
+                  </CardTitle>
                 </div>
-              </div>
-            ) : (
-              <div className="mt-3 space-y-3">
-                {qaHistory.length > 0 ? (
-                  <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
-                    {qaHistory.map((entry) => (
-                      <div key={entry.id} className="space-y-2">
-                        <div className="rounded-lg bg-elevated px-3 py-2 text-xs font-medium text-ink">
-                          <span className="mr-2 font-mono text-[11px] text-muted">
-                            {t('detail.qaYou')}
-                          </span>
-                          {entry.question}
-                        </div>
-                        <div className="rounded-lg border border-line bg-canvas p-3">
-                          <div className="fathom-prose-compact max-w-full overflow-x-auto text-ink">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                              {entry.answer}
-                            </ReactMarkdown>
-                          </div>
-                          <div className="mt-2 flex items-center justify-between border-t border-line pt-1.5 font-mono text-[10px] tabular-nums text-muted">
-                            <span>{entry.modelName}</span>
-                            <span>{entry.askedAt}</span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                    <div ref={qaEndRef} />
-                  </div>
-                ) : (
-                  <p className="text-xs leading-relaxed text-muted">{t('detail.askEmptyHint')}</p>
-                )}
-
-                {qaError && (
-                  <p className="rounded-lg border border-sem-red/30 bg-sem-red/[0.06] px-2.5 py-1.5 text-xs text-sem-red">
-                    {qaError}
-                  </p>
-                )}
-
-                {/* One-Click Quick AI Deep-Reading Presets */}
-                <div className="flex flex-wrap gap-1.5">
-                  {askPresets.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => submitQuestion(preset.prompt)}
-                      disabled={askMutation.isPending}
-                      title={preset.prompt}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-left text-xs font-medium text-ink transition-colors hover:border-ink/30 hover:bg-elevated disabled:opacity-50 md:min-h-0"
-                    >
-                      <MessageSquareText className="h-3 w-3 shrink-0 text-muted" />
-                      <span>{preset.label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={question}
-                    onChange={(e) => setQuestion(e.target.value)}
-                    disabled={askMutation.isPending}
-                    placeholder={t('detail.askPlaceholder')}
-                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-ink disabled:opacity-60 md:min-h-0"
-                  />
-                  <button
-                    type="submit"
-                    disabled={askMutation.isPending || !question.trim()}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-selected text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-45 md:h-8 md:w-8"
-                    title={t('detail.askSendAria')}
-                    aria-label={t('detail.askSendAria')}
+                {qaHistory.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setQaHistory([])}
+                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
                   >
-                    {askMutation.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </form>
+                    {t('detail.clearChat')}
+                  </Button>
+                )}
               </div>
-            )}
-          </div>
+            </CardHeader>
+
+            <CardContent className="px-5">
+              {!isAdmin ? (
+                <div className="rounded-md border border-border bg-muted/45 p-3.5 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <div className="space-y-2.5">
+                      <p className="leading-relaxed text-muted-foreground">
+                        {isAuthenticated ? t('detail.askAdminOnlyHint') : t('detail.askLoginHint')}
+                      </p>
+                      {!isAuthenticated && (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="xs"
+                          onClick={openLoginModal}
+                          className="px-3"
+                        >
+                          {t('nav.signIn')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {qaHistory.length > 0 ? (
+                    <div className="fathom-scroll max-h-80 space-y-3 overflow-y-auto pr-1">
+                      {qaHistory.map((entry) => (
+                        <div key={entry.id} className="space-y-2">
+                          <div className="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground">
+                            <span className="mr-2 font-mono text-[11px] text-muted-foreground">
+                              {t('detail.qaYou')}
+                            </span>
+                            {entry.question}
+                          </div>
+                          <div className="rounded-md border border-border bg-muted/30 p-3">
+                            <div className="fathom-prose-compact max-w-full overflow-x-auto text-foreground">
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                {entry.answer}
+                              </ReactMarkdown>
+                            </div>
+                            <Separator className="my-2" />
+                            <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-muted-foreground">
+                              <span>{entry.modelName}</span>
+                              <span>{entry.askedAt}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                      <div ref={qaEndRef} />
+                    </div>
+                  ) : (
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {t('detail.askEmptyHint')}
+                    </p>
+                  )}
+
+                  {qaError && (
+                    <p
+                      role="alert"
+                      className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                    >
+                      {qaError}
+                    </p>
+                  )}
+
+                  {/* One-Click Quick AI Deep-Reading Presets */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {askPresets.map((preset) => (
+                      <Button
+                        key={preset.id}
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => submitQuestion(preset.prompt)}
+                        disabled={askMutation.isPending}
+                        title={preset.prompt}
+                        className="min-h-[34px] rounded-full bg-background px-2.5 text-left text-xs font-medium md:min-h-0"
+                      >
+                        <MessageSquareText className="size-3 shrink-0 text-muted-foreground" />
+                        <span>{preset.label}</span>
+                      </Button>
+                    ))}
+                  </div>
+
+                  <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
+                    <Input
+                      type="text"
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      disabled={askMutation.isPending}
+                      placeholder={t('detail.askPlaceholder')}
+                      className="h-9 min-w-0 flex-1 bg-background text-xs md:h-8"
+                    />
+                    <Button
+                      type="submit"
+                      variant="default"
+                      size="icon-sm"
+                      disabled={askMutation.isPending || !question.trim()}
+                      className="size-9 md:size-8"
+                      title={t('detail.askSendAria')}
+                      aria-label={t('detail.askSendAria')}
+                    >
+                      {askMutation.isPending ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Send className="size-3.5" />
+                      )}
+                    </Button>
+                  </form>
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
           {/* Skill & Security Report */}
-          <div className="rounded-card border border-line bg-surface p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold tracking-tight text-ink">
-                {t('detail.securityAuditTitle')}
-              </h2>
-              <SecurityBadge
-                riskLevel={security?.risk_level}
-                hasSkillMd={security?.has_skill_md}
-              />
-            </div>
+          <Card className="gap-3 py-5 shadow-xs">
+            <CardHeader className="block px-5">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                  {t('detail.securityAuditTitle')}
+                </CardTitle>
+                <SecurityBadge
+                  riskLevel={security?.risk_level}
+                  hasSkillMd={security?.has_skill_md}
+                />
+              </div>
+            </CardHeader>
 
-            {security && security.findings.length > 0 ? (
-              <div className="mt-3 space-y-2.5">
-                {security.findings.map((finding, idx) => (
-                  <div
-                    key={`${finding.rule_id}-${idx}`}
-                    className={`rounded-lg border p-3 text-xs ${
-                      finding.severity === 'high'
-                        ? 'border-sem-red/30 bg-sem-red/[0.06]'
-                        : 'border-sem-amber/30 bg-sem-amber/[0.06]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold text-ink">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                      <span>{finding.title}</span>
+            <CardContent className="px-5">
+              {security && security.findings.length > 0 ? (
+                <div className="space-y-2.5">
+                  {security.findings.map((finding, idx) => (
+                    <div
+                      key={`${finding.rule_id}-${idx}`}
+                      className={cn(
+                        'rounded-md border p-3 text-xs',
+                        finding.severity === 'high'
+                          ? 'border-destructive/30 bg-destructive/10'
+                          : 'border-amber-500/30 bg-amber-500/[0.08] dark:border-amber-400/30 dark:bg-amber-400/10',
+                      )}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                        <ShieldAlert
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            finding.severity === 'high'
+                              ? 'text-destructive'
+                              : 'text-amber-700 dark:text-amber-400',
+                          )}
+                        />
+                        <span>{finding.title}</span>
+                      </div>
+                      <p className="mt-1.5 break-all rounded-sm border border-border/60 bg-background/80 px-2 py-1 font-mono text-[11px] text-foreground">
+                        {finding.evidence}
+                      </p>
+                      <p className="mt-1.5 leading-relaxed text-muted-foreground">
+                        {finding.recommendation}
+                      </p>
                     </div>
-                    <p className="mt-1.5 break-all rounded bg-canvas/80 px-2 py-1 font-mono text-[11px] text-ink">
-                      {finding.evidence}
-                    </p>
-                    <p className="mt-1.5 leading-relaxed text-muted">{finding.recommendation}</p>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="mt-3 flex items-start gap-2 rounded-lg border border-sem-green/20 bg-sem-green/[0.05] p-3 text-xs leading-relaxed text-muted">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sem-green" />
-                <span>
-                  {t('detail.securityCleanBefore')}
-                  <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">rm -rf</code>
-                  {t('detail.securityCleanAfter')}
-                </span>
-              </div>
-            )}
-          </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/[0.06] p-3 text-xs leading-relaxed text-muted-foreground dark:border-emerald-400/25 dark:bg-emerald-400/10">
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    {t('detail.securityCleanBefore')}
+                    <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-foreground">
+                      rm -rf
+                    </code>
+                    {t('detail.securityCleanAfter')}
+                  </span>
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
           {/* Personal Markdown Notes */}
-          <div className="rounded-card border border-line bg-surface p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold tracking-tight text-ink">{t('detail.notesTitle')}</h2>
-              {isAuthenticated && savedNotice && (
-                <span className="text-xs font-medium text-sem-green">{t('common.saved')}</span>
-              )}
-            </div>
-            {!isAuthenticated ? (
-              <div className="mt-3 rounded-lg border border-line bg-elevated p-3.5 text-xs">
-                <p className="leading-relaxed text-muted">{t('detail.notesGuestPrompt')}</p>
-                <button
-                  type="button"
-                  onClick={openLoginModal}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  <span>{t('nav.signIn')}</span>
-                </button>
+          <Card className="gap-3 py-5 shadow-xs">
+            <CardHeader className="block px-5">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                  {t('detail.notesTitle')}
+                </CardTitle>
+                {isAuthenticated && savedNotice && (
+                  <Badge variant="success" className="h-5 px-1.5 py-0 text-[11px]">
+                    {t('common.saved')}
+                  </Badge>
+                )}
               </div>
-            ) : (
-              <>
-                <textarea
-                  rows={5}
-                  value={noteDraft}
-                  onChange={(e) => setNoteDraft(e.target.value)}
-                  placeholder={t('detail.notesPlaceholderAdmin')}
-                  className="mt-2.5 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs leading-relaxed text-ink outline-none focus:border-ink"
-                />
-                <div className="mt-2.5 flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted">{t('detail.notesExportHint')}</span>
-                  <button
+            </CardHeader>
+
+            <CardContent className="px-5">
+              {!isAuthenticated ? (
+                <div className="rounded-md border border-border bg-muted/45 p-3.5 text-xs">
+                  <p className="leading-relaxed text-muted-foreground">
+                    {t('detail.notesGuestPrompt')}
+                  </p>
+                  <Button
                     type="button"
-                    onClick={() =>
-                      requireAuth(() =>
-                        noteMutation.mutate({
-                          noteMarkdown: noteDraft,
-                          isBookmarked: item.note.isBookmarked || noteDraft.trim().length > 0,
-                        })
-                      )
-                    }
-                    disabled={noteMutation.isPending}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                    variant="default"
+                    size="xs"
+                    onClick={openLoginModal}
+                    className="mt-2.5 gap-1.5 px-3"
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>{noteMutation.isPending ? t('common.saving') : t('detail.saveNote')}</span>
-                  </button>
+                    <LogIn className="size-3.5" />
+                    <span>{t('nav.signIn')}</span>
+                  </Button>
                 </div>
-              </>
-            )}
-          </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <Textarea
+                    rows={5}
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    placeholder={t('detail.notesPlaceholderAdmin')}
+                    className="bg-background font-mono text-xs leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">
+                      {t('detail.notesExportHint')}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      onClick={() =>
+                        requireAuth(() =>
+                          noteMutation.mutate({
+                            noteMarkdown: noteDraft,
+                            isBookmarked: item.note.isBookmarked || noteDraft.trim().length > 0,
+                          }),
+                        )
+                      }
+                      disabled={noteMutation.isPending}
+                    >
+                      <Save className="size-3.5" />
+                      <span>
+                        {noteMutation.isPending ? t('common.saving') : t('detail.saveNote')}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </aside>
       </div>
     </div>

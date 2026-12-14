@@ -21,9 +21,26 @@ import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime, formatRelativeDate } from '../lib/packs';
+import { cn } from '../lib/utils';
 import type { DigestItem, WebhookItem, WebhookProvider, WebhookTestResult } from '../types';
 import { ScoreDial, VerdictBadge } from '../components/Badges';
 import { FathomMascot } from '../components/FathomMascot';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+  Separator,
+  Skeleton,
+  Switch,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+} from '../components/ui';
 
 const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
   feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
@@ -31,6 +48,9 @@ const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
   discord: 'https://discord.com/api/webhooks/...',
   generic: 'https://example.com/webhooks/fathom',
 };
+
+const SELECT_CLASS =
+  'flex h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30';
 
 export function DigestPage() {
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
@@ -72,10 +92,7 @@ export function DigestPage() {
     retry: 1,
   });
 
-  const {
-    data: webhooks = [],
-    isLoading: webhooksLoading,
-  } = useQuery({
+  const { data: webhooks = [], isLoading: webhooksLoading } = useQuery({
     queryKey: ['webhooks'],
     queryFn: api.listWebhooks,
     enabled: isAdmin,
@@ -105,7 +122,7 @@ export function DigestPage() {
       setDigestNotice(
         alsoPush
           ? t('digest.generatedAndPushed', { title: created.title })
-          : t('digest.generatedOnly', { title: created.title })
+          : t('digest.generatedOnly', { title: created.title }),
       );
     },
   });
@@ -183,90 +200,84 @@ export function DigestPage() {
       {/* Page Header & Admin Digest Generator Toolbar */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-ink">{t('digest.title')}</h2>
-          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted sm:text-sm">
+          <h2 className="text-xl font-bold tracking-tight text-foreground">{t('digest.title')}</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted-foreground sm:text-sm">
             {t('digest.subtitle')}
           </p>
         </div>
 
         {/* Admin Toolbar */}
         {isAdmin && (
-          <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-rail p-2">
-            <div
-              className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs font-medium"
-              role="group"
-              aria-label={t('digest.windowAria')}
+          <Card className="flex-row flex-wrap items-center gap-3 bg-muted/35 p-2 shadow-xs">
+            <Tabs
+              value={String(hours)}
+              onValueChange={(val) => setHours(val === '168' ? 168 : 24)}
             >
-              <button
-                type="button"
-                onClick={() => setHours(24)}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  hours === 24 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
-                }`}
-              >
-                {t('digest.window24h')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setHours(168)}
-                className={`rounded-md px-2.5 py-1 transition-colors ${
-                  hours === 168 ? 'bg-selected text-selected-ink' : 'text-muted hover:text-ink'
-                }`}
-              >
-                {t('digest.window7d')}
-              </button>
-            </div>
+              <TabsList className="h-8" aria-label={t('digest.windowAria')}>
+                <TabsTrigger value="24" className="px-2.5 text-xs">
+                  {t('digest.window24h')}
+                </TabsTrigger>
+                <TabsTrigger value="168" className="px-2.5 text-xs">
+                  {t('digest.window7d')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
 
-            <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted hover:text-ink">
-              <input
-                type="checkbox"
-                checked={alsoPush}
-                onChange={(e) => setAlsoPush(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-line accent-ink"
-              />
+            <label className="inline-flex cursor-pointer items-center gap-2 px-1 text-xs text-muted-foreground hover:text-foreground">
+              <Switch checked={alsoPush} onCheckedChange={setAlsoPush} />
               <span>{t('digest.alsoPush')}</span>
             </label>
 
-            <button
+            <Button
               type="button"
+              variant="default"
+              size="sm"
               onClick={() => requireAdmin(() => generateMutation.mutate())}
               disabled={generateMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-selected px-3.5 py-1.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="px-3.5"
             >
               {generateMutation.isPending ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                   <span>{t('digest.generating')}</span>
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="size-3.5" />
                   <span>{t('digest.generateNow')}</span>
                 </>
               )}
-            </button>
-          </div>
+            </Button>
+          </Card>
         )}
       </div>
 
       {/* Generation Feedback */}
       {digestNotice && (
-        <div className="flex items-center justify-between gap-2 rounded-card border border-line bg-elevated px-4 py-2.5 text-xs text-ink">
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-4 py-2.5 text-xs text-foreground"
+        >
           <span className="font-medium">{digestNotice}</span>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => setDigestNotice(null)}
-            className="text-muted hover:text-ink"
+            className="size-6 text-muted-foreground hover:text-foreground"
             aria-label={t('common.dismiss')}
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            <X className="size-3.5" />
+          </Button>
         </div>
       )}
 
       {generateMutation.error && (
-        <div className="flex items-center gap-2 rounded-card border border-sem-red/30 bg-sem-red/[0.06] px-4 py-2.5 text-xs text-sem-red">
-          <AlertCircle className="h-4 w-4 shrink-0" />
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          <AlertCircle className="size-4 shrink-0" />
           <span>
             {generateMutation.error instanceof Error
               ? generateMutation.error.message
@@ -278,68 +289,90 @@ export function DigestPage() {
       {/* Main Grid: Digest Viewer + Notifications Panel */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         {/* Left Column: Historical Digests & Editorial Viewer */}
-        <section className="space-y-4">
+        <section className="min-w-0 space-y-4">
           {digestsLoading ? (
             <div className="space-y-3">
-              <div className="h-12 animate-pulse rounded-card border border-line bg-surface" />
-              <div className="h-80 animate-pulse rounded-card border border-line bg-surface" />
+              <div className="flex gap-2">
+                <Skeleton className="h-12 w-36 rounded-lg" />
+                <Skeleton className="h-12 w-36 rounded-lg" />
+              </div>
+              <Card className="gap-4 p-6 shadow-xs">
+                <div className="flex gap-2">
+                  <Skeleton className="h-5 w-24" />
+                  <Skeleton className="h-5 w-28" />
+                </div>
+                <Skeleton className="h-6 w-3/4" />
+                <Separator />
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-11/12" />
+                  <Skeleton className="h-4 w-4/5" />
+                </div>
+              </Card>
             </div>
           ) : digestsError ? (
-            <div className="rounded-card border border-sem-red/30 bg-sem-red/[0.06] p-4 text-sm text-sem-red">
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
+            >
               {t('digest.loadError')}
             </div>
           ) : digests.length === 0 ? (
-            <div className="rounded-card border border-line bg-surface p-10 text-center">
+            <Card className="gap-0 p-10 text-center shadow-xs">
               <FathomMascot variant="reading" size="md" className="mx-auto" />
-              <h2 className="mt-4 text-base font-bold tracking-tight text-ink">
+              <h2 className="mt-4 text-base font-semibold tracking-tight text-foreground">
                 {t('digest.emptyTitle')}
               </h2>
-              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted">
+              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
                 {t('digest.emptyDesc')}
               </p>
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => requireAdmin(() => generateMutation.mutate())}
-                  disabled={generateMutation.isPending}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-selected px-4 py-2 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>{t('digest.generateFirst')}</span>
-                </button>
+                <div className="mt-4">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    onClick={() => requireAdmin(() => generateMutation.mutate())}
+                    disabled={generateMutation.isPending}
+                    className="px-4"
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>{t('digest.generateFirst')}</span>
+                  </Button>
+                </div>
               )}
-            </div>
+            </Card>
           ) : (
             <>
               {/* Historical Digest Selector */}
               {digests.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                <div className="fathom-scroll flex items-center gap-2 overflow-x-auto pb-1">
                   {digests.map((digest) => {
                     const active = activeDigest?.id === digest.id;
                     return (
-                      <button
+                      <Button
                         key={digest.id}
                         type="button"
+                        variant={active ? 'default' : 'outline'}
                         onClick={() => setSelectedDigestId(digest.id)}
-                        className={`flex shrink-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                          active
-                            ? 'border-selected bg-selected text-selected-ink'
-                            : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-                        }`}
+                        className={cn(
+                          'h-auto shrink-0 items-center justify-start gap-2.5 px-3 py-2 text-left text-xs',
+                          !active && 'bg-card text-muted-foreground hover:text-foreground',
+                        )}
                       >
-                        <Calendar className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                        <Calendar className="size-3.5 shrink-0 opacity-75" />
                         <div>
                           <div className="font-mono font-semibold tabular-nums">
                             {digest.digestDate}
                           </div>
-                          <div className="text-[11px] opacity-80">
+                          <div className="text-[11px] font-normal opacity-80">
                             {t('digest.historyMeta', {
                               items: digest.itemCount,
                               mustRead: digest.mustReadCount,
                             })}
                           </div>
                         </div>
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -347,39 +380,41 @@ export function DigestPage() {
 
               {/* Active Editorial Digest Card */}
               {activeDigest && (
-                <article className="rounded-card border border-line bg-surface p-5 sm:p-6">
-                  <div className="border-b border-line pb-4">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs tabular-nums text-muted">
-                      <span className="inline-flex items-center gap-1 rounded border border-line bg-elevated px-2 py-0.5 text-ink">
-                        <Calendar className="h-3 w-3" />
+                <Card className="min-w-0 gap-0 p-5 shadow-xs sm:p-6">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums text-muted-foreground">
+                      <Badge variant="outline" className="bg-muted/40 font-mono text-foreground">
+                        <Calendar className="size-3" />
                         {activeDigest.digestDate}
-                      </span>
+                      </Badge>
                       <span>{t('digest.signalsReviewed', { count: activeDigest.itemCount })}</span>
-                      <span className="text-sem-green">
+                      <Badge variant="success" className="h-5 px-1.5 py-0 font-mono text-[11px]">
                         {t('digest.mustReadCount', { count: activeDigest.mustReadCount })}
-                      </span>
+                      </Badge>
                       {activeDigest.pushedAt && (
-                        <span className="inline-flex items-center gap-1 text-sem-green">
-                          <Bell className="h-3 w-3" />
+                        <Badge variant="success" className="h-5 px-1.5 py-0 font-mono text-[11px]">
+                          <Bell className="size-3" />
                           {t('digest.pushedAt', {
                             time: formatRelativeDate(activeDigest.pushedAt, locale),
                           })}
-                        </span>
+                        </Badge>
                       )}
                     </div>
 
-                    <h2 className="mt-3 text-xl font-bold tracking-tight text-ink">
+                    <h2 className="mt-3 text-xl font-bold tracking-tight text-foreground">
                       {activeDigest.title}
                     </h2>
-                    <p className="mt-1 font-mono text-xs tabular-nums text-muted">
+                    <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
                       {t('digest.generatedAt', {
                         time: formatDateTime(activeDigest.createdAt, locale),
                       })}
                     </p>
                   </div>
 
+                  <Separator className="my-5" />
+
                   {/* Rendered Summary Markdown */}
-                  <div className="fathom-prose mt-5 text-ink">
+                  <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
                       {activeDigest.summaryMarkdown || t('digest.noSummary')}
                     </ReactMarkdown>
@@ -387,15 +422,16 @@ export function DigestPage() {
 
                   {/* Top Signals Cards */}
                   {activeDigest.topItems && activeDigest.topItems.length > 0 && (
-                    <div className="mt-6 border-t border-line pt-5">
-                      <h3 className="text-sm font-bold tracking-tight text-ink">
+                    <div className="mt-6">
+                      <Separator className="mb-5" />
+                      <h3 className="text-sm font-semibold tracking-tight text-foreground">
                         {t('digest.topSignalsHeading')}
                       </h3>
                       <div className="mt-3 space-y-2.5">
                         {activeDigest.topItems.map((top) => (
-                          <div
+                          <Card
                             key={`${activeDigest.id}-${top.itemId}`}
-                            className="flex items-start gap-3.5 rounded-card border border-line bg-rail p-3.5 transition-colors hover:border-ink/25"
+                            className="flex-row items-start gap-3.5 bg-muted/35 p-3.5 shadow-none transition-colors hover:border-foreground/25"
                           >
                             <ScoreDial score={top.score} />
                             <div className="min-w-0 flex-1 space-y-1.5">
@@ -406,30 +442,32 @@ export function DigestPage() {
                                     href={top.canonicalUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink"
+                                    className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
                                     title={t('digest.openOriginalTitle')}
                                   >
                                     <span>{t('digest.sourceLink')}</span>
-                                    <ExternalLink className="h-3 w-3" />
+                                    <ExternalLink className="size-3" />
                                   </a>
                                 )}
                               </div>
                               <Link
                                 to={`/items/${top.itemId}`}
-                                className="fathom-link block text-sm font-semibold leading-snug text-ink"
+                                className="fathom-link block text-sm font-semibold leading-snug text-foreground"
                               >
                                 {top.title}
                               </Link>
                               {top.oneLiner && (
-                                <p className="text-xs leading-relaxed text-muted">{top.oneLiner}</p>
+                                <p className="text-xs leading-relaxed text-muted-foreground">
+                                  {top.oneLiner}
+                                </p>
                               )}
                             </div>
-                          </div>
+                          </Card>
                         ))}
                       </div>
                     </div>
                   )}
-                </article>
+                </Card>
               )}
             </>
           )}
@@ -437,302 +475,317 @@ export function DigestPage() {
 
         {/* Right Column: Notifications / Webhook Delivery Panel */}
         <aside className="space-y-4">
-          <div className="rounded-card border border-line bg-surface p-5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-ink" />
-                <h2 className="text-sm font-bold tracking-tight text-ink">
-                  {t('digest.webhookTitle')}
-                </h2>
-              </div>
+          <Card className="gap-3 py-5 shadow-xs">
+            <CardHeader className="block px-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bell className="size-4 text-foreground" />
+                  <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                    {t('digest.webhookTitle')}
+                  </CardTitle>
+                </div>
 
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setAddWebhookOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated"
-                >
-                  {addWebhookOpen ? (
-                    <>
-                      <X className="h-3.5 w-3.5" />
-                      <span>{t('common.close')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>{t('common.add')}</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-
-            <p className="mt-1.5 text-xs leading-relaxed text-muted">{t('digest.webhookDesc')}</p>
-
-            {!isAdmin ? (
-              <div className="mt-4 rounded-lg border border-line bg-elevated p-3.5 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
-                  <div className="space-y-2.5">
-                    <p className="leading-relaxed text-muted">
-                      {isAuthenticated
-                        ? t('digest.webhookAdminOnlyHint')
-                        : t('digest.webhookLoginHint')}
-                    </p>
-                    {!isAuthenticated && (
-                      <button
-                        type="button"
-                        onClick={openLoginModal}
-                        className="inline-flex items-center rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90"
-                      >
-                        {t('nav.signIn')}
-                      </button>
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setAddWebhookOpen((v) => !v)}
+                  >
+                    {addWebhookOpen ? (
+                      <>
+                        <X className="size-3.5" />
+                        <span>{t('common.close')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="size-3.5" />
+                        <span>{t('common.add')}</span>
+                      </>
                     )}
+                  </Button>
+                )}
+              </div>
+              <CardDescription className="mt-1.5 text-xs leading-relaxed">
+                {t('digest.webhookDesc')}
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="px-5">
+              {!isAdmin ? (
+                <div className="rounded-md border border-border bg-muted/45 p-3.5 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <div className="space-y-2.5">
+                      <p className="leading-relaxed text-muted-foreground">
+                        {isAuthenticated
+                          ? t('digest.webhookAdminOnlyHint')
+                          : t('digest.webhookLoginHint')}
+                      </p>
+                      {!isAuthenticated && (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="xs"
+                          onClick={openLoginModal}
+                          className="px-3"
+                        >
+                          {t('nav.signIn')}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="mt-4 space-y-3">
-                {/* Add Notification Channel Form */}
-                {addWebhookOpen && (
-                  <form
-                    onSubmit={handleAddWebhook}
-                    className="space-y-3 rounded-lg border border-line bg-elevated p-3.5"
-                  >
-                    <div>
-                      <label className="block text-xs font-medium text-muted">
-                        {t('digest.webhookNameLabel')}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={whName}
-                        onChange={(e) => setWhName(e.target.value)}
-                        placeholder={t('digest.webhookNamePlaceholder')}
-                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-ink"
-                      />
-                    </div>
+              ) : (
+                <div className="space-y-3">
+                  {/* Add Notification Channel Form */}
+                  {addWebhookOpen && (
+                    <form
+                      onSubmit={handleAddWebhook}
+                      className="space-y-3 rounded-md border border-border bg-muted/40 p-3.5"
+                    >
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-foreground">
+                          {t('digest.webhookNameLabel')}
+                        </label>
+                        <Input
+                          type="text"
+                          required
+                          value={whName}
+                          onChange={(e) => setWhName(e.target.value)}
+                          placeholder={t('digest.webhookNamePlaceholder')}
+                          className="h-8 bg-background text-xs"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-medium text-muted">
-                        {t('digest.webhookProviderLabel')}
-                      </label>
-                      <select
-                        value={whProvider}
-                        onChange={(e) => setWhProvider(e.target.value as WebhookProvider)}
-                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-ink"
-                      >
-                        <option value="feishu">{t('digest.provider.feishu')}</option>
-                        <option value="slack">{t('digest.provider.slack')}</option>
-                        <option value="discord">{t('digest.provider.discord')}</option>
-                        <option value="generic">{t('digest.provider.genericOption')}</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-muted">
-                        {t('digest.webhookUrlLabel')}
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={whUrl}
-                        onChange={(e) => setWhUrl(e.target.value)}
-                        placeholder={PROVIDER_PLACEHOLDERS[whProvider]}
-                        className="mt-1 w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-ink"
-                      />
-                    </div>
-
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted">
-                      <input
-                        type="checkbox"
-                        checked={whEnabled}
-                        onChange={(e) => setWhEnabled(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-line accent-ink"
-                      />
-                      <span>{t('digest.webhookEnabledLabel')}</span>
-                    </label>
-
-                    {saveWebhookMutation.error && (
-                      <p className="text-xs text-sem-red">
-                        {saveWebhookMutation.error instanceof Error
-                          ? saveWebhookMutation.error.message
-                          : t('digest.webhookSaveFailed')}
-                      </p>
-                    )}
-
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setAddWebhookOpen(false)}
-                        className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-muted hover:text-ink"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={saveWebhookMutation.isPending}
-                        className="rounded-lg bg-selected px-3 py-1 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
-                      >
-                        {saveWebhookMutation.isPending
-                          ? t('common.saving')
-                          : t('digest.webhookSaveBtn')}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* Configured Webhooks List */}
-                {webhooksLoading ? (
-                  <div className="h-24 animate-pulse rounded-lg border border-line bg-canvas" />
-                ) : webhooks.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-line bg-canvas p-4 text-center text-xs leading-relaxed text-muted">
-                    {t('digest.webhookEmptyBefore')}
-                    <strong className="text-ink">{t('common.add')}</strong>
-                    {t('digest.webhookEmptyAfter')}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {webhooks.map((wh: WebhookItem) => {
-                      const testRes = testResults[wh.id];
-                      const isTesting = testingId === wh.id;
-
-                      return (
-                        <div
-                          key={wh.id}
-                          className="rounded-lg border border-line bg-canvas p-3.5 text-xs"
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-foreground">
+                          {t('digest.webhookProviderLabel')}
+                        </label>
+                        <select
+                          value={whProvider}
+                          onChange={(e) => setWhProvider(e.target.value as WebhookProvider)}
+                          className={SELECT_CLASS}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded border border-line bg-elevated px-1.5 py-0.5 text-[11px] font-medium text-ink">
-                                  {getProviderLabel(wh.provider)}
-                                </span>
-                                <span className="truncate font-semibold text-ink">{wh.name}</span>
+                          <option value="feishu" className="bg-popover text-popover-foreground">
+                            {t('digest.provider.feishu')}
+                          </option>
+                          <option value="slack" className="bg-popover text-popover-foreground">
+                            {t('digest.provider.slack')}
+                          </option>
+                          <option value="discord" className="bg-popover text-popover-foreground">
+                            {t('digest.provider.discord')}
+                          </option>
+                          <option value="generic" className="bg-popover text-popover-foreground">
+                            {t('digest.provider.genericOption')}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-foreground">
+                          {t('digest.webhookUrlLabel')}
+                        </label>
+                        <Input
+                          type="url"
+                          required
+                          value={whUrl}
+                          onChange={(e) => setWhUrl(e.target.value)}
+                          placeholder={PROVIDER_PLACEHOLDERS[whProvider]}
+                          className="h-8 bg-background font-mono text-[11px]"
+                        />
+                      </div>
+
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground hover:text-foreground">
+                        <Switch checked={whEnabled} onCheckedChange={setWhEnabled} />
+                        <span>{t('digest.webhookEnabledLabel')}</span>
+                      </label>
+
+                      {saveWebhookMutation.error && (
+                        <p role="alert" className="text-xs text-destructive">
+                          {saveWebhookMutation.error instanceof Error
+                            ? saveWebhookMutation.error.message
+                            : t('digest.webhookSaveFailed')}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setAddWebhookOpen(false)}
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="default"
+                          size="xs"
+                          disabled={saveWebhookMutation.isPending}
+                          className="px-3"
+                        >
+                          {saveWebhookMutation.isPending
+                            ? t('common.saving')
+                            : t('digest.webhookSaveBtn')}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Configured Webhooks List */}
+                  {webhooksLoading ? (
+                    <Skeleton className="h-24 w-full rounded-md" />
+                  ) : webhooks.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-border bg-muted/25 p-4 text-center text-xs leading-relaxed text-muted-foreground">
+                      {t('digest.webhookEmptyBefore')}
+                      <strong className="text-foreground">{t('common.add')}</strong>
+                      {t('digest.webhookEmptyAfter')}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {webhooks.map((wh: WebhookItem) => {
+                        const testRes = testResults[wh.id];
+                        const isTesting = testingId === wh.id;
+
+                        return (
+                          <div
+                            key={wh.id}
+                            className="rounded-md border border-border bg-muted/30 p-3.5 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge
+                                    variant="secondary"
+                                    className="h-5 border-border/60 px-1.5 py-0 text-[11px]"
+                                  >
+                                    {getProviderLabel(wh.provider)}
+                                  </Badge>
+                                  <span className="truncate font-semibold text-foreground">
+                                    {wh.name}
+                                  </span>
+                                </div>
+                                <p
+                                  className="mt-1 truncate font-mono text-[11px] text-muted-foreground"
+                                  title={wh.webhookUrl}
+                                >
+                                  {wh.webhookUrl}
+                                </p>
                               </div>
-                              <p
-                                className="mt-1 truncate font-mono text-[11px] text-muted"
-                                title={wh.webhookUrl}
-                              >
-                                {wh.webhookUrl}
-                              </p>
-                            </div>
 
-                            {/* Enable/Disable Switch */}
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={wh.enabled}
-                              onClick={() =>
-                                saveWebhookMutation.mutate({
-                                  id: wh.id,
-                                  name: wh.name,
-                                  provider: wh.provider,
-                                  webhookUrl: wh.webhookUrl,
-                                  enabled: !wh.enabled,
-                                })
-                              }
-                              title={
-                                wh.enabled
-                                  ? t('digest.webhookDisableTitle')
-                                  : t('digest.webhookEnableTitle')
-                              }
-                              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                                wh.enabled ? 'bg-selected' : 'bg-line'
-                              }`}
-                            >
-                              <span
-                                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface transition ${
-                                  wh.enabled ? 'translate-x-4' : 'translate-x-0'
-                                }`}
+                              {/* Enable/Disable Switch */}
+                              <Switch
+                                checked={wh.enabled}
+                                onCheckedChange={(checked) =>
+                                  saveWebhookMutation.mutate({
+                                    id: wh.id,
+                                    name: wh.name,
+                                    provider: wh.provider,
+                                    webhookUrl: wh.webhookUrl,
+                                    enabled: checked,
+                                  })
+                                }
+                                title={
+                                  wh.enabled
+                                    ? t('digest.webhookDisableTitle')
+                                    : t('digest.webhookEnableTitle')
+                                }
+                                aria-label={wh.name}
                               />
-                            </button>
-                          </div>
-
-                          {/* Last Push Metadata */}
-                          {(wh.lastPushedAt || wh.lastError) && (
-                            <div className="mt-2.5 border-t border-line pt-2 text-[11px]">
-                              {wh.lastError ? (
-                                <p className="flex items-start gap-1 text-sem-red">
-                                  <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
-                                  <span className="break-words">{wh.lastError}</span>
-                                </p>
-                              ) : (
-                                <p className="font-mono tabular-nums text-muted">
-                                  {t('digest.lastPush', {
-                                    time: wh.lastPushedAt
-                                      ? formatRelativeDate(wh.lastPushedAt, locale) ||
-                                        formatDateTime(wh.lastPushedAt, locale)
-                                      : t('common.never'),
-                                  })}
-                                  {wh.lastStatus ? ` (${wh.lastStatus})` : ''}
-                                </p>
-                              )}
                             </div>
-                          )}
 
-                          {/* Inline Test Push Feedback */}
-                          {testRes && (
-                            <div
-                              className={`mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] ${
-                                testRes.ok
-                                  ? 'border-sem-green/30 bg-sem-green/[0.06] text-sem-green'
-                                  : 'border-sem-red/30 bg-sem-red/[0.06] text-sem-red'
-                              }`}
-                            >
-                              {testRes.ok ? (
-                                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                              ) : (
-                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                              )}
-                              <span className="break-words">
-                                {testRes.statusCode > 0 ? `[${testRes.statusCode}] ` : ''}
-                                {testRes.message ||
-                                  (testRes.ok ? t('digest.testPushOk') : t('digest.testPushFail'))}
-                              </span>
+                            {/* Last Push Metadata */}
+                            {(wh.lastPushedAt || wh.lastError) && (
+                              <div className="mt-2.5 border-t border-border pt-2 text-[11px]">
+                                {wh.lastError ? (
+                                  <p className="flex items-start gap-1 text-destructive">
+                                    <AlertCircle className="mt-0.5 size-3 shrink-0" />
+                                    <span className="break-words">{wh.lastError}</span>
+                                  </p>
+                                ) : (
+                                  <p className="font-mono tabular-nums text-muted-foreground">
+                                    {t('digest.lastPush', {
+                                      time: wh.lastPushedAt
+                                        ? formatRelativeDate(wh.lastPushedAt, locale) ||
+                                          formatDateTime(wh.lastPushedAt, locale)
+                                        : t('common.never'),
+                                    })}
+                                    {wh.lastStatus ? ` (${wh.lastStatus})` : ''}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Inline Test Push Feedback */}
+                            {testRes && (
+                              <div
+                                role="status"
+                                className={cn(
+                                  'mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px]',
+                                  testRes.ok
+                                    ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
+                                    : 'border-destructive/30 bg-destructive/10 text-destructive',
+                                )}
+                              >
+                                {testRes.ok ? (
+                                  <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
+                                ) : (
+                                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                                )}
+                                <span className="break-words">
+                                  {testRes.statusCode > 0 ? `[${testRes.statusCode}] ` : ''}
+                                  {testRes.message ||
+                                    (testRes.ok ? t('digest.testPushOk') : t('digest.testPushFail'))}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Action Buttons */}
+                            <div className="mt-3 flex items-center justify-between gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() => testWebhookMutation.mutate(wh.id)}
+                                disabled={isTesting}
+                                className="bg-background"
+                              >
+                                {isTesting ? (
+                                  <>
+                                    <Loader2 className="size-3 animate-spin" />
+                                    <span>{t('digest.sendingTest')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Send className="size-3" />
+                                    <span>{t('digest.sendTest')}</span>
+                                  </>
+                                )}
+                              </Button>
+
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon-sm"
+                                onClick={() => deleteWebhookMutation.mutate(wh.id)}
+                                disabled={deleteWebhookMutation.isPending}
+                                className="size-7 bg-background text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                                title={t('digest.deleteWebhookTitle')}
+                                aria-label={t('digest.deleteWebhookAria', { name: wh.name })}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
                             </div>
-                          )}
-
-                          {/* Action Buttons */}
-                          <div className="mt-3 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => testWebhookMutation.mutate(wh.id)}
-                              disabled={isTesting}
-                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
-                            >
-                              {isTesting ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  <span>{t('digest.sendingTest')}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Send className="h-3 w-3" />
-                                  <span>{t('digest.sendTest')}</span>
-                                </>
-                              )}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => deleteWebhookMutation.mutate(wh.id)}
-                              disabled={deleteWebhookMutation.isPending}
-                              className="rounded-lg border border-line bg-surface p-1.5 text-muted hover:bg-elevated hover:text-sem-red disabled:opacity-50"
-                              title={t('digest.deleteWebhookTitle')}
-                              aria-label={t('digest.deleteWebhookAria', { name: wh.name })}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </aside>
       </div>
     </div>
