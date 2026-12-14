@@ -8,7 +8,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Circle,
   ExternalLink,
   EyeOff,
@@ -18,7 +17,7 @@ import {
   Layers,
   Loader2,
   Newspaper,
-  RefreshCw,
+  RotateCcw,
   Rss,
   Search,
   SlidersHorizontal,
@@ -31,7 +30,6 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import {
   formatDateTime,
-  formatMonthDay,
   formatRelativeDate,
   formatShortDate,
 } from '../lib/packs';
@@ -75,7 +73,6 @@ import {
   TabsTrigger,
 } from '../components/ui';
 
-const PULSE_COLLAPSED_KEY = 'fathom_pulse_collapsed';
 const HIDE_SKIP_STORAGE_KEY = 'fathom_hide_skip';
 const GROUP_RELEASES_STORAGE_KEY = 'fathom_group_releases';
 const FEED_DAYS_STORAGE_KEY = 'fathom_feed_days_v2';
@@ -132,7 +129,7 @@ export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, loginModalOpen } = useAuth();
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const {
     viewMode,
@@ -142,8 +139,6 @@ export function RadarFeedPage() {
     setSearch,
     searchInputRef,
     ingestOpen,
-    triggerFetchNow,
-    isFetchingNow,
     setBannerMessage,
   } = useWorkbench();
 
@@ -175,21 +170,41 @@ export function RadarFeedPage() {
       return true;
     }
   });
-  const [pulseCollapsed, setPulseCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(PULSE_COLLAPSED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [rssCopied, setRssCopied] = useState(false);
   const rssCopyTimerRef = useRef<number | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const itemRefs = useRef<Map<number, HTMLElement>>(new Map());
+
+  // Close filter popover on outside click or Escape
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        filterPopoverRef.current &&
+        e.target instanceof Node &&
+        !filterPopoverRef.current.contains(e.target)
+      ) {
+        setFiltersOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [filtersOpen]);
 
   useEffect(() => {
     return () => {
@@ -230,14 +245,6 @@ export function RadarFeedPage() {
     }
   }, [groupReleases]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(PULSE_COLLAPSED_KEY, String(pulseCollapsed));
-    } catch {
-      // ignore
-    }
-  }, [pulseCollapsed]);
-
   const effectiveExcludeSkip = hideSkip && verdict !== 'skip';
 
   const { data: stats } = useQuery({
@@ -251,14 +258,6 @@ export function RadarFeedPage() {
     queryKey: ['stats', 'tags', 7, 10],
     queryFn: () => api.getTrendingTags({ days: 7, limit: 10 }),
     staleTime: 60_000,
-    retry: 1,
-  });
-
-  // Top must-read item for the Compact Signal Pulse Strip
-  const { data: featuredCandidates = [] } = useQuery({
-    queryKey: ['items', 'hero-featured'],
-    queryFn: () => api.listItems({ verdict: 'must_read', limit: 10, offset: 0 }),
-    staleTime: 30_000,
     retry: 1,
   });
 
@@ -328,13 +327,6 @@ export function RadarFeedPage() {
     () => groupSignalItems(items, groupReleases),
     [items, groupReleases],
   );
-
-  const featuredItem = useMemo<ItemCard | null>(() => {
-    const unreadMustRead = featuredCandidates.find((i) => !i.note.isRead);
-    if (unreadMustRead) return unreadMustRead;
-    if (featuredCandidates.length > 0) return featuredCandidates[0];
-    return items[0] ?? null;
-  }, [featuredCandidates, items]);
 
   // Clamp selection cleanly when list or filters change; default to 0 in split mode so right pane is alive
   useEffect(() => {
@@ -622,16 +614,29 @@ export function RadarFeedPage() {
     unreadOnly ||
     search.trim().length > 0;
 
-  const activeSecondaryFilterCount =
+  const activePopoverFilterCount =
     (contentType !== 'all' ? 1 : 0) +
     (verdict !== 'all' ? 1 : 0) +
     (riskLevel !== 'all' ? 1 : 0) +
     (!hideSkip && verdict !== 'skip' ? 1 : 0) +
     (!groupReleases ? 1 : 0);
 
+  const resetPopoverFilters = () => {
+    setContentType('all');
+    setRiskLevel('all');
+    setHideSkip(true);
+    setGroupReleases(true);
+    const params = new URLSearchParams(searchParams);
+    params.delete('verdict');
+    params.delete('tag');
+    setSearchParams(params);
+  };
+
   const resetFilters = () => {
     setContentType('all');
     setRiskLevel('all');
+    setHideSkip(true);
+    setGroupReleases(true);
     setUnreadOnly(false);
     setSearch('');
     const params = new URLSearchParams(searchParams);
@@ -673,195 +678,14 @@ export function RadarFeedPage() {
 
   const isSplitMode = viewMode === 'split';
   const foldedCount = items.length - displaySignals.length;
+  const showTagsOrChipsStrip =
+    trendingTags.length > 0 || Boolean(activeTag) || activePopoverFilterCount > 0;
 
-  // Shared Compact Collapsible Signal Pulse Strip
-  const pulseStripContent = (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        {/* Left: Crisp tabular-nums counters */}
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-          <div className="inline-flex items-center gap-1.5">
-            <span className="text-muted-foreground">{t('hero.todayLabel')}</span>
-            <span className="font-mono font-semibold tabular-nums text-foreground">
-              {todayItems}
-            </span>
-          </div>
-          {isAuthenticated && (
-            <>
-              <Separator orientation="vertical" className="h-3.5" />
-              <button
-                type="button"
-                onClick={() => setUnreadOnly(true)}
-                className="inline-flex items-center gap-1.5 rounded-sm transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              >
-                <span className="text-muted-foreground">{t('hero.unreadLabel')}</span>
-                <span className="font-mono font-semibold tabular-nums text-foreground">
-                  {unreadCount}
-                </span>
-              </button>
-            </>
-          )}
-          <Separator orientation="vertical" className="h-3.5" />
-          <button
-            type="button"
-            onClick={() => {
-              setVerdictFilter('must_read');
-              if (isAuthenticated && mustReadUnread > 0) setUnreadOnly(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-sm transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <span className="text-muted-foreground">{t('hero.mustReadLabel')}</span>
-            <Badge
-              variant="success"
-              className="h-5 px-1.5 py-0 font-mono text-[11px] font-semibold leading-none tabular-nums"
-            >
-              {mustReadUnread}
-            </Badge>
-          </button>
-        </div>
-
-        {/* Middle: Spotlight Must-Read Headline (hidden when collapsed) */}
-        {!pulseCollapsed && featuredItem && (
-          <div className="hidden min-w-0 flex-1 items-center gap-2 lg:flex">
-            <Badge variant="success" className="h-5 shrink-0 px-1.5 py-0 text-[11px] leading-none">
-              {t('hero.featuredLabel')}
-            </Badge>
-            <Link
-              to={`/items/${featuredItem.id}`}
-              className="fathom-link min-w-0 truncate text-xs font-medium text-foreground"
-            >
-              {featuredItem.title}
-            </Link>
-            <time
-              dateTime={featuredItem.publishedAt}
-              className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
-            >
-              {formatMonthDay(featuredItem.publishedAt, locale)}
-            </time>
-          </div>
-        )}
-
-        {/* Right: Curated RSS / Quick Digest / Admin Re-analyze / Fetch CTA + Collapse Toggle */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!pulseCollapsed && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                onClick={() => void handleCopyCuratedRss()}
-                title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
-                aria-label={t('rss.curatedTitle')}
-                className={cn(
-                  'size-9 md:size-7',
-                  rssCopied
-                    ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
-              </Button>
-              <Link
-                to="/digest"
-                className={cn(
-                  buttonVariants({ variant: 'outline', size: 'xs' }),
-                  'h-9 gap-1.5 px-2.5 md:h-7',
-                )}
-              >
-                <Newspaper className="size-3 text-muted-foreground" />
-                <span>{t('hero.openDigest')}</span>
-              </Link>
-              {isAdmin && (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => requireAdmin(() => reanalyzeBatchMutation.mutate())}
-                    disabled={reanalyzeBatchMutation.isPending}
-                    title={t('admin.reanalyzeBatchTitle')}
-                    className="h-9 gap-1.5 px-2.5 md:h-7"
-                  >
-                    {reanalyzeBatchMutation.isPending ? (
-                      <Loader2 className="size-3 animate-spin" />
-                    ) : (
-                      <Languages className="size-3 text-muted-foreground" />
-                    )}
-                    <span className="hidden sm:inline">
-                      {reanalyzeBatchMutation.isPending
-                        ? t('admin.reanalyzeBatchRunning')
-                        : t('admin.reanalyzeBatchBtn')}
-                    </span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="xs"
-                    onClick={triggerFetchNow}
-                    disabled={isFetchingNow}
-                    className="h-9 gap-1.5 px-2.5 md:h-7"
-                  >
-                    <RefreshCw className={cn('size-3', isFetchingNow && 'animate-spin')} />
-                    <span>{isFetchingNow ? t('hero.fetching') : t('hero.fetchNow')}</span>
-                  </Button>
-                </>
-              )}
-            </>
-          )}
-
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            onClick={() => setPulseCollapsed((v) => !v)}
-            className="size-9 text-muted-foreground hover:text-foreground md:size-7"
-            aria-label={pulseCollapsed ? t('hero.expandAria') : t('hero.collapseAria')}
-            aria-expanded={!pulseCollapsed}
-          >
-            {pulseCollapsed ? (
-              <ChevronDown className="size-3.5" />
-            ) : (
-              <ChevronUp className="size-3.5" />
-            )}
-          </Button>
-        </div>
-      </div>
-
-      {/* Spotlight row on smaller screens when expanded */}
-      {!pulseCollapsed && featuredItem && (
-        <div className="mt-2 flex items-center gap-2 border-t border-border pt-2 lg:hidden">
-          <Badge variant="success" className="h-5 shrink-0 px-1.5 py-0 text-[11px] leading-none">
-            {t('hero.featuredLabel')}
-          </Badge>
-          <Link
-            to={`/items/${featuredItem.id}`}
-            className="fathom-link min-w-0 truncate text-xs font-medium text-foreground"
-          >
-            {featuredItem.title}
-          </Link>
-        </div>
-      )}
-    </>
-  );
-
-  const pulseStrip = isSplitMode ? (
-    <section className="shrink-0 border-b border-border bg-sidebar/70 px-4 py-2">
-      {pulseStripContent}
-    </section>
-  ) : (
-    <Card className="gap-0 bg-sidebar/70 px-4 py-2.5 shadow-xs">{pulseStripContent}</Card>
-  );
-
-  // Shared Inline Filter Strip + Trending Tags Strip
-  const filterStrip = (
-    <div
-      className={cn(
-        'space-y-2',
-        isSplitMode && 'shrink-0 border-b border-border bg-background px-4 py-2',
-      )}
-    >
-      {/* Mobile Search + Unread Toggle */}
-      <div className="flex items-center gap-2 md:hidden">
+  // Unified Single-Row shadcn Control Bar + Filter Popover + Slim Trending Tags Strip
+  const topControlChrome = (
+    <div className="shrink-0 bg-background">
+      {/* Mobile Search + Unread Toggle (since top header hides search on < md) */}
+      <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2 md:hidden">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -890,232 +714,430 @@ export function RadarFeedPage() {
         )}
       </div>
 
-      {/* Inline Pill Filters: Collapsible secondary filters on mobile (< md), full bar on desktop (>= md) */}
-      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
-        {/* Mobile Quick Controls (Filters Toggle + Time Window + Sort) & Desktop Right Controls */}
-        <div className="order-1 flex flex-wrap items-center justify-between gap-2 md:order-2 md:justify-end">
-          <Button
-            type="button"
-            variant={mobileFiltersOpen || activeSecondaryFilterCount > 0 ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => setMobileFiltersOpen((v) => !v)}
-            aria-expanded={mobileFiltersOpen}
-            aria-label={t('feed.filtersToggleAria')}
-            className="h-9 gap-1.5 px-2.5 md:hidden"
+      {/* Single Clean Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-4">
+        {/* Left: Segmented Time-Window Tabs + Subtle Inline Pulse Stats Pill */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            value={days}
+            onValueChange={(next) => {
+              const parsed = parseTimeWindow(next);
+              if (parsed) setTimeWindow(parsed);
+            }}
           >
-            <SlidersHorizontal className="size-3.5 shrink-0" />
-            <span>{t('feed.filtersToggle')}</span>
-            {activeSecondaryFilterCount > 0 && (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary-foreground/20 px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                {activeSecondaryFilterCount}
-              </span>
-            )}
-            {mobileFiltersOpen ? (
-              <ChevronUp className="size-3 shrink-0 opacity-80" />
-            ) : (
-              <ChevronDown className="size-3 shrink-0 opacity-80" />
-            )}
-          </Button>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* Segmented Time-Window Pills (近 24h / 近 3 天 / 近 7 天 / 全部) */}
-            <Tabs
-              value={days}
-              onValueChange={(next) => {
-                const parsed = parseTimeWindow(next);
-                if (parsed) setTimeWindow(parsed);
-              }}
+            <TabsList
+              className="h-8 border border-border/70 p-0.5 md:h-7"
+              aria-label={t('feed.timeWindowAria')}
             >
-              <TabsList
-                className="h-9 border border-border/70 p-0.5 md:h-7"
-                aria-label={t('feed.timeWindowAria')}
-              >
-                {TIME_WINDOWS.map((win) => (
-                  <TabsTrigger
-                    key={win.value}
-                    value={win.value}
-                    className="h-full px-2 py-0 text-xs leading-none"
-                  >
-                    {t(win.labelKey)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-
-            <div className="inline-flex items-center gap-1">
-              <ArrowDownWideNarrow
-                className="hidden size-3.5 text-muted-foreground sm:block"
-                aria-hidden="true"
-              />
-              <select
-                value={sort}
-                onChange={(e) => setSortOrder(e.target.value === 'latest' ? 'latest' : 'score')}
-                aria-label={t('feed.sortAria')}
-                className="h-9 rounded-md border border-input bg-background px-2 text-xs font-medium text-foreground shadow-xs outline-none transition-[color,box-shadow] hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50 md:h-7"
-              >
-                <option value="score">{t('feed.sortScore')}</option>
-                <option value="latest">{t('feed.sortLatest')}</option>
-              </select>
-            </div>
-
-            <span className="hidden font-mono text-xs tabular-nums text-muted-foreground sm:inline">
-              {t('feed.shownCount', { count: displaySignals.length })}
-            </span>
-          </div>
-        </div>
-
-        {/* Secondary Filters: Collapsible drawer on < md, always inline on md+ */}
-        <div
-          className={cn(
-            'order-2 flex-wrap items-center gap-1.5 md:order-1 md:flex',
-            mobileFiltersOpen
-              ? 'flex rounded-lg border border-border bg-muted/40 p-2.5 md:rounded-none md:border-0 md:bg-transparent md:p-0'
-              : 'hidden',
-          )}
-        >
-          {/* Content Type Pills */}
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('feed.filterTypeAria')}
-          >
-            {CONTENT_TYPES.map((ct) => {
-              const active = contentType === ct;
-              return (
-                <Button
-                  key={ct}
-                  type="button"
-                  variant={active ? 'default' : 'outline'}
-                  size="xs"
-                  onClick={() => setContentType(active ? 'all' : ct)}
-                  aria-pressed={active}
-                  className={cn(
-                    'h-9 px-2.5 md:h-7 md:px-2',
-                    !active && 'text-muted-foreground hover:text-foreground',
-                  )}
+              {TIME_WINDOWS.map((win) => (
+                <TabsTrigger
+                  key={win.value}
+                  value={win.value}
+                  className="h-full px-2.5 py-0 text-xs leading-none"
                 >
-                  {t(`badge.type.${ct}`)}
-                </Button>
-              );
-            })}
-          </div>
+                  {t(win.labelKey)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
 
-          <Separator orientation="vertical" className="mx-0.5 hidden h-4 sm:block" />
-
-          {/* Verdict Pills */}
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('feed.filterVerdictAria')}
-          >
-            {VERDICTS.map((v) => {
-              const active = verdict === v;
-              return (
-                <Button
-                  key={v}
-                  type="button"
-                  variant={active ? 'default' : 'outline'}
-                  size="xs"
-                  onClick={() => setVerdictFilter(active ? 'all' : v)}
-                  aria-pressed={active}
-                  className={cn(
-                    'h-9 px-2.5 md:h-7 md:px-2',
-                    !active && 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {t(`badge.verdict.${v}`)}
-                </Button>
-              );
-            })}
-          </div>
-
-          {/* Hide Skip Noise Switch */}
-          <label
-            htmlFor="fathom-hide-skip-switch"
+          {/* Compact Inline Stats Badge (clickable to toggle must_read) */}
+          <button
+            type="button"
+            onClick={() => setVerdictFilter(verdict === 'must_read' ? 'all' : 'must_read')}
+            aria-pressed={verdict === 'must_read'}
             title={
-              verdict === 'skip' ? t('feed.hideSkipBypassedTitle') : t('feed.hideSkipTitle')
+              isAuthenticated && unreadCount > 0
+                ? `${t('hero.todayLabel')} ${todayItems} · ${t('hero.unreadLabel')} ${unreadCount} · ${t('hero.mustReadLabel')} ${mustReadUnread}`
+                : `${t('hero.todayLabel')} ${todayItems} · ${t('hero.mustReadLabel')} ${mustReadUnread}`
             }
             className={cn(
-              'inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium shadow-xs transition-colors hover:bg-accent/60 dark:bg-input/30 dark:hover:bg-input/50 md:h-7 md:px-2',
-              effectiveExcludeSkip ? 'text-foreground' : 'text-muted-foreground',
-              verdict === 'skip' && 'opacity-55 hover:opacity-100',
+              'hidden h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:inline-flex',
+              verdict === 'must_read'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-300'
+                : 'border-border/80 bg-muted/50 text-muted-foreground hover:bg-accent hover:text-foreground',
             )}
           >
-            <EyeOff className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span>{t('feed.hideSkip')}</span>
-            <Switch
-              id="fathom-hide-skip-switch"
-              checked={effectiveExcludeSkip}
-              onCheckedChange={handleToggleHideSkip}
-              className="scale-90"
-            />
-          </label>
+            <span>
+              {t('hero.todayShort')}{' '}
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {todayItems}
+              </span>
+            </span>
+            <span className="opacity-40" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={cn(
+                verdict === 'must_read'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-emerald-700 dark:text-emerald-400',
+              )}
+            >
+              {t('hero.mustReadShort')}{' '}
+              <span className="font-mono font-semibold tabular-nums">{mustReadUnread}</span>
+            </span>
+          </button>
 
-          {/* Same-Repo Release Folding Switch */}
-          <label
-            htmlFor="fathom-group-releases-switch"
-            title={t('feed.groupReleasesTitle')}
-            className={cn(
-              'inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium shadow-xs transition-colors hover:bg-accent/60 dark:bg-input/30 dark:hover:bg-input/50 md:h-7 md:px-2',
-              groupReleases ? 'text-foreground' : 'text-muted-foreground',
-            )}
-          >
-            <Layers className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span>{t('feed.groupReleases')}</span>
-            <Switch
-              id="fathom-group-releases-switch"
-              checked={groupReleases}
-              onCheckedChange={setGroupReleases}
-              className="scale-90"
-            />
-          </label>
-
-          <Separator orientation="vertical" className="mx-0.5 hidden h-4 sm:block" />
-
-          {/* Risk Filter Select */}
-          <select
-            value={riskLevel}
-            onChange={(e) => setRiskLevel(e.target.value)}
-            aria-label={t('feed.filterRiskAria')}
-            className={cn(
-              'h-9 rounded-md border px-2 text-xs font-medium shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:h-7',
-              riskLevel !== 'all'
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-input bg-background text-muted-foreground hover:bg-accent hover:text-foreground dark:bg-input/30 dark:hover:bg-input/50',
-            )}
-          >
-            <option value="all" className="bg-background text-foreground">
-              {t('feed.allRisks')}
-            </option>
-            {RISKS.map((r) => (
-              <option key={r} value={r} className="bg-background text-foreground">
-                {t(`badge.risk.${r}`)}
-              </option>
-            ))}
-          </select>
-
-          {hasActiveFilters && (
+          {/* Compact Icon Actions: Daily Digest & Curated RSS */}
+          <div className="hidden items-center gap-1 md:flex">
+            <Link
+              to="/digest"
+              className={cn(
+                buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+                'size-7 text-muted-foreground hover:text-foreground',
+              )}
+              title={t('hero.openDigest')}
+              aria-label={t('hero.openDigest')}
+            >
+              <Newspaper className="size-3.5" />
+            </Link>
             <Button
               type="button"
               variant="ghost"
-              size="xs"
-              onClick={resetFilters}
-              className="h-9 text-muted-foreground hover:text-foreground md:h-7"
+              size="icon-sm"
+              onClick={() => void handleCopyCuratedRss()}
+              title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
+              aria-label={t('rss.curatedTitle')}
+              className={cn(
+                'size-7',
+                rssCopied
+                  ? 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
             >
-              <X className="size-3" />
-              <span>{t('feed.clearFilters')}</span>
+              {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
+            </Button>
+          </div>
+        </div>
+
+        {/* Right: Admin Re-analyze + Sort Select + Filter Popover Button */}
+        <div className="ml-auto flex items-center gap-1.5">
+          {isAdmin && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => requireAdmin(() => reanalyzeBatchMutation.mutate())}
+              disabled={reanalyzeBatchMutation.isPending}
+              title={t('admin.reanalyzeBatchTitle')}
+              className="h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground md:h-7"
+            >
+              {reanalyzeBatchMutation.isPending ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Languages className="size-3.5" />
+              )}
+              <span className="hidden xl:inline">
+                {reanalyzeBatchMutation.isPending
+                  ? t('admin.reanalyzeBatchRunning')
+                  : t('admin.reanalyzeBatchBtn')}
+              </span>
             </Button>
           )}
+
+          <div className="inline-flex items-center gap-1">
+            <ArrowDownWideNarrow
+              className="hidden size-3.5 text-muted-foreground sm:block"
+              aria-hidden="true"
+            />
+            <select
+              value={sort}
+              onChange={(e) => setSortOrder(e.target.value === 'latest' ? 'latest' : 'score')}
+              aria-label={t('feed.sortAria')}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs font-medium text-foreground shadow-xs outline-none transition-[color,box-shadow] hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50 md:h-7"
+            >
+              <option value="score">{t('feed.sortScore')}</option>
+              <option value="latest">{t('feed.sortLatest')}</option>
+            </select>
+          </div>
+
+          {/* shadcn Filter Popover Trigger & Floating Panel */}
+          <div ref={filterPopoverRef} className="relative">
+            <Button
+              type="button"
+              variant={activePopoverFilterCount > 0 ? 'default' : filtersOpen ? 'secondary' : 'outline'}
+              size="xs"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              aria-haspopup="dialog"
+              aria-label={t('feed.filtersToggleAria')}
+              className="h-8 gap-1.5 px-2.5 md:h-7"
+            >
+              <SlidersHorizontal className="size-3.5 shrink-0" />
+              <span>{t('feed.filtersToggle')}</span>
+              {activePopoverFilterCount > 0 && (
+                <span className="font-mono text-[11px] font-semibold tabular-nums opacity-90">
+                  · {activePopoverFilterCount}
+                </span>
+              )}
+            </Button>
+
+            {filtersOpen && (
+              <div
+                role="dialog"
+                aria-label={t('feed.filtersToggle')}
+                className="absolute right-0 top-[calc(100%+6px)] z-40 w-[320px] max-w-[calc(100vw-1.5rem)] space-y-3.5 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-md"
+              >
+                {/* Content Type */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {t('feed.filterPopoverTypeLabel')}
+                  </div>
+                  <div
+                    className="flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-label={t('feed.filterTypeAria')}
+                  >
+                    {CONTENT_TYPES.map((ct) => {
+                      const active = contentType === ct;
+                      return (
+                        <Button
+                          key={ct}
+                          type="button"
+                          variant={active ? 'default' : 'outline'}
+                          size="xs"
+                          onClick={() => setContentType(active ? 'all' : ct)}
+                          aria-pressed={active}
+                          className={cn(
+                            'h-7 px-2.5 text-xs',
+                            !active && 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {t(`badge.type.${ct}`)}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Verdict */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {t('feed.filterPopoverVerdictLabel')}
+                  </div>
+                  <div
+                    className="flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-label={t('feed.filterVerdictAria')}
+                  >
+                    {VERDICTS.map((v) => {
+                      const active = verdict === v;
+                      return (
+                        <Button
+                          key={v}
+                          type="button"
+                          variant={active ? 'default' : 'outline'}
+                          size="xs"
+                          onClick={() => setVerdictFilter(active ? 'all' : v)}
+                          aria-pressed={active}
+                          className={cn(
+                            'h-7 px-2.5 text-xs',
+                            !active && 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {t(`badge.verdict.${v}`)}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Risk Level */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {t('feed.filterPopoverRiskLabel')}
+                  </div>
+                  <div
+                    className="flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-label={t('feed.filterRiskAria')}
+                  >
+                    <Button
+                      type="button"
+                      variant={riskLevel === 'all' ? 'default' : 'outline'}
+                      size="xs"
+                      onClick={() => setRiskLevel('all')}
+                      aria-pressed={riskLevel === 'all'}
+                      className={cn(
+                        'h-7 px-2.5 text-xs',
+                        riskLevel !== 'all' && 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t('feed.all')}
+                    </Button>
+                    {RISKS.map((r) => {
+                      const active = riskLevel === r;
+                      return (
+                        <Button
+                          key={r}
+                          type="button"
+                          variant={active ? 'default' : 'outline'}
+                          size="xs"
+                          onClick={() => setRiskLevel(active ? 'all' : r)}
+                          aria-pressed={active}
+                          className={cn(
+                            'h-7 px-2.5 text-xs',
+                            !active && 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {t(`badge.risk.${r}`)}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Separator />
+
+                {/* Display Switches */}
+                <div className="space-y-2.5">
+                  <label
+                    htmlFor="fathom-hide-skip-switch"
+                    title={
+                      verdict === 'skip'
+                        ? t('feed.hideSkipBypassedTitle')
+                        : t('feed.hideSkipTitle')
+                    }
+                    className={cn(
+                      'flex cursor-pointer select-none items-center justify-between gap-3 text-xs',
+                      verdict === 'skip' && 'opacity-55',
+                    )}
+                  >
+                    <span className="flex items-center gap-2 font-medium text-foreground">
+                      <EyeOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{t('feed.hideSkip')}</span>
+                    </span>
+                    <Switch
+                      id="fathom-hide-skip-switch"
+                      checked={effectiveExcludeSkip}
+                      onCheckedChange={handleToggleHideSkip}
+                    />
+                  </label>
+
+                  <label
+                    htmlFor="fathom-group-releases-switch"
+                    title={t('feed.groupReleasesTitle')}
+                    className="flex cursor-pointer select-none items-center justify-between gap-3 text-xs"
+                  >
+                    <span className="flex items-center gap-2 font-medium text-foreground">
+                      <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{t('feed.groupReleases')}</span>
+                    </span>
+                    <Switch
+                      id="fathom-group-releases-switch"
+                      checked={groupReleases}
+                      onCheckedChange={setGroupReleases}
+                    />
+                  </label>
+                </div>
+
+                <Separator />
+
+                {/* Popover Footer */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {t('feed.shownCount', { count: displaySignals.length })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={resetPopoverFilters}
+                    disabled={activePopoverFilterCount === 0 && !activeTag}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <RotateCcw className="size-3" />
+                    <span>{t('feed.filterPopoverReset')}</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 7-Day Trending Tags Horizontal Strip */}
-      {(trendingTags.length > 0 || activeTag) && (
+      {/* Slim Horizontal Trending Tags + Active Filter Chips Strip (h-9) */}
+      {showTagsOrChipsStrip && (
         <div
-          className="fathom-scroll flex items-center gap-1.5 overflow-x-auto border-t border-border/70 pb-0.5 pt-2"
+          className="fathom-scroll flex h-9 items-center gap-1.5 overflow-x-auto border-b border-border bg-background px-3 sm:px-4"
           role="group"
           aria-label={t('feed.trendingTagsAria')}
         >
+          {/* Active Dismissible Filter Chips */}
+          {activePopoverFilterCount > 0 && (
+            <>
+              {contentType !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setContentType('all')}
+                  className={cn(
+                    badgeVariants({ variant: 'default' }),
+                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
+                  )}
+                >
+                  <span>{t(`badge.type.${contentType as (typeof CONTENT_TYPES)[number]}`)}</span>
+                  <X className="size-2.5" />
+                </button>
+              )}
+              {verdict !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setVerdictFilter('all')}
+                  className={cn(
+                    badgeVariants({ variant: 'default' }),
+                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
+                  )}
+                >
+                  <span>{t(`badge.verdict.${verdict as (typeof VERDICTS)[number]}`)}</span>
+                  <X className="size-2.5" />
+                </button>
+              )}
+              {riskLevel !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setRiskLevel('all')}
+                  className={cn(
+                    badgeVariants({ variant: 'default' }),
+                    'h-5 shrink-0 gap-1 rounded-full px-2 py-0 text-[11px] font-medium hover:bg-primary/90',
+                  )}
+                >
+                  <span>{t(`badge.risk.${riskLevel as (typeof RISKS)[number]}`)}</span>
+                  <X className="size-2.5" />
+                </button>
+              )}
+              {!hideSkip && verdict !== 'skip' && (
+                <button
+                  type="button"
+                  onClick={() => setHideSkip(true)}
+                  className={cn(
+                    badgeVariants({ variant: 'secondary' }),
+                    'h-5 shrink-0 gap-1 rounded-full border border-border px-2 py-0 text-[11px] font-medium hover:bg-accent',
+                  )}
+                >
+                  <span>{t('feed.chipShowingSkip')}</span>
+                  <X className="size-2.5" />
+                </button>
+              )}
+              {!groupReleases && (
+                <button
+                  type="button"
+                  onClick={() => setGroupReleases(true)}
+                  className={cn(
+                    badgeVariants({ variant: 'secondary' }),
+                    'h-5 shrink-0 gap-1 rounded-full border border-border px-2 py-0 text-[11px] font-medium hover:bg-accent',
+                  )}
+                >
+                  <span>{t('feed.chipUnfoldedReleases')}</span>
+                  <X className="size-2.5" />
+                </button>
+              )}
+              {trendingTags.length > 0 && (
+                <Separator orientation="vertical" className="mx-0.5 h-3.5 shrink-0" />
+              )}
+            </>
+          )}
+
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
             <Hash className="size-3" aria-hidden="true" />
             <span>{t('feed.trendingTags')}</span>
@@ -1129,7 +1151,7 @@ export function RadarFeedPage() {
               title={t('feed.clearTagTitle', { tag: activeTag })}
               className={cn(
                 badgeVariants({ variant: 'default' }),
-                'h-6 shrink-0 rounded-full px-2.5 py-0 font-mono text-[11px] hover:bg-primary/90',
+                'h-5 shrink-0 gap-1 rounded-full px-2 py-0 font-mono text-[11px] hover:bg-primary/90',
               )}
             >
               <span>#{activeTag}</span>
@@ -1153,14 +1175,14 @@ export function RadarFeedPage() {
                 }
                 className={cn(
                   badgeVariants({ variant: isActive ? 'default' : 'outline' }),
-                  'h-6 shrink-0 rounded-full px-2.5 py-0 font-mono text-[11px] transition-colors',
+                  'h-5 shrink-0 rounded-full px-2 py-0 font-mono text-[11px] transition-colors',
                   isActive
                     ? 'font-medium hover:bg-primary/90'
-                    : 'bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
+                    : 'border-border/80 bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-accent-foreground',
                 )}
               >
                 <span>#{tag}</span>
-                <span className="text-[10px] tabular-nums opacity-65">{count}</span>
+                <span className="text-[10px] tabular-nums opacity-60">{count}</span>
                 {isActive && <X className="size-2.5" />}
               </button>
             );
@@ -1205,7 +1227,7 @@ export function RadarFeedPage() {
 
     if (compactPadding) {
       return (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-sidebar/50 px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs shadow-xs">
           {inner}
         </div>
       );
@@ -1239,9 +1261,12 @@ export function RadarFeedPage() {
 
       if (isSplitMode) {
         return (
-          <div className="divide-y divide-border bg-background">
+          <div className="space-y-2 bg-muted/25 p-2.5">
             {[1, 2, 3, 4, 5].map((n) => (
-              <div key={n} className="space-y-2.5 px-4 py-3.5">
+              <div
+                key={n}
+                className="space-y-2.5 rounded-lg border border-border bg-card p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+              >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <Skeleton className="h-3.5 w-24" />
@@ -1266,7 +1291,7 @@ export function RadarFeedPage() {
       }
 
       return (
-        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {[1, 2, 3, 4].map((n) => (
             <Card key={n} className="gap-3 p-4 shadow-xs">
               <div className="flex items-start gap-3">
@@ -1352,22 +1377,23 @@ export function RadarFeedPage() {
   };
 
   // =========================================================================
-  // MODE 1: SPLIT READER (Master-Detail on xl >= 1280px, clean list below xl)
+  // MODE 1: SPLIT READER (shadcn Mail Master-Detail on xl >= 1280px)
   // =========================================================================
   if (isSplitMode) {
     const statusView = renderEmptyOrStatus();
 
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        {pulseStrip}
-        {filterStrip}
+        {topControlChrome}
 
         {statusView ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{statusView}</div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-muted/25">
+            {statusView}
+          </div>
         ) : (
           <div className="flex min-h-0 flex-1">
-            {/* Left Feed List (~42% on xl, full width below xl) */}
-            <div className="fathom-scroll w-full divide-y divide-border overflow-y-auto bg-background xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
+            {/* Left Feed List (~42% on xl, full width below xl): Spaced Rounded Inbox Cards */}
+            <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/25 p-2.5 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1414,7 +1440,7 @@ export function RadarFeedPage() {
               {renderPaginationBar(true)}
 
               {/* Subtle keyboard hint footer at bottom of feed list */}
-              <div className="hidden items-center justify-between px-4 py-2.5 text-[11px] text-muted-foreground sm:flex">
+              <div className="hidden items-center justify-between px-1.5 py-1.5 text-[11px] text-muted-foreground sm:flex">
                 <div className="flex items-center gap-3">
                   <span className="inline-flex items-center gap-1">
                     <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">j/k</Kbd>
@@ -1465,103 +1491,111 @@ export function RadarFeedPage() {
   const statusView = renderEmptyOrStatus();
 
   return (
-    <div className="space-y-4">
-      {pulseStrip}
-      {filterStrip}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {topControlChrome}
 
-      {statusView ? (
-        statusView
-      ) : viewMode === 'compact' ? (
-        <Card className="gap-0 divide-y divide-border overflow-hidden py-0 shadow-xs">
-          {displaySignals.map((signal, idx) => {
-            const { primary, olderReleases } = signal;
-            const expanded = expandedReleaseIds.has(primary.id);
-            return (
-              <div key={primary.id}>
-                <CompactSignalRow
-                  item={primary}
-                  olderReleasesCount={olderReleases.length}
-                  releasesExpanded={expanded}
-                  onToggleReleases={() => toggleExpandedReleases(primary.id)}
-                  isAuthenticated={isAuthenticated}
-                  selected={idx === selectedIndex}
-                  onSelect={() => setSelectedIndex(idx)}
-                  setRef={(el) => registerItemRef(primary.id, el)}
-                  onToggleBookmark={() => handleToggleBookmark(primary)}
-                  onToggleRead={() => handleToggleRead(primary)}
-                />
-                {expanded && olderReleases.length > 0 && (
-                  <FoldedReleasesDrawer releases={olderReleases} mode="compact" />
+      <div className="flex-1 bg-muted/20 p-4">
+        <div
+          className={cn(
+            'mx-auto w-full space-y-4',
+            viewMode === 'compact' ? 'max-w-6xl' : 'max-w-[1440px]',
+          )}
+        >
+          {statusView ? (
+            statusView
+          ) : viewMode === 'compact' ? (
+            <Card className="gap-0 divide-y divide-border overflow-hidden py-0 shadow-xs">
+              {displaySignals.map((signal, idx) => {
+                const { primary, olderReleases } = signal;
+                const expanded = expandedReleaseIds.has(primary.id);
+                return (
+                  <div key={primary.id}>
+                    <CompactSignalRow
+                      item={primary}
+                      olderReleasesCount={olderReleases.length}
+                      releasesExpanded={expanded}
+                      onToggleReleases={() => toggleExpandedReleases(primary.id)}
+                      isAuthenticated={isAuthenticated}
+                      selected={idx === selectedIndex}
+                      onSelect={() => setSelectedIndex(idx)}
+                      setRef={(el) => registerItemRef(primary.id, el)}
+                      onToggleBookmark={() => handleToggleBookmark(primary)}
+                      onToggleRead={() => handleToggleRead(primary)}
+                    />
+                    {expanded && olderReleases.length > 0 && (
+                      <FoldedReleasesDrawer releases={olderReleases} mode="compact" />
+                    )}
+                  </div>
+                );
+              })}
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+              {displaySignals.map((signal, idx) => {
+                const { primary, olderReleases } = signal;
+                const expanded = expandedReleaseIds.has(primary.id);
+                return (
+                  <CardSignalRow
+                    key={primary.id}
+                    item={primary}
+                    olderReleases={olderReleases}
+                    releasesExpanded={expanded}
+                    onToggleReleases={() => toggleExpandedReleases(primary.id)}
+                    activeTag={activeTag}
+                    onTagClick={setTagFilter}
+                    isAuthenticated={isAuthenticated}
+                    selected={idx === selectedIndex}
+                    onSelect={() => setSelectedIndex(idx)}
+                    setRef={(el) => registerItemRef(primary.id, el)}
+                    onToggleBookmark={() => handleToggleBookmark(primary)}
+                    onToggleRead={() => handleToggleRead(primary)}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {renderPaginationBar(false)}
+
+          {/* Calm Keyboard Hint Footer */}
+          {displaySignals.length > 0 && (
+            <div className="hidden items-center justify-between border-t border-border pt-4 text-xs text-muted-foreground sm:flex">
+              <div className="flex items-center gap-4">
+                <span className="inline-flex items-center gap-1.5">
+                  <KbdGroup>
+                    <Kbd>j</Kbd>
+                    <Kbd>k</Kbd>
+                  </KbdGroup>
+                  <span>{t('feed.keyHintNavigate')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Kbd>o</Kbd>
+                  <span>{t('feed.keyHintOpen')}</span>
+                </span>
+                {isAuthenticated && (
+                  <>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Kbd>m</Kbd>
+                      <span>{t('feed.keyHintRead')}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Kbd>b</Kbd>
+                      <span>{t('feed.keyHintBookmark')}</span>
+                    </span>
+                  </>
                 )}
+                <span className="inline-flex items-center gap-1.5">
+                  <Kbd>[</Kbd>
+                  <span>{t('feed.keyHintRail')}</span>
+                </span>
               </div>
-            );
-          })}
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-          {displaySignals.map((signal, idx) => {
-            const { primary, olderReleases } = signal;
-            const expanded = expandedReleaseIds.has(primary.id);
-            return (
-              <CardSignalRow
-                key={primary.id}
-                item={primary}
-                olderReleases={olderReleases}
-                releasesExpanded={expanded}
-                onToggleReleases={() => toggleExpandedReleases(primary.id)}
-                activeTag={activeTag}
-                onTagClick={setTagFilter}
-                isAuthenticated={isAuthenticated}
-                selected={idx === selectedIndex}
-                onSelect={() => setSelectedIndex(idx)}
-                setRef={(el) => registerItemRef(primary.id, el)}
-                onToggleBookmark={() => handleToggleBookmark(primary)}
-                onToggleRead={() => handleToggleRead(primary)}
-              />
-            );
-          })}
+              <span className="font-mono tabular-nums">
+                {t('feed.shownCount', { count: displaySignals.length })}
+              </span>
+            </div>
+          )}
         </div>
-      )}
-
-      {renderPaginationBar(false)}
-
-      {/* Calm Keyboard Hint Footer */}
-      {displaySignals.length > 0 && (
-        <div className="hidden items-center justify-between border-t border-border pt-4 text-xs text-muted-foreground sm:flex">
-          <div className="flex items-center gap-4">
-            <span className="inline-flex items-center gap-1.5">
-              <KbdGroup>
-                <Kbd>j</Kbd>
-                <Kbd>k</Kbd>
-              </KbdGroup>
-              <span>{t('feed.keyHintNavigate')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Kbd>o</Kbd>
-              <span>{t('feed.keyHintOpen')}</span>
-            </span>
-            {isAuthenticated && (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  <Kbd>m</Kbd>
-                  <span>{t('feed.keyHintRead')}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Kbd>b</Kbd>
-                  <span>{t('feed.keyHintBookmark')}</span>
-                </span>
-              </>
-            )}
-            <span className="inline-flex items-center gap-1.5">
-              <Kbd>[</Kbd>
-              <span>{t('feed.keyHintRail')}</span>
-            </span>
-          </div>
-          <span className="font-mono tabular-nums">
-            {t('feed.shownCount', { count: displaySignals.length })}
-          </span>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -1628,7 +1662,7 @@ function FoldedReleasesDrawer({
     mode === 'cards'
       ? 'mt-2.5 divide-y divide-border/70 overflow-hidden rounded-md border border-border bg-muted/40'
       : mode === 'split'
-        ? 'divide-y divide-border/70 border-t border-border/70 bg-muted/35 pl-5'
+        ? 'mt-1.5 divide-y divide-border/70 overflow-hidden rounded-lg border border-border/80 bg-card/90 shadow-xs'
         : 'divide-y divide-border/70 border-t border-border/70 bg-muted/35 pl-7';
 
   return (
@@ -1769,15 +1803,17 @@ function SplitListRow({
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'group relative cursor-pointer px-4 py-3.5 transition-colors',
-        selected ? 'bg-accent/70' : 'bg-background hover:bg-muted/45',
+        'group relative cursor-pointer overflow-hidden rounded-lg border p-3.5 transition-colors',
+        selected
+          ? 'border-foreground/25 bg-accent shadow-xs ring-1 ring-foreground/10'
+          : 'border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-accent/50',
         showReadState && !selected && 'opacity-75',
       )}
     >
-      {/* Active left bar when selected */}
+      {/* Crisp 3px left primary bar when selected */}
       {selected && (
         <span
-          className="absolute bottom-0 left-0 top-0 w-[2px] bg-primary"
+          className="absolute bottom-0 left-0 top-0 w-[3px] bg-primary"
           aria-hidden="true"
         />
       )}
@@ -1952,11 +1988,11 @@ function CardSignalRow({
       role="article"
       onClick={onSelect}
       className={cn(
-        'relative justify-between gap-3 p-4 shadow-xs transition-[border-color,box-shadow]',
+        'relative justify-between gap-3.5 rounded-xl p-4 shadow-xs transition-[border-color,box-shadow] sm:p-5',
         showReadState && 'opacity-75',
         selected
-          ? 'border-primary ring-1 ring-primary'
-          : 'hover:border-foreground/25 hover:shadow-sm',
+          ? 'border-foreground/30 ring-1 ring-foreground/15'
+          : 'hover:border-foreground/20 hover:shadow-sm',
       )}
     >
       {/* Subtle unread indicator bar */}

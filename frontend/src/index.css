@@ -3,35 +3,35 @@
 @tailwind utilities;
 
 :root {
-  /* Authentic ui.shadcn.com (New York / v4 Neutral) Light Tokens */
-  --background: 255 255 255;
-  --foreground: 10 10 10;
-  --card: 255 255 255;
-  --card-foreground: 10 10 10;
-  --popover: 255 255 255;
-  --popover-foreground: 10 10 10;
-  --primary: 23 23 23;
+  /* Authentic ui.shadcn.com (Dashboard / Mail Zinc) Light Tokens — RGB triplets for Tailwind alpha */
+  --background: 255 255 255;       /* #FFFFFF (0 0% 100%) */
+  --foreground: 9 9 11;            /* #09090B */
+  --card: 255 255 255;             /* #FFFFFF (0 0% 100%) */
+  --card-foreground: 9 9 11;
+  --popover: 255 255 255;          /* #FFFFFF */
+  --popover-foreground: 9 9 11;
+  --primary: 24 24 27;             /* #18181B */
   --primary-foreground: 250 250 250;
-  --secondary: 245 245 245;
-  --secondary-foreground: 23 23 23;
-  --muted: 245 245 245;
-  --muted-foreground: 115 115 115;
-  --accent: 245 245 245;
-  --accent-foreground: 23 23 23;
+  --secondary: 244 244 245;        /* #F4F4F5 */
+  --secondary-foreground: 24 24 27;
+  --muted: 244 244 245;            /* #F4F4F5 (240 4.8% 95.9% zinc-100) */
+  --muted-foreground: 113 113 122; /* #71717A */
+  --accent: 244 244 245;           /* #F4F4F5 */
+  --accent-foreground: 24 24 27;
   --destructive: 220 38 38;
   --destructive-foreground: 250 250 250;
-  --border: 229 229 229;
-  --input: 229 229 229;
-  --ring: 161 161 161;
+  --border: 228 228 231;           /* #E4E4E7 (240 5.9% 90% zinc-200) */
+  --input: 228 228 231;            /* #E4E4E7 */
+  --ring: 161 161 170;             /* #A1A1AA */
 
-  --sidebar: 250 250 250;
-  --sidebar-foreground: 10 10 10;
-  --sidebar-primary: 23 23 23;
+  --sidebar: 244 244 245;          /* #F4F4F5 (240 4.8% 95.9% zinc-100) */
+  --sidebar-foreground: 24 24 27;
+  --sidebar-primary: 24 24 27;
   --sidebar-primary-foreground: 250 250 250;
-  --sidebar-accent: 245 245 245;
-  --sidebar-accent-foreground: 23 23 23;
-  --sidebar-border: 229 229 229;
-  --sidebar-ring: 161 161 161;
+  --sidebar-accent: 234 234 237;
+  --sidebar-accent-foreground: 24 24 27;
+  --sidebar-border: 228 228 231;
+  --sidebar-ring: 161 161 170;
 
   --radius: 0.625rem;
 
@@ -55,35 +55,35 @@
 }
 
 .dark {
-  /* Authentic ui.shadcn.com (New York / v4 Neutral) Dark Tokens */
-  --background: 10 10 10;
+  /* Authentic ui.shadcn.com (Dashboard / Mail Zinc) Dark Tokens — RGB triplets for Tailwind alpha */
+  --background: 17 17 20;          /* #111114 (240 10% 7.5%) */
   --foreground: 250 250 250;
-  --card: 23 23 23;
+  --card: 24 24 27;                /* #18181B (240 6% 10%) */
   --card-foreground: 250 250 250;
-  --popover: 23 23 23;
+  --popover: 24 24 27;             /* #18181B */
   --popover-foreground: 250 250 250;
-  --primary: 229 229 229;
-  --primary-foreground: 23 23 23;
-  --secondary: 38 38 38;
+  --primary: 250 250 250;
+  --primary-foreground: 24 24 27;
+  --secondary: 39 39 42;           /* #27272A */
   --secondary-foreground: 250 250 250;
-  --muted: 38 38 38;
-  --muted-foreground: 161 161 161;
-  --accent: 38 38 38;
+  --muted: 39 39 42;               /* #27272A (240 3.7% 15.9%) */
+  --muted-foreground: 161 161 170; /* #A1A1AA */
+  --accent: 39 39 42;              /* #27272A */
   --accent-foreground: 250 250 250;
   --destructive: 239 68 68;
   --destructive-foreground: 250 250 250;
-  --border: 38 38 38;
-  --input: 52 52 52;
-  --ring: 115 115 115;
+  --border: 44 44 48;              /* #2C2C30 (240 3.7% 18%) */
+  --input: 48 48 54;
+  --ring: 113 113 122;
 
-  --sidebar: 23 23 23;
-  --sidebar-foreground: 250 250 250;
-  --sidebar-primary: 229 229 229;
-  --sidebar-primary-foreground: 23 23 23;
-  --sidebar-accent: 38 38 38;
+  --sidebar: 9 9 11;               /* #09090B (240 10% 3.9%) */
+  --sidebar-foreground: 244 244 245;
+  --sidebar-primary: 250 250 250;
+  --sidebar-primary-foreground: 24 24 27;
+  --sidebar-accent: 28 28 32;
   --sidebar-accent-foreground: 250 250 250;
-  --sidebar-border: 38 38 38;
-  --sidebar-ring: 115 115 115;
+  --sidebar-border: 39 39 42;
+  --sidebar-ring: 113 113 122;
 
   /* Backward-compatible legacy Fathom tokens mapped onto shadcn tokens */
   --layer-canvas: var(--background);

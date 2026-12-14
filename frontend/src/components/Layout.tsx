@@ -353,8 +353,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Rail Brand Header */}
       <div
         className={cn(
-          'flex h-[52px] shrink-0 items-center border-b border-sidebar-border',
-          collapsed ? 'justify-center px-2' : 'justify-between px-3.5',
+          'flex h-12 shrink-0 items-center border-b border-sidebar-border/70 lg:border-b-0',
+          collapsed ? 'justify-center px-1.5' : 'justify-between px-3',
         )}
       >
         <Link
@@ -362,7 +362,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50"
           title="Fathom"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
             <FathomMark className="h-[18px] w-[18px]" />
           </span>
           {!collapsed && (
@@ -388,7 +388,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             variant="ghost"
             size="icon-sm"
             onClick={toggleSidebar}
-            className="size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            className="size-7 text-muted-foreground hover:bg-background/60 hover:text-foreground"
             title={t('nav.collapseRailTitle')}
             aria-label={t('nav.collapseRailTitle')}
           >
@@ -399,13 +399,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Expand Toggle when collapsed on desktop */}
       {collapsed && !isMobile && (
-        <div className="flex justify-center border-b border-sidebar-border py-2">
+        <div className="flex justify-center py-1.5">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             onClick={toggleSidebar}
-            className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            className="text-muted-foreground hover:bg-background/60 hover:text-foreground"
             title={t('nav.expandRailTitle')}
             aria-label={t('nav.expandRailTitle')}
           >
@@ -416,7 +416,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Primary Navigation */}
       <nav
-        className={cn('shrink-0 space-y-0.5', collapsed ? 'px-2 py-2.5' : 'px-2.5 py-3')}
+        className={cn('shrink-0 space-y-0.5', collapsed ? 'px-1.5 py-2' : 'px-2 py-2')}
         aria-label={t('nav.primaryNavAria')}
       >
         <RailNavItem
@@ -463,7 +463,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Collapsible Starter Pack Feed Tree */}
       {!collapsed ? (
-        <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto border-t border-sidebar-border px-2.5 py-3">
+        <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto border-t border-sidebar-border/70 px-2 py-3">
           <div className="mb-1.5 flex items-center justify-between px-2">
             <span className="text-[11px] font-medium text-muted-foreground">
               {t('nav.feedsTreeTitle')}
@@ -487,10 +487,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <div key={pack.code}>
                   <div
                     className={cn(
-                      'group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[13px] transition-colors',
+                      'group flex items-center gap-1 rounded-md border px-1.5 py-1.5 text-[13px] transition-colors',
                       isPackActive
-                        ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-inset ring-sidebar-border/80'
-                        : 'text-sidebar-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+                        ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
+                        : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground',
                     )}
                   >
                     <button
@@ -502,8 +502,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       className={cn(
                         'inline-flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
                         isPackActive
-                          ? 'text-sidebar-accent-foreground/80 hover:text-sidebar-accent-foreground'
-                          : 'text-muted-foreground hover:text-sidebar-accent-foreground',
+                          ? 'text-foreground/80 hover:text-foreground'
+                          : 'text-muted-foreground hover:text-foreground',
                       )}
                       aria-label={
                         isExpanded ? t('nav.collapsePackAria') : t('nav.expandPackAria')
@@ -527,8 +527,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           className={cn(
                             'size-3.5 shrink-0',
                             isPackActive
-                              ? 'text-sidebar-accent-foreground'
-                              : 'text-muted-foreground group-hover:text-sidebar-accent-foreground',
+                              ? 'text-foreground'
+                              : 'text-muted-foreground group-hover:text-foreground',
                           )}
                         />
                         <span className="truncate font-medium">
@@ -540,7 +540,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           className={cn(
                             'shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
                             isPackActive
-                              ? 'border border-sidebar-border bg-background text-foreground'
+                              ? 'bg-muted text-foreground'
                               : 'text-muted-foreground',
                           )}
                         >
@@ -566,10 +566,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
                               onClick={() => navigate(`/?sourceId=${feed.sourceId}`)}
                               title={feed.sourceName}
                               className={cn(
-                                'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
+                                'flex w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
                                 isFeedActive
-                                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground ring-1 ring-inset ring-sidebar-border/80'
-                                  : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+                                  ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
+                                  : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground',
                               )}
                             >
                               <span className="truncate">{feed.sourceName}</span>
@@ -578,7 +578,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                                   className={cn(
                                     'shrink-0 font-mono text-[11px] tabular-nums',
                                     isFeedActive
-                                      ? 'text-sidebar-accent-foreground'
+                                      ? 'text-foreground'
                                       : 'text-muted-foreground',
                                   )}
                                 >
@@ -601,7 +601,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Rail Footer: Compact Primary Actions + Account Status + Mascot Companion */}
-      <div className={cn('shrink-0 border-t border-sidebar-border', collapsed ? 'p-2' : 'p-2.5')}>
+      <div className={cn('shrink-0 border-t border-sidebar-border/70', collapsed ? 'p-1.5' : 'p-2')}>
         {collapsed ? (
           <div className="flex flex-col items-center gap-1.5">
             {isAdmin && (
@@ -717,14 +717,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={openLoginModal}
-                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
+                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
                 title={t('nav.adminLoginTitle')}
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
                   <span className="truncate">{t('nav.adminStatusOff')}</span>
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-sidebar-foreground">
+                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground">
                   <LogIn className="size-3" />
                   <span>{t('nav.signIn')}</span>
                 </span>
@@ -732,7 +732,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             )}
 
             {!isMobile ? (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-card/70 px-2 py-1.5 shadow-xs">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/85 px-2 py-1.5 shadow-xs">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
                   <div className="min-w-0">
@@ -784,12 +784,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
-      {/* Desktop Persistent Collapsible Left RSS Sidebar */}
+    <div
+      className={cn(
+        'flex min-h-screen bg-sidebar text-foreground lg:gap-2 lg:p-2',
+        isDesktopSplitViewport && 'xl:h-screen xl:overflow-hidden',
+      )}
+    >
+      {/* Desktop Persistent Collapsible Left RSS Sidebar (sits directly on bg-sidebar) */}
       <aside
         className={cn(
-          'sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:block',
-          sidebarCollapsed ? 'w-[60px]' : 'w-[252px]',
+          'sticky top-2 hidden h-[calc(100vh-1rem)] shrink-0 bg-sidebar transition-[width] duration-200 lg:block',
+          sidebarCollapsed ? 'w-[56px]' : 'w-[248px]',
         )}
       >
         {renderRailContent(sidebarCollapsed, false)}
@@ -808,15 +813,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Right Workspace Column: New York Sticky Command Header + Main Content */}
+      {/* Authentic shadcn SidebarInset Elevated Canvas */}
       <div
         className={cn(
-          'flex min-w-0 flex-1 flex-col',
-          isDesktopSplitViewport && 'xl:h-screen xl:overflow-hidden',
+          'flex min-w-0 flex-1 flex-col overflow-clip bg-background lg:rounded-xl lg:border lg:border-border lg:shadow-xs',
+          isDesktopSplitViewport && 'xl:h-full xl:overflow-hidden',
         )}
       >
-        {/* Sticky Frosted New York Command Header (52px) */}
-        <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-background/85 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4">
+        {/* Crisp Single-Row Top Command Header (48px) */}
+        <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-background/95 px-3 backdrop-blur-md sm:gap-3 sm:px-4">
           {/* Left: Mobile Drawer Toggle + Scope Title + Unread Badge + Unread/All Segmented Control */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <Button
@@ -1080,8 +1085,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Viewport */}
-        {isDesktopSplitViewport ? (
-          <main className="flex min-h-0 flex-1 flex-col xl:overflow-hidden">
+        {isRadarRoute ? (
+          <main
+            className={cn(
+              'flex min-h-0 flex-1 flex-col',
+              isDesktopSplitViewport && 'xl:overflow-hidden',
+            )}
+          >
             {children}
           </main>
         ) : (
@@ -1138,11 +1148,11 @@ function RailNavItem({
       title={collapsed ? `${label}${showBadge ? ` (${badge})` : ''}` : undefined}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'group relative flex min-h-[36px] w-full items-center rounded-md text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50 md:min-h-0',
+        'group relative flex min-h-[36px] w-full items-center rounded-md border text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50 md:min-h-0',
         collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5',
         active
-          ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-inset ring-sidebar-border/80'
-          : 'font-medium text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+          ? 'border-border/60 bg-background font-medium text-foreground shadow-xs'
+          : 'border-transparent font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground',
       )}
     >
       <span className="flex min-w-0 items-center gap-2.5">
@@ -1150,8 +1160,8 @@ function RailNavItem({
           className={cn(
             'inline-flex shrink-0 items-center justify-center',
             active
-              ? 'text-sidebar-accent-foreground'
-              : 'text-muted-foreground group-hover:text-sidebar-accent-foreground',
+              ? 'text-foreground'
+              : 'text-muted-foreground group-hover:text-foreground',
           )}
         >
           {icon}
@@ -1166,8 +1176,8 @@ function RailNavItem({
             'h-5 px-1.5 py-0 font-mono text-[11px] leading-none tabular-nums',
             badgeTone !== 'green' &&
               (active
-                ? 'border-sidebar-border bg-background text-foreground'
-                : 'border-transparent bg-sidebar-accent text-muted-foreground'),
+                ? 'border-border/60 bg-muted text-foreground'
+                : 'border-transparent bg-background/70 text-muted-foreground'),
           )}
         >
           {badge}

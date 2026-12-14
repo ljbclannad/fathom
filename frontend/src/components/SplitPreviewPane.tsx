@@ -34,7 +34,6 @@ import type { ItemCard } from '../types';
 import {
   ContentTypeBadge,
   ProvenanceBadge,
-  ScoreDial,
   SecurityBadge,
   VerdictBadge,
 } from './Badges';
@@ -184,6 +183,22 @@ export function SplitPreviewPane({
 
   const active = detail ?? item;
   const security = active.analysis?.securityReport;
+  const analysisScore =
+    typeof active.analysis?.score === 'number'
+      ? Math.max(0, Math.min(100, Math.round(active.analysis.score)))
+      : 0;
+  const scoreBarTone =
+    analysisScore >= 80
+      ? 'bg-emerald-500 dark:bg-emerald-400'
+      : analysisScore >= 55
+        ? 'bg-amber-500 dark:bg-amber-400'
+        : 'bg-muted-foreground/50';
+  const scoreTextTone =
+    analysisScore >= 80
+      ? 'text-emerald-700 dark:text-emerald-400'
+      : analysisScore >= 55
+        ? 'text-amber-700 dark:text-amber-400'
+        : 'text-muted-foreground';
   const skillMdContent =
     typeof active.metadata?.skill_md_content === 'string' ? active.metadata.skill_md_content : '';
   const skillMdPath =
@@ -231,18 +246,18 @@ export function SplitPreviewPane({
 
   return (
     <div className="flex h-full flex-col bg-background">
-      {/* Sticky Preview Toolbar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-5 py-2.5 backdrop-blur-sm">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {/* Sticky shadcn Mail Reader Toolbar (h-12) */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-4 backdrop-blur">
+        <div className="flex min-w-0 items-center gap-1">
           {isAuthenticated && (
             <>
               <Button
                 type="button"
-                variant={item.note.isRead ? 'secondary' : 'outline'}
+                variant={item.note.isRead ? 'secondary' : 'ghost'}
                 size="xs"
                 onClick={() => onToggleRead(item)}
                 className={cn(
-                  'gap-1.5 px-2.5',
+                  'h-7 gap-1.5 px-2',
                   !item.note.isRead && 'text-muted-foreground hover:text-foreground',
                 )}
                 title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
@@ -257,11 +272,11 @@ export function SplitPreviewPane({
 
               <Button
                 type="button"
-                variant={item.note.isBookmarked ? 'default' : 'outline'}
+                variant={item.note.isBookmarked ? 'default' : 'ghost'}
                 size="xs"
                 onClick={() => onToggleBookmark(item)}
                 className={cn(
-                  'gap-1.5 px-2.5',
+                  'h-7 gap-1.5 px-2',
                   !item.note.isBookmarked && 'text-muted-foreground hover:text-foreground',
                 )}
                 title={
@@ -275,6 +290,8 @@ export function SplitPreviewPane({
                 />
                 <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
               </Button>
+
+              <Separator orientation="vertical" className="mx-1 h-4" />
             </>
           )}
 
@@ -283,8 +300,8 @@ export function SplitPreviewPane({
             target="_blank"
             rel="noreferrer"
             className={cn(
-              buttonVariants({ variant: 'outline', size: 'xs' }),
-              'px-2.5 text-muted-foreground hover:text-foreground',
+              buttonVariants({ variant: 'ghost', size: 'xs' }),
+              'h-7 px-2 text-muted-foreground hover:text-foreground',
             )}
             title={t('feed.openCanonicalTitle')}
           >
@@ -292,14 +309,17 @@ export function SplitPreviewPane({
             <ExternalLink className="size-3" />
           </a>
 
+          <Separator orientation="vertical" className="mx-0.5 h-4" />
+
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="xs"
             onClick={() => void handleCopy('link')}
             className={cn(
+              'h-7 px-2',
               copiedKind === 'link'
-                ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
+                ? 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400'
                 : 'text-muted-foreground hover:text-foreground',
             )}
             title={t('detail.copyLinkTitle')}
@@ -314,12 +334,13 @@ export function SplitPreviewPane({
 
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="xs"
             onClick={() => void handleCopy('md')}
             className={cn(
+              'h-7 px-2',
               copiedKind === 'md'
-                ? 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400'
+                ? 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400'
                 : 'text-muted-foreground hover:text-foreground',
             )}
             title={t('detail.copyMarkdownTitle')}
@@ -335,7 +356,7 @@ export function SplitPreviewPane({
 
         <Link
           to={`/items/${item.id}`}
-          className={cn(buttonVariants({ variant: 'default', size: 'xs' }), 'gap-1.5 px-3')}
+          className={cn(buttonVariants({ variant: 'default', size: 'xs' }), 'h-7 shrink-0 gap-1.5 px-3')}
         >
           <Maximize2 className="size-3" />
           <span>{t('preview.fullReaderBtn')}</span>
@@ -401,32 +422,55 @@ export function SplitPreviewPane({
             </div>
           </header>
 
-          {/* Compact AI Verification Scorecard (AI 验货卡) */}
+          {/* Polished AI Verification Scorecard (AI 验货卡) with Visual Score Progress Bar */}
           {active.analysis && (
-            <Card className="gap-0 bg-muted/35 py-0 shadow-xs">
-              <CardHeader className="block p-4 pb-3">
-                <div className="flex items-start gap-3.5">
-                  <ScoreDial score={active.analysis.score} />
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <CardTitle className="text-xs font-semibold text-foreground">
-                        {t('preview.aiCardTitle')}
-                      </CardTitle>
-                      <VerdictBadge verdict={active.analysis.verdict} />
-                      {active.analysis.modelName && (
-                        <Badge
-                          variant="secondary"
-                          className="h-5 border-border/60 px-1.5 py-0 font-mono text-[10px] font-normal text-muted-foreground"
-                        >
-                          {active.analysis.modelName}
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-sm font-medium leading-relaxed text-foreground">
-                      {getCardSummary(active, 400)}
-                    </p>
+            <Card className="gap-0 overflow-hidden bg-muted/30 py-0 shadow-xs">
+              <CardHeader className="block space-y-3 p-4 pb-3.5">
+                {/* Top Scorecard Header: Label + Verdict + Model + Tabular Score Readout */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <CardTitle className="text-xs font-semibold text-foreground">
+                      {t('preview.aiCardTitle')}
+                    </CardTitle>
+                    <VerdictBadge verdict={active.analysis.verdict} />
+                    {active.analysis.modelName && (
+                      <Badge
+                        variant="secondary"
+                        className="h-5 border-border/60 bg-background/80 px-1.5 py-0 font-mono text-[10px] font-normal text-muted-foreground"
+                      >
+                        {active.analysis.modelName}
+                      </Badge>
+                    )}
+                  </div>
+                  <div
+                    className="inline-flex items-baseline gap-1 font-mono tabular-nums"
+                    title={t('badge.scoreTitle', { score: analysisScore })}
+                  >
+                    <span className={cn('text-sm font-semibold leading-none', scoreTextTone)}>
+                      {analysisScore}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">/ 100</span>
                   </div>
                 </div>
+
+                {/* Sleek 0–100 Score Progress Bar */}
+                <div
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-valuenow={analysisScore}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={t('badge.scoreTitle', { score: analysisScore })}
+                >
+                  <div
+                    className={cn('h-full rounded-full transition-all duration-300', scoreBarTone)}
+                    style={{ width: `${analysisScore}%` }}
+                  />
+                </div>
+
+                <p className="text-sm font-medium leading-relaxed text-foreground">
+                  {getCardSummary(active, 400)}
+                </p>
               </CardHeader>
 
               {(active.analysis.highlights?.length > 0 ||
@@ -436,17 +480,24 @@ export function SplitPreviewPane({
                   {active.analysis.highlights?.length > 0 && (
                     <>
                       <Separator />
-                      <ul className="space-y-1.5 text-xs leading-relaxed text-foreground/90">
-                        {active.analysis.highlights.map((h, i) => (
-                          <li key={i} className="flex items-start gap-2">
-                            <span
-                              className="mt-2 size-1 shrink-0 rounded-full bg-foreground/65"
-                              aria-hidden="true"
-                            />
-                            <span>{h}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {t('detail.keyHighlights')}
+                        </div>
+                        <ul className="space-y-1.5 text-xs leading-relaxed text-foreground/90">
+                          {active.analysis.highlights.map((h, i) => (
+                            <li key={i} className="flex items-start gap-2.5">
+                              <span
+                                className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border/80 bg-background font-mono text-[10px] font-medium tabular-nums text-muted-foreground"
+                                aria-hidden="true"
+                              >
+                                {i + 1}
+                              </span>
+                              <span>{h}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     </>
                   )}
 
