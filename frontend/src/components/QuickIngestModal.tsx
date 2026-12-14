@@ -1,10 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { X } from 'lucide-react';
+import { AlertCircle, Link2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, STARTER_PACKS } from '../lib/packs';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Separator,
+} from './ui';
+
+const SELECT_CLASS =
+  'flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-sm text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30';
 
 export function QuickIngestModal({ onClose }: { onClose: () => void }) {
   const { locale, t } = useI18n();
@@ -13,14 +27,6 @@ export function QuickIngestModal({ onClose }: { onClose: () => void }) {
   const [contentType, setContentType] = useState('');
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -38,120 +44,146 @@ export function QuickIngestModal({ onClose }: { onClose: () => void }) {
     },
   });
 
+  const errorMessage = mutation.error
+    ? mutation.error instanceof Error
+      ? mutation.error.message
+      : t('ingest.failed')
+    : null;
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-md rounded-card border border-line bg-surface p-5"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('ingest.modalTitle')}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold tracking-tight text-ink">{t('ingest.modalTitle')}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
-            aria-label={t('common.close')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-        <p className="mt-1.5 text-xs leading-relaxed text-muted">
-          {t('ingest.modalDescBefore')}
-          <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">SKILL.md</code>
-          {t('ingest.modalDescAfter')}
-        </p>
+      <DialogContent className="max-w-md gap-4" closeLabel={t('common.close')}>
+        <DialogHeader className="text-left">
+          <DialogTitle className="flex items-center gap-2 text-base font-semibold tracking-tight">
+            <Link2 className="size-4 text-muted-foreground" />
+            <span>{t('ingest.modalTitle')}</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs leading-relaxed">
+            {t('ingest.modalDescBefore')}
+            <code className="rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+              SKILL.md
+            </code>
+            {t('ingest.modalDescAfter')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <Separator />
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
             mutation.mutate();
           }}
-          className="mt-4 space-y-3.5"
+          className="space-y-4"
         >
-          <div>
-            <label className="block text-xs font-medium text-muted" htmlFor="ingest-url">
+          <div className="space-y-1.5">
+            <label
+              className="block text-xs font-medium leading-none text-foreground"
+              htmlFor="ingest-url"
+            >
               {t('ingest.urlLabel')}
             </label>
-            <input
+            <Input
               id="ingest-url"
               type="url"
               required
               autoFocus
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                if (mutation.error) mutation.reset();
+              }}
               placeholder={t('ingest.urlPlaceholder')}
-              className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-ink"
+              aria-invalid={Boolean(errorMessage)}
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-muted" htmlFor="ingest-pack">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                className="block text-xs font-medium leading-none text-foreground"
+                htmlFor="ingest-pack"
+              >
                 {t('ingest.packLabel')}
               </label>
               <select
                 id="ingest-pack"
                 value={packCode}
                 onChange={(e) => setPackCode(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
+                className={SELECT_CLASS}
               >
                 {STARTER_PACKS.map((pack) => (
-                  <option key={pack.code} value={pack.code}>
+                  <option
+                    key={pack.code}
+                    value={pack.code}
+                    className="bg-popover text-popover-foreground"
+                  >
                     {getPackLabel(pack.code, locale)}
                   </option>
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-muted" htmlFor="ingest-type">
+
+            <div className="space-y-1.5">
+              <label
+                className="block text-xs font-medium leading-none text-foreground"
+                htmlFor="ingest-type"
+              >
                 {t('ingest.contentTypeLabel')}
               </label>
               <select
                 id="ingest-type"
                 value={contentType}
                 onChange={(e) => setContentType(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-sm text-ink outline-none focus:border-ink"
+                className={SELECT_CLASS}
               >
-                <option value="">{t('ingest.autoDetect')}</option>
-                <option value="skill">{t('badge.type.skill')}</option>
-                <option value="harness">{t('badge.type.harness')}</option>
-                <option value="agent">{t('badge.type.agent')}</option>
-                <option value="repo">{t('badge.type.repo')}</option>
-                <option value="article">{t('badge.type.article')}</option>
+                <option value="" className="bg-popover text-popover-foreground">
+                  {t('ingest.autoDetect')}
+                </option>
+                <option value="skill" className="bg-popover text-popover-foreground">
+                  {t('badge.type.skill')}
+                </option>
+                <option value="harness" className="bg-popover text-popover-foreground">
+                  {t('badge.type.harness')}
+                </option>
+                <option value="agent" className="bg-popover text-popover-foreground">
+                  {t('badge.type.agent')}
+                </option>
+                <option value="repo" className="bg-popover text-popover-foreground">
+                  {t('badge.type.repo')}
+                </option>
+                <option value="article" className="bg-popover text-popover-foreground">
+                  {t('badge.type.article')}
+                </option>
               </select>
             </div>
           </div>
 
-          {mutation.error && (
-            <p className="text-xs text-sem-red">
-              {mutation.error instanceof Error ? mutation.error.message : t('ingest.failed')}
-            </p>
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{errorMessage}</span>
+            </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-line bg-surface px-3.5 py-1.5 text-xs font-medium text-muted hover:bg-elevated hover:text-ink"
-            >
+          <DialogFooter className="pt-1">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={mutation.isPending}
-              className="rounded-lg bg-selected px-4 py-1.5 text-xs font-medium text-selected-ink hover:opacity-90 disabled:opacity-50"
-            >
+            </Button>
+            <Button type="submit" size="sm" disabled={mutation.isPending}>
               {mutation.isPending ? t('ingest.submitting') : t('ingest.submit')}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

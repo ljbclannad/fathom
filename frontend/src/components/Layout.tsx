@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+  AlertCircle,
   Bookmark,
   Check,
   CheckCheck,
@@ -33,12 +34,27 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, STARTER_PACKS } from '../lib/packs';
 import { useTheme } from '../lib/theme';
+import { cn } from '../lib/utils';
 import { useWorkbench, type ViewMode } from '../lib/workbench';
 import type { SourceStat, UserProfile } from '../types';
 import { FathomMark } from './FathomMark';
 import { FathomMascot } from './FathomMascot';
 import { QuickIngestModal } from './QuickIngestModal';
 import { ShortcutsModal } from './ShortcutsModal';
+import {
+  Badge,
+  Button,
+  buttonVariants,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Kbd,
+  Separator,
+} from './ui';
 
 const EXPANDED_PACKS_KEY = 'fathom_expanded_packs';
 
@@ -333,70 +349,78 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const isDesktopSplitViewport = isRadarRoute && viewMode === 'split';
 
   const renderRailContent = (collapsed: boolean, isMobile = false) => (
-    <div className="flex h-full flex-col bg-rail text-ink">
+    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       {/* Rail Brand Header */}
       <div
-        className={`flex h-[52px] shrink-0 items-center border-b border-line ${
-          collapsed ? 'justify-center px-2' : 'justify-between px-3.5'
-        }`}
+        className={cn(
+          'flex h-[52px] shrink-0 items-center border-b border-sidebar-border',
+          collapsed ? 'justify-center px-2' : 'justify-between px-3.5',
+        )}
       >
         <Link
           to="/"
-          className="flex min-w-0 items-center gap-2.5"
+          className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50"
           title="Fathom"
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-selected text-selected-ink">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
             <FathomMark className="h-[18px] w-[18px]" />
           </span>
           {!collapsed && (
-            <span className="truncate text-[15px] font-bold tracking-tight text-ink">Fathom</span>
+            <span className="truncate text-[15px] font-semibold tracking-tight text-sidebar-foreground">
+              Fathom
+            </span>
           )}
         </Link>
 
         {isMobile ? (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="icon-sm"
             onClick={() => setMobileDrawerOpen(false)}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink"
             aria-label={t('nav.closeSidebarAria')}
           >
-            <X className="h-4 w-4" />
-          </button>
+            <X className="size-4" />
+          </Button>
         ) : !collapsed ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={toggleSidebar}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-elevated hover:text-ink"
+            className="size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
             title={t('nav.collapseRailTitle')}
             aria-label={t('nav.collapseRailTitle')}
           >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
+            <PanelLeftClose className="size-4" />
+          </Button>
         ) : null}
       </div>
 
       {/* Expand Toggle when collapsed on desktop */}
       {collapsed && !isMobile && (
-        <div className="flex justify-center border-b border-line py-2">
-          <button
+        <div className="flex justify-center border-b border-sidebar-border py-2">
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={toggleSidebar}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-elevated hover:text-ink"
+            className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
             title={t('nav.expandRailTitle')}
             aria-label={t('nav.expandRailTitle')}
           >
-            <PanelLeftOpen className="h-4 w-4" />
-          </button>
+            <PanelLeftOpen className="size-4" />
+          </Button>
         </div>
       )}
 
       {/* Primary Navigation */}
       <nav
-        className={`shrink-0 space-y-0.5 ${collapsed ? 'px-2 py-2.5' : 'px-2.5 py-3'}`}
+        className={cn('shrink-0 space-y-0.5', collapsed ? 'px-2 py-2.5' : 'px-2.5 py-3')}
         aria-label={t('nav.primaryNavAria')}
       >
         <RailNavItem
-          icon={<Inbox className="h-4 w-4 shrink-0" />}
+          icon={<Inbox className="size-4 shrink-0" />}
           label={t('nav.radar')}
           badge={isAuthenticated ? stats?.unreadItems : undefined}
           active={isAllSignalsActive}
@@ -404,7 +428,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onClick={() => navigate('/')}
         />
         <RailNavItem
-          icon={<Sparkles className="h-4 w-4 shrink-0" />}
+          icon={<Sparkles className="size-4 shrink-0" />}
           label={t('nav.mustRead')}
           badge={isAuthenticated ? stats?.mustReadUnread : undefined}
           badgeTone="green"
@@ -413,14 +437,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onClick={() => navigate('/?verdict=must_read')}
         />
         <RailNavItem
-          icon={<Newspaper className="h-4 w-4 shrink-0" />}
+          icon={<Newspaper className="size-4 shrink-0" />}
           label={t('nav.digest')}
           active={isDigestRoute}
           collapsed={collapsed}
           onClick={() => navigate('/digest')}
         />
         <RailNavItem
-          icon={<Bookmark className="h-4 w-4 shrink-0" />}
+          icon={<Bookmark className="size-4 shrink-0" />}
           label={t('nav.library')}
           badge={isAuthenticated ? stats?.bookmarkedItems : undefined}
           active={isLibraryRoute}
@@ -428,7 +452,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onClick={() => navigate('/library')}
         />
         <RailNavItem
-          icon={<Rss className="h-4 w-4 shrink-0" />}
+          icon={<Rss className="size-4 shrink-0" />}
           label={t('nav.sources')}
           badge={totalSourceCount > 0 ? totalSourceCount : undefined}
           active={isSourcesRoute}
@@ -439,11 +463,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Collapsible Starter Pack Feed Tree */}
       {!collapsed ? (
-        <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto border-t border-line px-2.5 py-3">
+        <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto border-t border-sidebar-border px-2.5 py-3">
           <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium text-muted">{t('nav.feedsTreeTitle')}</span>
+            <span className="text-[11px] font-medium text-muted-foreground">
+              {t('nav.feedsTreeTitle')}
+            </span>
             {totalSourceCount > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-muted">
+              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                 {totalSourceCount}
               </span>
             )}
@@ -460,11 +486,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
               return (
                 <div key={pack.code}>
                   <div
-                    className={`group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[13px] transition-colors ${
+                    className={cn(
+                      'group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[13px] transition-colors',
                       isPackActive
-                        ? 'bg-selected text-selected-ink'
-                        : 'text-ink hover:bg-elevated'
-                    }`}
+                        ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-inset ring-sidebar-border/80'
+                        : 'text-sidebar-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+                    )}
                   >
                     <button
                       type="button"
@@ -472,33 +499,37 @@ export function Layout({ children }: { children: React.ReactNode }) {
                         e.stopPropagation();
                         togglePackFolder(pack.code);
                       }}
-                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors ${
+                      className={cn(
+                        'inline-flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
                         isPackActive
-                          ? 'text-selected-ink/80 hover:text-selected-ink'
-                          : 'text-muted hover:text-ink'
-                      }`}
+                          ? 'text-sidebar-accent-foreground/80 hover:text-sidebar-accent-foreground'
+                          : 'text-muted-foreground hover:text-sidebar-accent-foreground',
+                      )}
                       aria-label={
                         isExpanded ? t('nav.collapsePackAria') : t('nav.expandPackAria')
                       }
                       aria-expanded={isExpanded}
                     >
                       {isExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5" />
+                        <ChevronDown className="size-3.5" />
                       ) : (
-                        <ChevronRight className="h-3.5 w-3.5" />
+                        <ChevronRight className="size-3.5" />
                       )}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => navigate(`/?pack=${encodeURIComponent(pack.code)}`)}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
                         <Folder
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            isPackActive ? 'text-selected-ink' : 'text-muted'
-                          }`}
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            isPackActive
+                              ? 'text-sidebar-accent-foreground'
+                              : 'text-muted-foreground group-hover:text-sidebar-accent-foreground',
+                          )}
                         />
                         <span className="truncate font-medium">
                           {getPackLabel(pack.code, locale)}
@@ -506,11 +537,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       </span>
                       {isAuthenticated && packUnread > 0 && (
                         <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                          className={cn(
+                            'shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
                             isPackActive
-                              ? 'bg-selected-ink/15 text-selected-ink'
-                              : 'text-muted'
-                          }`}
+                              ? 'border border-sidebar-border bg-background text-foreground'
+                              : 'text-muted-foreground',
+                          )}
                         >
                           {packUnread}
                         </span>
@@ -519,9 +551,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   </div>
 
                   {isExpanded && (
-                    <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-line pl-2">
+                    <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-2">
                       {packFeeds.length === 0 ? (
-                        <div className="px-2 py-1 text-[11px] text-muted">
+                        <div className="px-2 py-1 text-[11px] text-muted-foreground">
                           {t('nav.feedsEmpty')}
                         </div>
                       ) : (
@@ -533,18 +565,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
                               type="button"
                               onClick={() => navigate(`/?sourceId=${feed.sourceId}`)}
                               title={feed.sourceName}
-                              className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors ${
+                              className={cn(
+                                'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
                                 isFeedActive
-                                  ? 'bg-selected font-medium text-selected-ink'
-                                  : 'text-muted hover:bg-elevated hover:text-ink'
-                              }`}
+                                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground ring-1 ring-inset ring-sidebar-border/80'
+                                  : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+                              )}
                             >
                               <span className="truncate">{feed.sourceName}</span>
                               {isAuthenticated && feed.unread > 0 && (
                                 <span
-                                  className={`shrink-0 font-mono text-[11px] tabular-nums ${
-                                    isFeedActive ? 'text-selected-ink/85' : 'text-muted'
-                                  }`}
+                                  className={cn(
+                                    'shrink-0 font-mono text-[11px] tabular-nums',
+                                    isFeedActive
+                                      ? 'text-sidebar-accent-foreground'
+                                      : 'text-muted-foreground',
+                                  )}
                                 >
                                   {feed.unread}
                                 </span>
@@ -564,80 +600,88 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <div className="flex-1" />
       )}
 
-      {/* Rail Footer: Compact Primary Actions + Account Status */}
-      <div className={`shrink-0 border-t border-line ${collapsed ? 'p-2' : 'p-2.5'}`}>
+      {/* Rail Footer: Compact Primary Actions + Account Status + Mascot Companion */}
+      <div className={cn('shrink-0 border-t border-sidebar-border', collapsed ? 'p-2' : 'p-2.5')}>
         {collapsed ? (
           <div className="flex flex-col items-center gap-1.5">
             {isAdmin && (
               <>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-sm"
                   onClick={() => setIngestOpen(true)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-surface text-ink transition-colors hover:bg-elevated"
                   title={t('nav.ingestUrl')}
                   aria-label={t('nav.ingestUrl')}
                 >
-                  <Plus className="h-4 w-4" />
-                </button>
-                <button
+                  <Plus className="size-4" />
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-sm"
                   onClick={triggerFetchNow}
                   disabled={isFetchingNow}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink disabled:opacity-50"
                   title={t('nav.fetchNow')}
                   aria-label={t('nav.fetchNow')}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isFetchingNow ? 'animate-spin' : ''}`} />
-                </button>
+                  <RefreshCw className={cn('size-3.5', isFetchingNow && 'animate-spin')} />
+                </Button>
               </>
             )}
             {isAuthenticated && user ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 onClick={logout}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-elevated"
+                className="hover:bg-sidebar-accent"
                 title={`${user.displayName || user.username} — ${t('nav.signOut')}`}
                 aria-label={t('nav.signOut')}
               >
                 <UserAvatar user={user} size="sm" />
-              </button>
+              </Button>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 onClick={openLoginModal}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-ink"
+                className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 title={t('nav.signIn')}
                 aria-label={t('nav.signIn')}
               >
-                <LogIn className="h-4 w-4" />
-              </button>
+                <LogIn className="size-4" />
+              </Button>
             )}
           </div>
         ) : (
           <div className="space-y-2">
             {isAdmin && (
               <div className="grid grid-cols-2 gap-1.5">
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="xs"
                   onClick={() => setIngestOpen(true)}
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-line bg-surface px-2 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated"
+                  className="h-8 justify-center px-2"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="size-3.5" />
                   <span className="truncate">{t('nav.ingestUrl')}</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="xs"
                   onClick={triggerFetchNow}
                   disabled={isFetchingNow}
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-line bg-surface px-2 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50"
+                  className="h-8 justify-center px-2"
                 >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${isFetchingNow ? 'animate-spin' : ''}`}
-                  />
+                  <RefreshCw className={cn('size-3.5', isFetchingNow && 'animate-spin')} />
                   <span className="truncate">
                     {isFetchingNow ? t('nav.fetching') : t('nav.fetchNow')}
                   </span>
-                </button>
+                </Button>
               </div>
             )}
 
@@ -645,82 +689,93 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <div className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <UserAvatar user={user} size="sm" />
-                  <span className="truncate font-medium text-ink">
+                  <span className="truncate font-medium text-sidebar-foreground">
                     {user.displayName || user.username}
                   </span>
                   {isAdmin && (
-                    <span className="shrink-0 rounded border border-line bg-elevated px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted">
+                    <Badge
+                      variant="secondary"
+                      className="h-4 border-sidebar-border px-1.5 py-0 text-[10px] leading-none text-muted-foreground"
+                    >
                       {t('nav.adminBadge')}
-                    </span>
+                    </Badge>
                   )}
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
                   onClick={logout}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  className="size-6 shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                   title={t('nav.signOut')}
                   aria-label={t('nav.signOut')}
                 >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
+                  <LogOut className="size-3.5" />
+                </Button>
               </div>
             ) : (
               <button
                 type="button"
                 onClick={openLoginModal}
-                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-muted transition-colors hover:bg-elevated hover:text-ink"
+                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
                 title={t('nav.adminLoginTitle')}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted/50" />
+                  <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
                   <span className="truncate">{t('nav.adminStatusOff')}</span>
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink">
-                  <LogIn className="h-3 w-3" />
+                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-sidebar-foreground">
+                  <LogIn className="size-3" />
                   <span>{t('nav.signIn')}</span>
                 </span>
               </button>
             )}
 
             {!isMobile ? (
-              <div className="flex items-center justify-between gap-2 border-t border-line/70 px-1.5 pt-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-card/70 px-2 py-1.5 shadow-xs">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <FathomMascot variant="radar" size="sm" className="!h-9 !w-9 !rounded-lg !p-0.5" />
                   <div className="min-w-0">
-                    <div className="truncate text-[11px] font-semibold tracking-tight text-ink">
+                    <div className="truncate text-[11px] font-semibold tracking-tight text-sidebar-foreground">
                       Fathom
                     </div>
-                    <div className="truncate text-[10px] text-muted">{t('nav.tagline')}</div>
+                    <div className="truncate text-[10px] text-muted-foreground">
+                      {t('nav.tagline')}
+                    </div>
                   </div>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-sm"
                   onClick={() => void handleCopyCuratedRss()}
-                  className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                    rssCopied
-                      ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
-                      : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-                  }`}
+                  className={cn(
+                    'size-7 shrink-0',
+                    rssCopied &&
+                      'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-400 dark:hover:text-emerald-400',
+                  )}
                   title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
                   aria-label={t('rss.curatedTitle')}
                 >
-                  {rssCopied ? <Check className="h-3.5 w-3.5" /> : <Rss className="h-3.5 w-3.5" />}
-                </button>
+                  {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
+                </Button>
               </div>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => void handleCopyCuratedRss()}
-                className={`flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-                  rssCopied
-                    ? 'border-sem-green/30 bg-sem-green/[0.08] text-sem-green'
-                    : 'border-line bg-surface text-muted hover:bg-elevated hover:text-ink'
-                }`}
+                className={cn(
+                  'min-h-[36px] w-full justify-center',
+                  rssCopied &&
+                    'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-400 dark:hover:text-emerald-400',
+                )}
                 title={t('rss.curatedTitle')}
               >
-                {rssCopied ? <Check className="h-3.5 w-3.5" /> : <Rss className="h-3.5 w-3.5" />}
+                {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
                 <span>{rssCopied ? t('rss.curatedCopied') : t('rss.curatedBtn')}</span>
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -729,12 +784,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Desktop Persistent Collapsible Left RSS Rail */}
+    <div className="flex min-h-screen bg-background text-foreground">
+      {/* Desktop Persistent Collapsible Left RSS Sidebar */}
       <aside
-        className={`sticky top-0 hidden h-screen shrink-0 border-r border-line transition-[width] duration-200 lg:block ${
-          sidebarCollapsed ? 'w-[60px]' : 'w-[252px]'
-        }`}
+        className={cn(
+          'sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:block',
+          sidebarCollapsed ? 'w-[60px]' : 'w-[252px]',
+        )}
       >
         {renderRailContent(sidebarCollapsed, false)}
       </aside>
@@ -743,70 +799,80 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 h-full w-[272px] max-w-[85vw] border-r border-line bg-rail">
+          <aside className="relative z-10 h-full w-[272px] max-w-[85vw] border-r border-sidebar-border bg-sidebar shadow-lg">
             {renderRailContent(false, true)}
           </aside>
         </div>
       )}
 
-      {/* Right Workspace Column: Sticky Command Top Bar + Main Content */}
+      {/* Right Workspace Column: New York Sticky Command Header + Main Content */}
       <div
-        className={`flex min-w-0 flex-1 flex-col ${
-          isDesktopSplitViewport ? 'xl:h-screen xl:overflow-hidden' : ''
-        }`}
+        className={cn(
+          'flex min-w-0 flex-1 flex-col',
+          isDesktopSplitViewport && 'xl:h-screen xl:overflow-hidden',
+        )}
       >
-        {/* Sticky Frosted Command Top Bar (52px) */}
-        <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-1.5 border-b border-line bg-canvas/85 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4">
-          {/* Left: Mobile Drawer Toggle + Scope Title + Unread Badge + Unread/All Segmented Toggle */}
+        {/* Sticky Frosted New York Command Header (52px) */}
+        <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-background/85 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4">
+          {/* Left: Mobile Drawer Toggle + Scope Title + Unread Badge + Unread/All Segmented Control */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={() => setMobileDrawerOpen(true)}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-elevated hover:text-ink md:h-8 md:w-8 lg:hidden"
+              className="size-9 shrink-0 md:size-8 lg:hidden"
               aria-label={t('nav.openSidebarAria')}
             >
-              <Menu className="h-4 w-4" />
-            </button>
+              <Menu className="size-4" />
+            </Button>
 
             <div className="flex min-w-0 items-center gap-2">
-              <h1 className="truncate text-sm font-semibold tracking-tight text-ink sm:text-[15px]">
+              <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-[15px]">
                 {activeScope.title}
               </h1>
               {typeof activeScope.unread === 'number' && activeScope.unread > 0 && (
-                <span className="shrink-0 rounded-full border border-line bg-elevated px-2 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums text-ink">
+                <Badge
+                  variant="secondary"
+                  className="h-5 rounded-full border-border/70 px-2 py-0 font-mono text-[11px] leading-none tabular-nums"
+                >
                   {activeScope.unread}
-                </span>
+                </Badge>
               )}
             </div>
 
             {isRadarRoute && isAuthenticated && (
               <div
-                className="ml-1 hidden items-center rounded-full border border-line bg-rail p-0.5 sm:inline-flex"
+                className="ml-1 hidden h-8 items-center rounded-md border border-border bg-muted p-0.5 sm:inline-flex"
                 role="group"
                 aria-label={t('feed.readFilterAria')}
               >
                 <button
                   type="button"
                   onClick={() => setUnreadOnly(true)}
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  aria-pressed={unreadOnly}
+                  className={cn(
+                    'inline-flex h-full items-center rounded-[5px] border border-transparent px-2.5 text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                     unreadOnly
-                      ? 'bg-selected text-selected-ink'
-                      : 'text-muted hover:text-ink'
-                  }`}
+                      ? 'bg-background text-foreground shadow-xs dark:border-input dark:bg-input/30'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
                 >
                   {t('feed.unreadOnly')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setUnreadOnly(false)}
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  aria-pressed={!unreadOnly}
+                  className={cn(
+                    'inline-flex h-full items-center rounded-[5px] border border-transparent px-2.5 text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                     !unreadOnly
-                      ? 'bg-selected text-selected-ink'
-                      : 'text-muted hover:text-ink'
-                  }`}
+                      ? 'bg-background text-foreground shadow-xs dark:border-input dark:bg-input/30'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
                 >
                   {t('feed.all')}
                 </button>
@@ -814,172 +880,202 @@ export function Layout({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {/* Center: Instant Search Input with inline '/' shortcut keycap (on Radar) */}
+          {/* Center: Instant Search Input with inline '/' shortcut Kbd (on Radar) */}
           {isRadarRoute && (
             <div className="relative hidden max-w-md flex-1 md:block">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
-              <input
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
                 ref={searchInputRef}
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('feed.searchPlaceholder')}
-                className="h-8 w-full rounded-md border border-line bg-rail pl-8 pr-8 text-xs text-ink outline-none transition-colors placeholder:text-muted focus:border-ink focus:bg-canvas"
+                className="h-8 bg-muted/50 pl-8 pr-8 text-xs focus-visible:bg-background"
               />
               {search ? (
                 <button
                   type="button"
                   onClick={() => setSearch('')}
-                  className="absolute right-2 top-1.5 rounded p-0.5 text-muted hover:text-ink"
+                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   aria-label={t('common.clear')}
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="size-3.5" />
                 </button>
               ) : (
-                <kbd className="pointer-events-none absolute right-2 top-1.5 rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">
-                  /
-                </kbd>
+                <Kbd className="absolute right-1.5 top-1/2 -translate-y-1/2">/</Kbd>
               )}
             </div>
           )}
 
-          {/* Right: View Mode Switcher, Mark Read, 中/EN, Theme, ?, Admin */}
+          {/* Right: View Mode Switcher, Mark Read, 中/EN, Theme, ?, Account / Login */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {isRadarRoute && (
               <>
                 <ViewModeSegmented value={viewMode} onChange={setViewMode} />
 
                 {isAuthenticated && (
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() =>
                       requireAuth(() =>
                         triggerMarkScopeRead({
                           packCode:
                             activeSourceId === null && activePack !== 'all' ? activePack : null,
                           sourceId: activeSourceId,
-                        })
+                        }),
                       )
                     }
                     disabled={isMarkingRead}
-                    className="inline-flex h-9 min-w-[36px] items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink transition-colors hover:bg-elevated disabled:opacity-50 md:h-8 md:min-w-0 md:px-2.5"
+                    className="h-9 min-w-[36px] px-2 md:h-8 md:min-w-0 md:px-2.5"
                     title={t('feed.markReadScopeTitle', { action: markAllLabel })}
                   >
-                    <CheckCheck className="h-3.5 w-3.5 text-muted" />
+                    <CheckCheck className="size-3.5 text-muted-foreground" />
                     <span className="hidden 2xl:inline">
                       {isMarkingRead ? t('feed.markingRead') : markAllLabel}
                     </span>
-                  </button>
+                  </Button>
                 )}
+
+                <Separator orientation="vertical" className="mx-0.5 hidden h-4 sm:block" />
               </>
             )}
 
             {/* 中 / EN */}
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={toggleLocale}
-              className="inline-flex h-9 items-center gap-0.5 rounded-md border border-line bg-surface px-2 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink md:h-8"
+              className="h-9 gap-0.5 px-2 text-muted-foreground md:h-8"
               title={t('lang.switchTitle')}
               aria-label={t('lang.switchAria')}
             >
-              <span className={locale === 'zh-CN' ? 'font-semibold text-ink' : 'text-muted'}>
+              <span
+                className={
+                  locale === 'zh-CN' ? 'font-semibold text-foreground' : 'text-muted-foreground'
+                }
+              >
                 中
               </span>
-              <span className="text-line">/</span>
+              <span className="text-border">/</span>
               <span
-                className={`font-mono text-[11px] ${
-                  locale === 'en' ? 'font-semibold text-ink' : 'text-muted'
-                }`}
+                className={cn(
+                  'font-mono text-[11px]',
+                  locale === 'en' ? 'font-semibold text-foreground' : 'text-muted-foreground',
+                )}
               >
                 EN
               </span>
-            </button>
+            </Button>
 
             {/* Light / Dark Theme */}
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={toggleTheme}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink md:h-8 md:w-8"
+              className="size-9 text-muted-foreground hover:text-foreground md:size-8"
               title={theme === 'dark' ? t('theme.switchToLight') : t('theme.switchToDark')}
               aria-label={t('theme.toggleAria')}
             >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
+              {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+            </Button>
 
             {/* Keyboard Shortcuts (?) */}
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon-sm"
               onClick={() => setShortcutsOpen(true)}
-              className="hidden h-8 w-8 items-center justify-center rounded-md border border-line bg-surface font-mono text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-ink sm:inline-flex"
+              className="hidden font-mono text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
               title={t('nav.shortcutsTitle')}
               aria-label={t('nav.shortcutsAria')}
             >
               ?
-            </button>
+            </Button>
 
             {/* Account Display / Sign In Button */}
             {isAuthenticated && user ? (
-              <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface pl-1.5 pr-1 text-xs md:h-8">
+              <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-input bg-background pl-1.5 pr-1 text-xs shadow-xs dark:bg-input/30 md:h-8">
                 <UserAvatar user={user} size="sm" />
-                <span className="hidden max-w-[110px] truncate font-medium text-ink sm:inline">
+                <span className="hidden max-w-[110px] truncate font-medium text-foreground sm:inline">
                   {user.displayName || user.username}
                 </span>
                 {isAdmin && (
-                  <span className="hidden rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted md:inline">
+                  <Badge
+                    variant="secondary"
+                    className="hidden h-4 px-1.5 py-0 text-[10px] leading-none text-muted-foreground md:inline-flex"
+                  >
                     {t('nav.adminBadge')}
-                  </span>
+                  </Badge>
                 )}
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
                   onClick={logout}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted transition-colors hover:bg-elevated hover:text-ink md:h-6 md:w-6"
+                  className="size-7 text-muted-foreground hover:text-foreground md:size-6"
                   title={t('nav.signOut')}
                   aria-label={t('nav.signOut')}
                 >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
+                  <LogOut className="size-3.5" />
+                </Button>
               </div>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="default"
+                size="sm"
                 onClick={openLoginModal}
-                className="inline-flex h-9 min-w-[36px] items-center justify-center gap-1.5 rounded-md bg-selected px-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90 md:h-8 md:min-w-0"
+                className="h-9 min-w-[36px] px-2.5 md:h-8 md:min-w-0"
                 title={t('nav.adminLoginTitle')}
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="size-3.5" />
                 <span className="hidden sm:inline">{t('nav.signIn')}</span>
-              </button>
+              </Button>
             )}
           </div>
         </header>
 
         {/* OAuth Callback Error Banner */}
         {authError && (
-          <div className="flex items-center justify-between gap-3 border-b border-sem-red/30 bg-sem-red/[0.06] px-4 py-2 text-xs font-medium text-sem-red">
-            <span>{formatOAuthError(authError, t)}</span>
-            <button
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-destructive/25 bg-destructive/10 px-4 py-2 text-xs font-medium text-destructive"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="size-3.5 shrink-0" />
+              <span>{formatOAuthError(authError, t)}</span>
+            </span>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               onClick={clearAuthError}
-              className="rounded p-0.5 text-sem-red/80 hover:bg-sem-red/10 hover:text-sem-red"
+              className="size-6 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
               aria-label={t('feed.dismissMessageAria')}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
+              <X className="size-3.5" />
+            </Button>
           </div>
         )}
 
         {/* Global Action Feedback Banner (from Fetch / Mark Read) */}
         {bannerMessage && (
-          <div className="flex items-center justify-between gap-3 border-b border-line bg-elevated px-4 py-2 text-xs font-medium text-ink">
+          <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/60 px-4 py-2 text-xs font-medium text-foreground">
             <span>{bannerMessage}</span>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               onClick={() => setBannerMessage(null)}
-              className="rounded p-0.5 text-muted hover:bg-surface hover:text-ink"
+              className="size-6 text-muted-foreground hover:text-foreground"
               aria-label={t('feed.dismissMessageAria')}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
+              <X className="size-3.5" />
+            </Button>
           </div>
         )}
 
@@ -991,13 +1087,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
         ) : (
           <main className="w-full flex-1">
             <div
-              className={`mx-auto w-full px-4 py-6 sm:px-6 ${
-                isDetailRoute
-                  ? 'max-w-6xl'
-                  : isRadarRoute
-                    ? 'max-w-5xl'
-                    : 'max-w-5xl'
-              }`}
+              className={cn(
+                'mx-auto w-full px-4 py-6 sm:px-6',
+                isDetailRoute ? 'max-w-6xl' : 'max-w-5xl',
+              )}
             >
               {children}
             </div>
@@ -1043,42 +1136,54 @@ function RailNavItem({
       type="button"
       onClick={onClick}
       title={collapsed ? `${label}${showBadge ? ` (${badge})` : ''}` : undefined}
-      className={`relative flex min-h-[36px] w-full items-center rounded-md text-[13px] transition-colors md:min-h-0 ${
-        collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5'
-      } ${
+      aria-current={active ? 'page' : undefined}
+      className={cn(
+        'group relative flex min-h-[36px] w-full items-center rounded-md text-[13px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50 md:min-h-0',
+        collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5',
         active
-          ? 'bg-selected font-medium text-selected-ink'
-          : 'font-medium text-muted hover:bg-elevated hover:text-ink'
-      }`}
+          ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-inset ring-sidebar-border/80'
+          : 'font-medium text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+      )}
     >
       <span className="flex min-w-0 items-center gap-2.5">
-        {icon}
+        <span
+          className={cn(
+            'inline-flex shrink-0 items-center justify-center',
+            active
+              ? 'text-sidebar-accent-foreground'
+              : 'text-muted-foreground group-hover:text-sidebar-accent-foreground',
+          )}
+        >
+          {icon}
+        </span>
         {!collapsed && <span className="truncate">{label}</span>}
       </span>
 
       {!collapsed && showBadge && (
-        <span
-          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-            active
-              ? 'bg-selected-ink/15 text-selected-ink'
-              : badgeTone === 'green'
-                ? 'bg-sem-green/[0.10] text-sem-green'
-                : 'bg-elevated text-muted'
-          }`}
+        <Badge
+          variant={badgeTone === 'green' ? 'success' : 'secondary'}
+          className={cn(
+            'h-5 px-1.5 py-0 font-mono text-[11px] leading-none tabular-nums',
+            badgeTone !== 'green' &&
+              (active
+                ? 'border-sidebar-border bg-background text-foreground'
+                : 'border-transparent bg-sidebar-accent text-muted-foreground'),
+          )}
         >
           {badge}
-        </span>
+        </Badge>
       )}
 
       {collapsed && showBadge && (
         <span
-          className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${
-            active
-              ? 'bg-selected-ink'
-              : badgeTone === 'green'
-                ? 'bg-sem-green'
-                : 'bg-ink/60'
-          }`}
+          className={cn(
+            'absolute right-1.5 top-1.5 size-1.5 rounded-full',
+            badgeTone === 'green'
+              ? 'bg-emerald-600 dark:bg-emerald-400'
+              : active
+                ? 'bg-sidebar-primary'
+                : 'bg-sidebar-foreground/50',
+          )}
         />
       )}
     </button>
@@ -1096,19 +1201,19 @@ function ViewModeSegmented({
   const options: { mode: ViewMode; icon: React.ReactNode; label: string; title: string }[] = [
     {
       mode: 'split',
-      icon: <Columns2 className="h-3.5 w-3.5" />,
+      icon: <Columns2 className="size-3.5" />,
       label: t('feed.splitViewShort'),
       title: t('feed.splitView'),
     },
     {
       mode: 'cards',
-      icon: <LayoutGrid className="h-3.5 w-3.5" />,
+      icon: <LayoutGrid className="size-3.5" />,
       label: t('feed.cardViewShort'),
       title: t('feed.cardView'),
     },
     {
       mode: 'compact',
-      icon: <List className="h-3.5 w-3.5" />,
+      icon: <List className="size-3.5" />,
       label: t('feed.compactViewShort'),
       title: t('feed.compactView'),
     },
@@ -1116,7 +1221,7 @@ function ViewModeSegmented({
 
   return (
     <div
-      className="inline-flex h-9 items-center rounded-md border border-line bg-rail p-0.5 md:h-8"
+      className="inline-flex h-9 items-center rounded-md border border-border bg-muted p-0.5 md:h-8"
       role="group"
       aria-label={t('feed.viewModeAria')}
     >
@@ -1130,11 +1235,12 @@ function ViewModeSegmented({
             title={opt.title}
             aria-label={opt.title}
             aria-pressed={active}
-            className={`inline-flex h-full items-center gap-1 rounded px-1.5 text-xs font-medium transition-colors sm:px-2 ${
+            className={cn(
+              'inline-flex h-full items-center gap-1 rounded-[5px] border border-transparent px-1.5 text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:px-2',
               active
-                ? 'bg-selected text-selected-ink'
-                : 'text-muted hover:text-ink'
-            }`}
+                ? 'bg-background text-foreground shadow-xs dark:border-input dark:bg-input/30'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
           >
             {opt.icon}
             <span className="hidden xl:inline">{opt.label}</span>
@@ -1147,7 +1253,7 @@ function ViewModeSegmented({
 
 function formatOAuthError(
   reason: string,
-  t: ReturnType<typeof useI18n>['t']
+  t: ReturnType<typeof useI18n>['t'],
 ): string {
   if (reason === 'access_denied') return t('auth.oauthError.access_denied');
   if (reason === 'invalid_state') return t('auth.oauthError.invalid_state');
@@ -1165,7 +1271,7 @@ function UserAvatar({
   const [imgFailed, setImgFailed] = useState(false);
   const label = (user.displayName || user.username || '?').trim();
   const initial = label.charAt(0).toUpperCase() || '?';
-  const dim = size === 'md' ? 'h-7 w-7 text-xs' : 'h-5 w-5 text-[10px]';
+  const dim = size === 'md' ? 'size-7 text-xs' : 'size-5 text-[10px]';
 
   if (user.avatarUrl && !imgFailed) {
     return (
@@ -1173,14 +1279,17 @@ function UserAvatar({
         src={user.avatarUrl}
         alt={label}
         onError={() => setImgFailed(true)}
-        className={`${dim} shrink-0 rounded-full border border-line object-cover`}
+        className={cn(dim, 'shrink-0 rounded-full border border-border object-cover')}
       />
     );
   }
 
   return (
     <span
-      className={`${dim} inline-flex shrink-0 items-center justify-center rounded-full bg-selected font-semibold text-selected-ink`}
+      className={cn(
+        dim,
+        'inline-flex shrink-0 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground',
+      )}
       aria-hidden="true"
     >
       {initial}
@@ -1217,14 +1326,6 @@ function LoginModal({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -1239,60 +1340,46 @@ function LoginModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-sm rounded-card border border-line bg-surface p-5"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('auth.modalTitle')}
-      >
-        <div className="relative flex flex-col items-center pt-1 text-center">
-          <button
-            type="button"
-            onClick={onClose}
-            className="absolute right-0 top-0 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted hover:bg-elevated hover:text-ink"
-            aria-label={t('common.close')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+      <DialogContent className="max-w-sm gap-4" closeLabel={t('common.close')}>
+        <DialogHeader className="items-center pt-1 text-center sm:text-center">
           <FathomMascot variant="radar" size="sm" />
-          <h2 className="mt-2.5 text-base font-bold tracking-tight text-ink">
+          <DialogTitle className="mt-1.5 text-base font-semibold tracking-tight">
             {t('auth.modalTitle')}
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-muted">{t('auth.modalSubtitle')}</p>
-        </div>
+          </DialogTitle>
+          <DialogDescription className="text-xs leading-relaxed">
+            {t('auth.modalSubtitle')}
+          </DialogDescription>
+        </DialogHeader>
 
         {currentUser && currentUser.role !== 'ADMIN' && (
-          <div className="mt-3 rounded-lg border border-line bg-elevated px-3 py-2 text-xs leading-relaxed text-muted">
+          <div className="rounded-md border border-border bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
             {t('auth.signedInUserUpgradeNote', { username: currentUser.username })}
           </div>
         )}
 
         {/* Primary Action: GitHub OAuth */}
-        <div className="mt-4">
+        <div>
           {githubOAuthEnabled ? (
             <a
               href={api.githubLoginUrl()}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-selected px-4 py-2.5 text-xs font-medium text-selected-ink transition-opacity hover:opacity-90"
+              className={cn(buttonVariants({ variant: 'default', size: 'default' }), 'w-full text-xs')}
             >
-              <GitHubIcon className="h-4 w-4" />
+              <GitHubIcon className="size-4" />
               <span>{t('auth.continueWithGithub')}</span>
             </a>
           ) : (
             <div className="space-y-2">
-              <button
-                type="button"
-                disabled
-                className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-line bg-elevated px-4 py-2.5 text-xs font-medium text-muted opacity-70"
-              >
-                <GitHubIcon className="h-4 w-4" />
+              <Button type="button" variant="secondary" disabled className="w-full text-xs">
+                <GitHubIcon className="size-4" />
                 <span>{t('auth.continueWithGithub')}</span>
-              </button>
-              <p className="text-center text-[11px] leading-relaxed text-muted">
+              </Button>
+              <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
                 {t('auth.githubDisabledNote')}
               </p>
             </div>
@@ -1300,56 +1387,63 @@ function LoginModal({
         </div>
 
         {/* Divider */}
-        <div className="my-4 flex items-center gap-3 text-[11px] text-muted">
-          <span className="h-px flex-1 bg-line" />
-          <span>{t('common.or')}</span>
-          <span className="h-px flex-1 bg-line" />
+        <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+          <Separator className="flex-1" />
+          <span className="shrink-0">{t('common.or')}</span>
+          <Separator className="flex-1" />
         </div>
 
         {/* Secondary Action: Admin Password Login */}
         <form onSubmit={handleSubmit} className="space-y-3">
-          <div>
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold text-ink" htmlFor="admin-password">
-                {t('auth.adminSectionTitle')}
-              </label>
-            </div>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+          <div className="space-y-1.5">
+            <label
+              className="block text-xs font-semibold leading-none text-foreground"
+              htmlFor="admin-password"
+            >
+              {t('auth.adminSectionTitle')}
+            </label>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
               {t('auth.modalDescBefore')}
-              <code className="rounded bg-elevated px-1 py-0.5 font-mono text-ink">
+              <code className="rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                 FATHOM_ADMIN_PASSWORD
               </code>
               {t('auth.modalDescAfter')}
             </p>
-            <input
+            <Input
               id="admin-password"
               type="password"
               required
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder={t('auth.passwordPlaceholder')}
-              className="mt-2 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-ink"
+              aria-invalid={Boolean(error)}
+              className="mt-1"
             />
           </div>
-          {error && <p className="text-xs text-sem-red">{error}</p>}
-          <div className="flex justify-end gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-line bg-surface px-3.5 py-1.5 text-xs font-medium text-muted hover:bg-elevated hover:text-ink"
+
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <DialogFooter className="pt-1">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg border border-line bg-elevated px-4 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-selected hover:text-selected-ink disabled:opacity-50"
-            >
+            </Button>
+            <Button type="submit" variant="secondary" size="sm" disabled={submitting}>
               {submitting ? t('auth.verifying') : t('auth.signInAsAdmin')}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
