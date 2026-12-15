@@ -11,12 +11,12 @@ import {
   queryItemForOg,
   resolvePublicBaseUrl,
 } from './og';
+import { digestsRoutes } from './routes/digests';
 import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
 import { itemRoutes } from './routes/items';
 import { libraryRoutes } from './routes/library';
 import {
-  digestsRoutes,
   itemActionRoutes,
   packsRoutes,
   sourcesRoutes,

@@ -155,7 +155,7 @@ function mapNote(row: Record<string, unknown>, authenticated: boolean): Note {
   };
 }
 
-function mapItemCard(row: Record<string, unknown>, authenticated: boolean): ItemCard {
+export function mapItemCard(row: Record<string, unknown>, authenticated: boolean): ItemCard {
   const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
   const metaPack =
     typeof metadata.pack_code === 'string' && metadata.pack_code.trim()

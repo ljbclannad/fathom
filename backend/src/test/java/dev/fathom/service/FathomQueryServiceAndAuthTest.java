@@ -598,7 +598,8 @@ class FathomQueryServiceAndAuthTest {
                 "/api/sources",
                 "/api/sources/opml/export",
                 "/api/packs",
-                "/api/digests"
+                "/api/digests",
+                "/api/digests/weekly"
         );
         for (String path : publicGetPaths) {
             assertThat(runFilter(filter, "GET", path, null).getStatus()).as("Anon GET " + path).isEqualTo(200);

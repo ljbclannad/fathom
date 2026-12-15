@@ -13,9 +13,11 @@ import dev.fathom.mapper.ItemMapper;
 import dev.fathom.mapper.SourceMapper;
 import dev.fathom.mapper.UserNoteMapper;
 import dev.fathom.model.SecurityReport;
+import dev.fathom.service.github.GitHubUrlCanonicalizer;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -46,6 +48,13 @@ public class FathomQueryService {
     public static final int DEFAULT_TAG_STATS_LIMIT = 10;
     public static final int MAX_TAG_STATS_LIMIT = 30;
     public static final int MIN_WINDOW_TAG_COUNT = 3;
+    public static final int DEFAULT_WEEKLY_DAYS = 7;
+    public static final int MIN_WEEKLY_DAYS = 1;
+    public static final int MAX_WEEKLY_DAYS = 30;
+    public static final int DEFAULT_WEEKLY_LIMIT = 10;
+    public static final int MIN_WEEKLY_LIMIT = 1;
+    public static final int MAX_WEEKLY_LIMIT = 20;
+    public static final int MAX_WEEKLY_CANDIDATE_WINDOW = 80;
     public static final Set<String> GENERIC_FILLER_TAGS = Set.of("article", "repo", "release", "github", "news");
 
     private final SourceMapper sourceMapper;
@@ -175,6 +184,221 @@ public class FathomQueryService {
             return DEFAULT_TAG_STATS_LIMIT;
         }
         return Math.max(1, Math.min(limit, MAX_TAG_STATS_LIMIT));
+    }
+
+    public static int normalizeWeeklyDays(Integer days) {
+        if (days == null) {
+            return DEFAULT_WEEKLY_DAYS;
+        }
+        return Math.max(MIN_WEEKLY_DAYS, Math.min(days, MAX_WEEKLY_DAYS));
+    }
+
+    public static int normalizeWeeklyDays(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_WEEKLY_DAYS;
+        }
+        try {
+            return normalizeWeeklyDays(Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException e) {
+            return DEFAULT_WEEKLY_DAYS;
+        }
+    }
+
+    public static int normalizeWeeklyLimit(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_WEEKLY_LIMIT;
+        }
+        return Math.max(MIN_WEEKLY_LIMIT, Math.min(limit, MAX_WEEKLY_LIMIT));
+    }
+
+    public static int normalizeWeeklyLimit(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_WEEKLY_LIMIT;
+        }
+        try {
+            return normalizeWeeklyLimit(Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException e) {
+            return DEFAULT_WEEKLY_LIMIT;
+        }
+    }
+
+    public static String normalizeWeeklyPack(String pack) {
+        if (pack == null) {
+            return null;
+        }
+        String trimmed = pack.trim();
+        if (trimmed.isEmpty() || "all".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    public WeeklyTopDto getWeeklyTop(int days, int limit, String pack, Long userId) {
+        return getWeeklyTop(Integer.valueOf(days), Integer.valueOf(limit), pack, userId);
+    }
+
+    public WeeklyTopDto getWeeklyTop(Integer days, Integer limit, String pack, Long userId) {
+        int effectiveDays = normalizeWeeklyDays(days);
+        int effectiveLimit = normalizeWeeklyLimit(limit);
+        String normalizedPack = normalizeWeeklyPack(pack);
+
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime weekStart = now.minusDays(effectiveDays);
+
+        List<ItemEntity> items = itemMapper.selectList(
+                new LambdaQueryWrapper<ItemEntity>()
+                        .orderByDesc(ItemEntity::getPublishedAt)
+                        .orderByDesc(ItemEntity::getFetchedAt)
+        );
+        if (items.isEmpty()) {
+            return new WeeklyTopDto(
+                    effectiveDays,
+                    effectiveLimit,
+                    normalizedPack,
+                    weekStart,
+                    now,
+                    now,
+                    0L,
+                    0L,
+                    0L,
+                    List.of(),
+                    List.of()
+            );
+        }
+
+        Map<Long, SourceEntity> sourcesById = sourceMapper.selectList(null).stream()
+                .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
+        Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
+                .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
+        Map<Long, UserNoteEntity> notesByItemId = loadNotesByItemId(userId);
+
+        long totalSignals = 0L;
+        long mustReadCount = 0L;
+        long analyzedCount = 0L;
+        Map<String, Long> packCounts = new HashMap<>();
+        List<ItemCardDto> candidates = new ArrayList<>();
+
+        for (ItemEntity item : items) {
+            if (item == null) {
+                continue;
+            }
+            OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+            if (effectiveTime == null || effectiveTime.isBefore(weekStart)) {
+                continue;
+            }
+
+            SourceEntity source = item.getSourceId() != null ? sourcesById.get(item.getSourceId()) : null;
+            String itemPack = resolveItemPack(item, source);
+            if (normalizedPack != null && !normalizedPack.equalsIgnoreCase(itemPack)) {
+                continue;
+            }
+
+            totalSignals++;
+
+            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+            boolean isSkip = false;
+            if (analysis != null) {
+                analyzedCount++;
+                String verdict = analysis.getVerdict();
+                isSkip = "skip".equalsIgnoreCase(verdict);
+                boolean isMustRead = "must_read".equalsIgnoreCase(verdict)
+                        || (!isSkip && analysis.getScore() != null && analysis.getScore() >= 80);
+                if (isMustRead) {
+                    mustReadCount++;
+                }
+            }
+
+            if (!isSkip) {
+                packCounts.merge(itemPack, 1L, Long::sum);
+                UserNoteEntity note = notesByItemId.get(item.getId());
+                candidates.add(ApiDtos.toCard(item, source, analysis, note));
+            }
+        }
+
+        List<WeeklyPackCountDto> packBreakdown = packCounts.entrySet().stream()
+                .sorted(Comparator.<Map.Entry<String, Long>>comparingLong(Map.Entry::getValue).reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .map(e -> new WeeklyPackCountDto(e.getKey(), e.getValue()))
+                .toList();
+
+        candidates.sort(feedComparator("score"));
+        int candidateWindow = Math.min(Math.max(effectiveLimit * 4, 20), MAX_WEEKLY_CANDIDATE_WINDOW);
+        List<ItemCardDto> candidateSlice = candidates.size() > candidateWindow
+                ? candidates.subList(0, candidateWindow)
+                : candidates;
+        List<ItemCardDto> topItems = deduplicateWeeklyItems(candidateSlice, effectiveLimit);
+
+        return new WeeklyTopDto(
+                effectiveDays,
+                effectiveLimit,
+                normalizedPack,
+                weekStart,
+                now,
+                now,
+                totalSignals,
+                mustReadCount,
+                analyzedCount,
+                packBreakdown,
+                topItems
+        );
+    }
+
+    public static List<ItemCardDto> deduplicateWeeklyItems(List<ItemCardDto> orderedCandidates, int limit) {
+        if (orderedCandidates == null || orderedCandidates.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        Set<String> seenKeys = new HashSet<>();
+        List<ItemCardDto> selected = new ArrayList<>(Math.min(limit, orderedCandidates.size()));
+        for (ItemCardDto card : orderedCandidates) {
+            if (card == null) {
+                continue;
+            }
+            String dedupKey = resolveWeeklyDedupKey(card);
+            if (seenKeys.add(dedupKey)) {
+                selected.add(card);
+                if (selected.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return selected;
+    }
+
+    public static String resolveWeeklyDedupKey(ItemCardDto card) {
+        if (card.metadata() != null) {
+            Object rawRepo = card.metadata().get("repo_full_name");
+            if (rawRepo instanceof String repoStr && !repoStr.isBlank()) {
+                String cleanedRepo = stripTrailingSlashes(repoStr.trim());
+                Optional<GitHubUrlCanonicalizer.RepoRef> fromMeta = GitHubUrlCanonicalizer.extractRepoRef(cleanedRepo);
+                if (fromMeta.isPresent()) {
+                    return "repo:" + fromMeta.get().fullName().toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+
+        String canonicalUrl = card.canonicalUrl();
+        if (canonicalUrl != null && !canonicalUrl.isBlank()) {
+            Optional<GitHubUrlCanonicalizer.RepoRef> fromUrl = GitHubUrlCanonicalizer.extractRepoRef(canonicalUrl);
+            if (fromUrl.isPresent()) {
+                return "repo:" + fromUrl.get().fullName().toLowerCase(Locale.ROOT);
+            }
+            String normalizedUrl = stripTrailingSlashes(GitHubUrlCanonicalizer.canonicalizeUrl(canonicalUrl))
+                    .toLowerCase(Locale.ROOT);
+            return "url:" + normalizedUrl;
+        }
+
+        return "id:" + card.id();
+    }
+
+    private static String stripTrailingSlashes(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '/') {
+            end--;
+        }
+        return value.substring(0, end);
     }
 
     private List<ItemCardDto> listFeedInternal(String packCode,

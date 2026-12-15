@@ -308,6 +308,25 @@ export interface DigestItem {
   createdAt: string;
 }
 
+export interface WeeklyPackCount {
+  packCode: string;
+  count: number;
+}
+
+export interface WeeklyTopResponse {
+  days: number;
+  limit: number;
+  pack: string | null;
+  weekStart: string;
+  weekEnd: string;
+  generatedAt: string;
+  totalSignals: number;
+  mustReadCount: number;
+  analyzedCount: number;
+  packBreakdown: WeeklyPackCount[];
+  items: ItemCard[];
+}
+
 export type WebhookProvider = 'feishu' | 'generic' | 'slack' | 'discord';
 
 export interface WebhookItem {

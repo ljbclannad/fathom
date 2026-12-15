@@ -181,6 +181,25 @@ public final class ApiDtos {
         }
     }
 
+    public record WeeklyPackCountDto(
+            String packCode,
+            long count
+    ) {}
+
+    public record WeeklyTopDto(
+            int days,
+            int limit,
+            String pack,
+            OffsetDateTime weekStart,
+            OffsetDateTime weekEnd,
+            OffsetDateTime generatedAt,
+            long totalSignals,
+            long mustReadCount,
+            long analyzedCount,
+            List<WeeklyPackCountDto> packBreakdown,
+            List<ItemCardDto> items
+    ) {}
+
     public record UpsertWebhookRequest(
             Long id,
             @NotBlank String name,

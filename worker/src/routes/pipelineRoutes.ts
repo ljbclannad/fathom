@@ -8,7 +8,7 @@ import type {
   SourceItem,
   WorkerEnv,
 } from '../types';
-import { askAboutItem, generateDigest, listDigests } from '../analyzer/qaAndDigest';
+import { askAboutItem } from '../analyzer/qaAndDigest';
 import {
   cleanupOldSkipNoise,
   ingestManualUrl,
@@ -575,26 +575,7 @@ itemActionRoutes.post('/:id/ask', requireAdmin, async (c) => {
 });
 
 // =============================================================================
-// /api/digests
+// /api/digests (re-exported from ./digests)
 // =============================================================================
 
-export const digestsRoutes = new Hono<AppEnv>();
-
-digestsRoutes.get('/', async (c) => {
-  const rawLimit = c.req.query('limit');
-  const limit = rawLimit ? Number.parseInt(rawLimit, 10) : 30;
-  const digests = await listDigests(c.env, Number.isFinite(limit) ? limit : 30);
-  return c.json(digests);
-});
-
-digestsRoutes.post('/generate', requireAdmin, async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
-    hours?: number;
-    push?: boolean;
-  } | null;
-  const created = await generateDigest(c.env, {
-    hours: body?.hours,
-    push: body?.push,
-  });
-  return c.json(created, 201);
-});
+export { digestsRoutes } from './digests';
