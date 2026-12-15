@@ -98,7 +98,7 @@ export function formatCacheControl(policy: EdgeCachePolicy): string {
   return `public, max-age=${policy.maxAge}, s-maxage=${policy.sMaxAge}, stale-while-revalidate=${policy.swr}`;
 }
 
-function getDefaultEdgeCache(): Cache | null {
+export function getDefaultEdgeCache(): Cache | null {
   if (typeof caches === 'undefined' || !caches) {
     return null;
   }

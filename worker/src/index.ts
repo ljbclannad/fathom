@@ -11,7 +11,12 @@ import {
   runFetchCycle,
 } from './collectors/pipeline';
 import { getSql } from './db';
-import { edgeCacheMiddleware } from './lib/edgeCache';
+import {
+  buildCanonicalCacheKey,
+  edgeCacheMiddleware,
+  getDefaultEdgeCache,
+  hasAuthCredentials,
+} from './lib/edgeCache';
 import {
   injectItemOgTags,
   parsePositiveItemId,
@@ -95,10 +100,9 @@ app.use(
   })
 );
 
-// Edge cache for anonymous public GET /api/*, /sitemap.xml, and /weekly routes (strict auth bypass before attachUser)
+// Edge cache for anonymous public GET /api/* and /sitemap.xml routes (strict auth bypass before attachUser)
 app.use('/api/*', edgeCacheMiddleware);
 app.use('/sitemap.xml', edgeCacheMiddleware);
-app.use('/weekly', edgeCacheMiddleware);
 
 // Attach authenticated user context (JWT Bearer) for all /api/* routes
 app.use('/api/*', attachUser);
@@ -171,6 +175,7 @@ app.get('/sitemap.xml', async (c) => {
 });
 
 // Dynamic Weekly Top 10 SEO HTML (meta + ItemList JSON-LD + semantic pre-render)
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
 app.get('/weekly', async (c) => {
   if (!c.env.ASSETS) {
     return c.json(
@@ -188,7 +193,41 @@ app.get('/weekly', async (c) => {
   }
 
   const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+
+  const assetFingerprint =
+    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
+    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
+    'default';
+
+  const canonicalReq = buildCanonicalCacheKey(c.req.url);
+  const versionedUrl = new URL(canonicalReq.url);
+  versionedUrl.searchParams.set('__asset', assetFingerprint);
+  const cacheKey = new Request(versionedUrl.toString(), { method: 'GET' });
+
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        const headers = new Headers(cached.headers);
+        headers.set('X-Fathom-Cache', 'HIT');
+        if (!headers.get('Vary')) {
+          headers.set('Vary', 'Authorization, Cookie');
+        }
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers,
+        });
+      }
+    } catch {
+      // Fall through to origin on transient Cache API error
+    }
+  }
+
   let injectedHtml = baseHtml;
+  let seoSucceeded = false;
   try {
     const sql = getSql(c.env);
     const weekly = await queryWeeklyTop(
@@ -202,17 +241,48 @@ app.get('/weekly', async (c) => {
     );
     const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
     injectedHtml = injectWeeklySeoHtml(baseHtml, weekly, baseUrl);
+    seoSucceeded = true;
   } catch (err) {
     console.warn('[fathom-worker] Dynamic Weekly SEO lookup failed for /weekly:', err);
   }
 
-  return new Response(injectedHtml, {
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : seoSucceeded
+      ? 'public, max-age=300, s-maxage=600'
+      : 'public, max-age=30';
+
+  const response = new Response(injectedHtml, {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300, s-maxage=600',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
     },
   });
+
+  if (edgeCache && seoSucceeded) {
+    const toStore = response.clone();
+    const putPromise = Promise.resolve(edgeCache.put(cacheKey, toStore)).catch(() => {
+      // Best-effort cache write
+    });
+    let scheduled = false;
+    try {
+      const ctx = c.executionCtx;
+      if (ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(putPromise);
+        scheduled = true;
+      }
+    } catch {
+      // executionCtx unavailable in unit tests
+    }
+    if (!scheduled) {
+      await putPromise;
+    }
+  }
+
+  return response;
 });
 
 // Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id

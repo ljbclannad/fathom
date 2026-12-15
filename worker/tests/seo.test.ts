@@ -507,6 +507,21 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
       expect(query.mock.calls.length).toBe(callCountAfterFirst);
 
+      // Redeploy with a new asset bundle hash automatically busts /weekly edge cache
+      assetsFetch.mockImplementationOnce(async () => {
+        return new Response(
+          SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-NEWBUNDLE99.js'),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"new-deploy-v2"' },
+          }
+        );
+      });
+      const res3 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
+      expect(res3.status).toBe(200);
+      expect(res3.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await res3.text()).toContain('/assets/index-NEWBUNDLE99.js');
+
       // DB failure on a distinct cache key falls back cleanly to plain SPA index.html
       query.mockRejectedValue(new Error('Neon unavailable'));
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
