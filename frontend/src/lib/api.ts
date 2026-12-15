@@ -22,6 +22,7 @@ import type {
   WebhookItem,
   WebhookTestResult,
   WebhookUpsertPayload,
+  WeeklyTopResponse,
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'fathom_auth_token';
@@ -333,6 +334,21 @@ export const api = {
 
   listDigests: () => request<DigestItem[]>('/digests'),
 
+  fetchWeeklyTop: (params?: { days?: number; limit?: number; pack?: string | null }) => {
+    const search = new URLSearchParams();
+    if (typeof params?.days === 'number' && Number.isFinite(params.days)) {
+      search.set('days', String(params.days));
+    }
+    if (typeof params?.limit === 'number' && Number.isFinite(params.limit)) {
+      search.set('limit', String(params.limit));
+    }
+    if (params?.pack && params.pack !== 'all') {
+      search.set('pack', params.pack);
+    }
+    const qs = search.toString();
+    return request<WeeklyTopResponse>(`/digests/weekly${qs ? `?${qs}` : ''}`);
+  },
+
   generateDigest: (payload: { hours?: number; push?: boolean }) =>
     request<DigestItem>('/digests/generate', {
       method: 'POST',
@@ -357,3 +373,11 @@ export const api = {
       method: 'POST',
     }),
 };
+
+export function fetchWeeklyTop(params?: {
+  days?: number;
+  limit?: number;
+  pack?: string | null;
+}): Promise<WeeklyTopResponse> {
+  return api.fetchWeeklyTop(params);
+}

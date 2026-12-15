@@ -1588,12 +1588,6 @@ function FoldedReleasesDrawer({
                 isSelected ? 'bg-accent/70' : 'hover:bg-accent/40',
               )}
             >
-              {isSelected && (
-                <span
-                  className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
-                  aria-hidden="true"
-                />
-              )}
               <ScorePill score={relScore} title={t('feed.compactScoreTitle', { score: relScore })} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
@@ -1695,14 +1689,6 @@ function SplitListRow({
         showReadState && !selected && 'opacity-70',
       )}
     >
-      {/* Crisp 3px rounded foreground left accent bar when selected (desktop split pane only) */}
-      {selected && (
-        <span
-          className="absolute bottom-2 left-0.5 top-2 hidden w-[3px] rounded-full bg-foreground xl:block"
-          aria-hidden="true"
-        />
-      )}
-
       {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -1871,13 +1857,6 @@ function CardSignalRow({
           : 'border-border/70 bg-card hover:border-border hover:bg-accent/25 dark:border-zinc-800/90 dark:hover:border-zinc-700',
       )}
     >
-      {selected && (
-        <span
-          className="absolute bottom-2 left-0.5 top-2 w-[3px] rounded-full bg-foreground"
-          aria-hidden="true"
-        />
-      )}
-
       <div>
         {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
         <div className="flex items-center justify-between gap-2">
@@ -2072,13 +2051,6 @@ function CompactSignalRow({
         selected ? 'bg-accent/70' : 'hover:bg-muted/45',
       )}
     >
-      {selected && (
-        <span
-          className="absolute bottom-0 left-0 top-0 w-[2px] bg-foreground"
-          aria-hidden="true"
-        />
-      )}
-
       {/* Unread Dot */}
       {isAuthenticated && (
         <span

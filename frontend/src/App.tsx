@@ -10,6 +10,7 @@ import { ItemDetailPage } from './pages/ItemDetailPage';
 import { SourcesPage } from './pages/SourcesPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { DigestPage } from './pages/DigestPage';
+import { WeeklyTopPage } from './pages/WeeklyTopPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -35,6 +36,7 @@ export default function App() {
                     <Route path="/sources" element={<SourcesPage />} />
                     <Route path="/library" element={<LibraryPage />} />
                     <Route path="/digest" element={<DigestPage />} />
+                    <Route path="/weekly" element={<WeeklyTopPage />} />
                     <Route path="*" element={<Navigate to="/" replace />} />
                   </Routes>
                 </Layout>

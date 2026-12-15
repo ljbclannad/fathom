@@ -26,6 +26,7 @@ import {
   Save,
   Scale,
   Send,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -56,6 +57,7 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
+import { SharePosterDialog } from '../components/SharePosterDialog';
 import {
   Badge,
   badgeVariants,
@@ -98,6 +100,7 @@ export function ItemDetailPage() {
   const [noteDraft, setNoteDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const [autoMarkRead, setAutoMarkRead] = useState<boolean>(() => {
     const saved = localStorage.getItem(AUTO_READ_STORAGE_KEY);
@@ -153,6 +156,7 @@ export function ItemDetailPage() {
     setQaHistory([]);
     setQaError(null);
     setCopiedKind(null);
+    setShareOpen(false);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -524,6 +528,18 @@ export function ItemDetailPage() {
               <Copy className="size-3.5 text-muted-foreground" />
             )}
             <span>{copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShareOpen(true)}
+            className="min-h-[36px] gap-1.5 px-2.5 text-foreground md:min-h-0"
+            title={t('share.cardButtonTitle')}
+          >
+            <Share2 className="size-3.5 text-muted-foreground" />
+            <span>{t('weekly.shareCard')}</span>
           </Button>
 
           <a
@@ -1194,6 +1210,13 @@ export function ItemDetailPage() {
           </Card>
         </aside>
       </div>
+
+      <SharePosterDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        mode="item"
+        item={item}
+      />
     </div>
   );
 }

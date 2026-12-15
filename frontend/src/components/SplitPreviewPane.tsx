@@ -21,6 +21,7 @@ import {
   LogIn,
   Maximize2,
   Send,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -49,6 +50,7 @@ import { cn } from '../lib/utils';
 import type { ItemCard } from '../types';
 import { VerdictBadge } from './Badges';
 import { FathomMascot } from './FathomMascot';
+import { SharePosterDialog } from './SharePosterDialog';
 import { SourceAvatar } from './SourceAvatar';
 import {
   Button,
@@ -98,6 +100,7 @@ export function SplitPreviewPane({
   const [qaMessages, setQaMessages] = useState<QuickQaMessage[]>([]);
   const [qaError, setQaError] = useState<string | null>(null);
   const [copiedKind, setCopiedKind] = useState<'link' | 'md' | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const qaEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -133,6 +136,7 @@ export function SplitPreviewPane({
     setQaMessages([]);
     setQaError(null);
     setCopiedKind(null);
+    setShareOpen(false);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -453,6 +457,18 @@ export function SplitPreviewPane({
             <span className="hidden 2xl:inline">
               {copiedKind === 'md' ? t('common.copied') : t('detail.copyMarkdown')}
             </span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => setShareOpen(true)}
+            className="h-7 px-2 text-muted-foreground hover:text-foreground"
+            title={t('share.cardButtonTitle')}
+          >
+            <Share2 className="size-3" />
+            <span className="hidden 2xl:inline">{t('weekly.shareCard')}</span>
           </Button>
         </div>
 
@@ -1079,6 +1095,13 @@ export function SplitPreviewPane({
           </div>
         )}
       </div>
+
+      <SharePosterDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        mode="item"
+        item={active}
+      />
     </div>
   );
 }

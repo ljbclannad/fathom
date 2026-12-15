@@ -26,6 +26,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  Trophy,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
@@ -126,6 +127,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const isRadarRoute = location.pathname === '/';
   const isDetailRoute = location.pathname.startsWith('/items/');
   const isDigestRoute = location.pathname === '/digest';
+  const isWeeklyRoute = location.pathname === '/weekly';
   const isLibraryRoute = location.pathname === '/library';
   const isSourcesRoute = location.pathname === '/sources';
 
@@ -282,6 +284,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   // Compute active scope title & unread count for the Sticky Command Top Bar
   const activeScope = useMemo(() => {
     if (isDigestRoute) return { title: t('nav.digest'), unread: null as number | null };
+    if (isWeeklyRoute) return { title: t('nav.weekly'), unread: null as number | null };
     if (isLibraryRoute)
       return { title: t('nav.library'), unread: isAuthenticated ? (stats?.bookmarkedItems ?? null) : null };
     if (isSourcesRoute) return { title: t('nav.sources'), unread: sources.length || null };
@@ -320,6 +323,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, [
     isDigestRoute,
+    isWeeklyRoute,
     isLibraryRoute,
     isSourcesRoute,
     isDetailRoute,
@@ -443,6 +447,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
           active={isDigestRoute}
           collapsed={collapsed}
           onClick={() => navigate('/digest')}
+        />
+        <RailNavItem
+          icon={<Trophy className="size-4 shrink-0" />}
+          label={t('nav.weekly')}
+          active={isWeeklyRoute}
+          collapsed={collapsed}
+          onClick={() => navigate('/weekly')}
         />
         <RailNavItem
           icon={<Bookmark className="size-4 shrink-0" />}
