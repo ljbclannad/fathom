@@ -13,7 +13,6 @@ import dev.fathom.mapper.ItemMapper;
 import dev.fathom.mapper.SourceMapper;
 import dev.fathom.mapper.UserNoteMapper;
 import dev.fathom.model.SecurityReport;
-import dev.fathom.service.github.GitHubUrlCanonicalizer;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
@@ -143,10 +142,33 @@ public class FathomQueryService {
                                       Boolean excludeSkip,
                                       String tag,
                                       Integer offset) {
+        return listFeed(
+                packCode, sourceId, contentType, verdict, riskLevel, query,
+                bookmarkedOnly, unreadOnly, limit, userId, sort, days, excludeSkip,
+                tag, offset, null
+        );
+    }
+
+    public List<ItemCardDto> listFeed(String packCode,
+                                      Long sourceId,
+                                      String contentType,
+                                      String verdict,
+                                      String riskLevel,
+                                      String query,
+                                      Boolean bookmarkedOnly,
+                                      Boolean unreadOnly,
+                                      Integer limit,
+                                      Long userId,
+                                      String sort,
+                                      Integer days,
+                                      Boolean excludeSkip,
+                                      String tag,
+                                      Integer offset,
+                                      Boolean cluster) {
         return listFeedInternal(
                 packCode, sourceId, contentType, verdict, riskLevel, query,
                 bookmarkedOnly, unreadOnly, limit, userId, sort, days, excludeSkip,
-                tag, offset, MAX_FEED_LIMIT
+                tag, offset, cluster, MAX_FEED_LIMIT
         );
     }
 
@@ -154,7 +176,7 @@ public class FathomQueryService {
         return listFeedInternal(
                 packCode, null, null, null, null, query,
                 Boolean.TRUE, null, limit, userId, sort, null, null,
-                null, 0, 300
+                null, 0, Boolean.FALSE, 300
         );
     }
 
@@ -326,7 +348,8 @@ public class FathomQueryService {
         List<ItemCardDto> candidateSlice = candidates.size() > candidateWindow
                 ? candidates.subList(0, candidateWindow)
                 : candidates;
-        List<ItemCardDto> topItems = deduplicateWeeklyItems(candidateSlice, effectiveLimit);
+        int proximityDays = Math.max(EventClustering.DEFAULT_PROXIMITY_DAYS, effectiveDays);
+        List<ItemCardDto> topItems = clusterWeeklyItems(candidateSlice, effectiveLimit, proximityDays);
 
         return new WeeklyTopDto(
                 effectiveDays,
@@ -344,61 +367,24 @@ public class FathomQueryService {
     }
 
     public static List<ItemCardDto> deduplicateWeeklyItems(List<ItemCardDto> orderedCandidates, int limit) {
+        return clusterWeeklyItems(orderedCandidates, limit, EventClustering.DEFAULT_PROXIMITY_DAYS);
+    }
+
+    public static List<ItemCardDto> clusterWeeklyItems(List<ItemCardDto> orderedCandidates, int limit, int proximityDays) {
         if (orderedCandidates == null || orderedCandidates.isEmpty() || limit <= 0) {
             return List.of();
         }
-        Set<String> seenKeys = new HashSet<>();
-        List<ItemCardDto> selected = new ArrayList<>(Math.min(limit, orderedCandidates.size()));
-        for (ItemCardDto card : orderedCandidates) {
-            if (card == null) {
-                continue;
-            }
-            String dedupKey = resolveWeeklyDedupKey(card);
-            if (seenKeys.add(dedupKey)) {
-                selected.add(card);
-                if (selected.size() >= limit) {
-                    break;
-                }
-            }
+        List<ItemCardDto> clustered = new ArrayList<>(EventClustering.clusterItems(orderedCandidates, proximityDays));
+        clustered.sort(feedComparator("score"));
+        if (clustered.size() <= limit) {
+            return clustered;
         }
-        return selected;
+        return new ArrayList<>(clustered.subList(0, limit));
     }
 
     public static String resolveWeeklyDedupKey(ItemCardDto card) {
-        if (card.metadata() != null) {
-            Object rawRepo = card.metadata().get("repo_full_name");
-            if (rawRepo instanceof String repoStr && !repoStr.isBlank()) {
-                String cleanedRepo = stripTrailingSlashes(repoStr.trim());
-                Optional<GitHubUrlCanonicalizer.RepoRef> fromMeta = GitHubUrlCanonicalizer.extractRepoRef(cleanedRepo);
-                if (fromMeta.isPresent()) {
-                    return "repo:" + fromMeta.get().fullName().toLowerCase(Locale.ROOT);
-                }
-            }
-        }
-
-        String canonicalUrl = card.canonicalUrl();
-        if (canonicalUrl != null && !canonicalUrl.isBlank()) {
-            Optional<GitHubUrlCanonicalizer.RepoRef> fromUrl = GitHubUrlCanonicalizer.extractRepoRef(canonicalUrl);
-            if (fromUrl.isPresent()) {
-                return "repo:" + fromUrl.get().fullName().toLowerCase(Locale.ROOT);
-            }
-            String normalizedUrl = stripTrailingSlashes(GitHubUrlCanonicalizer.canonicalizeUrl(canonicalUrl))
-                    .toLowerCase(Locale.ROOT);
-            return "url:" + normalizedUrl;
-        }
-
-        return "id:" + card.id();
-    }
-
-    private static String stripTrailingSlashes(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        int end = value.length();
-        while (end > 0 && value.charAt(end - 1) == '/') {
-            end--;
-        }
-        return value.substring(0, end);
+        String eventKey = EventClustering.extractEventKey(card);
+        return eventKey != null ? eventKey : "id:" + card.id();
     }
 
     private List<ItemCardDto> listFeedInternal(String packCode,
@@ -416,6 +402,7 @@ public class FathomQueryService {
                                                Boolean excludeSkip,
                                                String tag,
                                                Integer offset,
+                                               Boolean cluster,
                                                int maxAllowedLimit) {
         if (userId == null && Boolean.TRUE.equals(bookmarkedOnly)) {
             return List.of();
@@ -512,6 +499,17 @@ public class FathomQueryService {
         }
 
         result.sort(feedComparator(sort));
+
+        boolean shouldCluster = (cluster == null || Boolean.TRUE.equals(cluster)) && sourceId == null;
+        if (shouldCluster && !result.isEmpty()) {
+            int candidateWindow = Math.min(500, Math.max(250, (safeOffset + max) * 3));
+            List<ItemCardDto> window = result.size() > candidateWindow
+                    ? result.subList(0, candidateWindow)
+                    : result;
+            result = new ArrayList<>(EventClustering.clusterItems(window, EventClustering.DEFAULT_PROXIMITY_DAYS));
+            result.sort(feedComparator(sort));
+        }
+
         if (safeOffset >= result.size()) {
             return List.of();
         }
@@ -559,7 +557,108 @@ public class FathomQueryService {
                         .eq(UserNoteEntity::getUserId, userId)
                         .eq(UserNoteEntity::getItemId, id)
         );
-        return Optional.of(ApiDtos.toDetail(item, source, analysis, note));
+        ItemDetailDto baseDetail = ApiDtos.toDetail(item, source, analysis, note);
+        String eventKey = baseDetail.eventKey();
+        if (eventKey == null) {
+            return Optional.of(baseDetail);
+        }
+
+        String searchToken = EventClustering.extractSearchToken(eventKey);
+        String likePattern = EventClustering.toSqlLikePattern(searchToken);
+        OffsetDateTime anchor = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+
+        LambdaQueryWrapper<ItemEntity> siblingQuery = new LambdaQueryWrapper<ItemEntity>()
+                .ne(ItemEntity::getId, id);
+        if (anchor != null) {
+            siblingQuery.apply(
+                    "COALESCE(published_at, fetched_at) BETWEEN {0} AND {1}",
+                    anchor.minusDays(EventClustering.DEFAULT_PROXIMITY_DAYS),
+                    anchor.plusDays(EventClustering.DEFAULT_PROXIMITY_DAYS)
+            );
+        }
+        if (likePattern != null) {
+            siblingQuery.apply(
+                    "(canonical_url ILIKE {0} ESCAPE '\\\\' OR COALESCE(metadata_json::text, '') ILIKE {0} ESCAPE '\\\\')",
+                    likePattern
+            );
+        }
+        siblingQuery.last("LIMIT 50");
+
+        List<ItemEntity> candidateEntities = itemMapper.selectList(siblingQuery);
+        if (candidateEntities == null || candidateEntities.isEmpty()) {
+            return Optional.of(baseDetail);
+        }
+
+        List<ItemEntity> exactSiblings = new ArrayList<>();
+        for (ItemEntity candidate : candidateEntities) {
+            if (candidate == null || Objects.equals(candidate.getId(), id)) {
+                continue;
+            }
+            String candKey = EventClustering.extractEventKey(
+                    candidate.getCanonicalUrl(),
+                    candidate.getMetadataJson(),
+                    candidate.getTitle(),
+                    candidate.getRawSummary()
+            );
+            if (eventKey.equals(candKey)) {
+                exactSiblings.add(candidate);
+            }
+        }
+        if (exactSiblings.isEmpty()) {
+            return Optional.of(baseDetail);
+        }
+
+        Set<Long> siblingSourceIds = exactSiblings.stream()
+                .map(ItemEntity::getSourceId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, SourceEntity> sourcesById = new HashMap<>();
+        if (source != null && source.getId() != null) {
+            sourcesById.put(source.getId(), source);
+        }
+        if (!siblingSourceIds.isEmpty()) {
+            List<SourceEntity> fetchedSources = sourceMapper.selectList(
+                    new LambdaQueryWrapper<SourceEntity>().in(SourceEntity::getId, siblingSourceIds)
+            );
+            if (fetchedSources != null) {
+                for (SourceEntity s : fetchedSources) {
+                    if (s != null && s.getId() != null) {
+                        sourcesById.put(s.getId(), s);
+                    }
+                }
+            }
+        }
+
+        Set<Long> siblingItemIds = exactSiblings.stream()
+                .map(ItemEntity::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, ItemAnalysisEntity> analysesByItemId = new HashMap<>();
+        if (!siblingItemIds.isEmpty()) {
+            List<ItemAnalysisEntity> fetchedAnalyses = analysisMapper.selectList(
+                    new LambdaQueryWrapper<ItemAnalysisEntity>().in(ItemAnalysisEntity::getItemId, siblingItemIds)
+            );
+            if (fetchedAnalyses != null) {
+                for (ItemAnalysisEntity a : fetchedAnalyses) {
+                    if (a != null && a.getItemId() != null) {
+                        analysesByItemId.put(a.getItemId(), a);
+                    }
+                }
+            }
+        }
+
+        List<ItemCardDto> siblingCards = new ArrayList<>(exactSiblings.size());
+        for (ItemEntity sibling : exactSiblings) {
+            SourceEntity sibSource = sibling.getSourceId() != null ? sourcesById.get(sibling.getSourceId()) : null;
+            ItemAnalysisEntity sibAnalysis = analysesByItemId.get(sibling.getId());
+            siblingCards.add(ApiDtos.toCard(sibling, sibSource, sibAnalysis, null));
+        }
+
+        return Optional.of(EventClustering.enrichItemDetail(
+                baseDetail,
+                siblingCards,
+                EventClustering.DEFAULT_PROXIMITY_DAYS
+        ));
     }
 
     public NoteDto upsertNote(Long itemId, UpdateNoteRequest req, Long userId) {

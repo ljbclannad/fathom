@@ -1,6 +1,15 @@
 import { Hono } from 'hono';
 import { requireAuth } from '../auth';
 import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import {
+  clusterItems,
+  DEFAULT_PROXIMITY_DAYS,
+  enrichItemDetail,
+  extractEventKey,
+  extractSearchToken,
+  sortItemCards,
+  toSqlLikePattern,
+} from '../lib/clustering';
 import type {
   Analysis,
   AppEnv,
@@ -35,6 +44,7 @@ export interface ItemListFilter {
   sort?: string | null;
   limit?: number;
   offset?: number;
+  cluster?: boolean;
   allowExtendedLimit?: boolean;
 }
 
@@ -167,6 +177,11 @@ export function mapItemCard(row: Record<string, unknown>, authenticated: boolean
       : null;
 
   const analysis = mapAnalysis(row);
+  const canonicalUrl = String(row.canonical_url);
+  const title = String(row.title);
+  const rawSummary =
+    row.raw_summary !== null && row.raw_summary !== undefined ? String(row.raw_summary) : '';
+  const eventKey = extractEventKey(canonicalUrl, metadata, title, rawSummary);
 
   return {
     id: Number(row.id),
@@ -177,10 +192,10 @@ export function mapItemCard(row: Record<string, unknown>, authenticated: boolean
         ? String(row.source_name)
         : 'Manual Ingest',
     packCode: sourcePack ?? metaPack,
-    canonicalUrl: String(row.canonical_url),
+    canonicalUrl,
     contentType: String(row.content_type ?? 'article'),
     provenance: String(row.provenance ?? 'community'),
-    title: String(row.title),
+    title,
     titleZh: analysis?.titleZh ?? null,
     titleEn: analysis?.titleEn ?? null,
     summaryZh: analysis?.summaryZh ?? null,
@@ -188,14 +203,17 @@ export function mapItemCard(row: Record<string, unknown>, authenticated: boolean
     highlightsZh: analysis?.highlightsZh ?? [],
     highlightsEn: analysis?.highlightsEn ?? [],
     author: row.author !== null && row.author !== undefined ? String(row.author) : '',
-    rawSummary:
-      row.raw_summary !== null && row.raw_summary !== undefined ? String(row.raw_summary) : '',
+    rawSummary,
     metadata,
     status: String(row.status ?? 'pending'),
     publishedAt: toIso(row.published_at ?? row.fetched_at),
     fetchedAt: toIso(row.fetched_at),
     analysis,
     note: mapNote(row, authenticated),
+    eventKey,
+    resonanceCount: 1,
+    resonanceBoost: 0,
+    relatedSignals: [],
   };
 }
 
@@ -324,8 +342,16 @@ export async function queryItemCards(
   const maxCap = filter.allowExtendedLimit ? MAX_EXTENDED_LIMIT : MAX_FEED_LIMIT;
   const max = normalizeFeedLimit(filter.limit, maxCap);
   const safeOffset = normalizeFeedOffset(filter.offset);
-  const limitParam = nextParam(max);
-  const offsetParam = nextParam(safeOffset);
+  const hasSourceFilter = typeof filter.sourceId === 'number' && Number.isFinite(filter.sourceId);
+  const shouldCluster = filter.cluster !== false && !hasSourceFilter;
+
+  const queryLimit = shouldCluster
+    ? Math.min(500, Math.max(250, (safeOffset + max) * 3))
+    : max;
+  const queryOffset = shouldCluster ? 0 : safeOffset;
+
+  const limitParam = nextParam(queryLimit);
+  const offsetParam = nextParam(queryOffset);
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const orderBySql = buildItemOrderByClause(filter.sort);
@@ -374,7 +400,15 @@ export async function queryItemCards(
 
   const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
   const authenticated = userId !== null;
-  return rows.map((row) => mapItemCard(row, authenticated));
+  const cards = rows.map((row) => mapItemCard(row, authenticated));
+
+  if (!shouldCluster) {
+    return cards;
+  }
+
+  const clustered = clusterItems(cards, DEFAULT_PROXIMITY_DAYS);
+  const sorted = sortItemCards(clustered, normalizeItemSort(filter.sort));
+  return sorted.slice(safeOffset, safeOffset + max);
 }
 
 export async function getItemDetailById(
@@ -479,11 +513,88 @@ export async function getItemDetailById(
 
   const row = rows[0] as Record<string, unknown>;
   const card = mapItemCard(row, userId !== null);
-  return {
+  const baseDetail: ItemDetail = {
     ...card,
     rawContent:
       row.raw_content !== null && row.raw_content !== undefined ? String(row.raw_content) : '',
   };
+
+  if (!baseDetail.eventKey) {
+    return baseDetail;
+  }
+
+  const searchToken = extractSearchToken(baseDetail.eventKey);
+  const likePattern = toSqlLikePattern(searchToken);
+  if (!likePattern) {
+    return baseDetail;
+  }
+
+  const anchorMs = Date.parse(baseDetail.publishedAt || baseDetail.fetchedAt);
+  const siblingParams: unknown[] = [itemId, likePattern];
+  let timeClause = '';
+  if (!Number.isNaN(anchorMs)) {
+    const proximityMs = DEFAULT_PROXIMITY_DAYS * 24 * 60 * 60 * 1000;
+    const windowStart = new Date(anchorMs - proximityMs).toISOString();
+    const windowEnd = new Date(anchorMs + proximityMs).toISOString();
+    siblingParams.push(windowStart, windowEnd);
+    timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN $3::timestamptz AND $4::timestamptz`;
+  }
+
+  const siblingQuery = `
+    SELECT
+      i.id,
+      i.source_id,
+      i.canonical_url,
+      i.content_type,
+      i.provenance,
+      i.title,
+      i.author,
+      i.raw_summary,
+      i.metadata_json,
+      i.status,
+      i.published_at,
+      i.fetched_at,
+      s.name AS source_name,
+      s.pack_code AS source_pack_code,
+      a.id AS analysis_id,
+      a.one_liner,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
+      a.verdict,
+      a.score,
+      a.highlights_json,
+      a.fit_scenarios,
+      a.tags_json,
+      a.security_report_json,
+      a.model_name,
+      a.analyzed_at,
+      NULL::bigint AS note_id,
+      FALSE AS note_is_bookmarked,
+      FALSE AS note_is_read,
+      NULL::text AS note_markdown,
+      NULL::timestamptz AS note_updated_at
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE i.id <> $1
+      AND (i.canonical_url ILIKE $2 ESCAPE '\\' OR COALESCE(i.metadata_json::text, '') ILIKE $2 ESCAPE '\\')
+      ${timeClause}
+    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+    LIMIT 50
+  `;
+
+  const rawSiblings = await sql.query(siblingQuery, siblingParams);
+  const siblingRows = Array.isArray(rawSiblings) ? (rawSiblings as Record<string, unknown>[]) : [];
+  if (siblingRows.length === 0) {
+    return baseDetail;
+  }
+
+  const siblingCards = siblingRows.map((sibRow) => mapItemCard(sibRow, false));
+  return enrichItemDetail(baseDetail, siblingCards, DEFAULT_PROXIMITY_DAYS);
 }
 
 function parseBoolParam(val: string | undefined): boolean {
@@ -516,6 +627,8 @@ itemRoutes.get('/', async (c) => {
   const unreadOnly =
     parseBoolParam(c.req.query('unread')) || parseBoolParam(c.req.query('unreadOnly'));
   const excludeSkip = parseBoolParam(c.req.query('excludeSkip'));
+  const clusterRaw = c.req.query('cluster');
+  const cluster = clusterRaw === undefined ? true : clusterRaw.trim().toLowerCase() !== 'false';
 
   const cards = await queryItemCards(
     sql,
@@ -534,6 +647,7 @@ itemRoutes.get('/', async (c) => {
       sort: c.req.query('sort'),
       limit,
       offset,
+      cluster,
     },
     user?.id ?? null
   );

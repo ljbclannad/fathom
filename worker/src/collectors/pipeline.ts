@@ -1,4 +1,5 @@
 import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import { extractEventKey } from '../lib/clustering';
 import type {
   CleanupItemsResponse,
   FetchRunSummary,
@@ -528,6 +529,15 @@ export async function getItemDetailById(
           noteMarkdown: '',
           updatedAt: null,
         },
+    eventKey: extractEventKey(
+      String(row.canonical_url ?? ''),
+      metadata,
+      String(row.title ?? ''),
+      String(row.raw_summary ?? '')
+    ),
+    resonanceCount: 1,
+    resonanceBoost: 0,
+    relatedSignals: [],
   };
 }
 

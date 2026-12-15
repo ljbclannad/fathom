@@ -348,12 +348,13 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[0]).not.toContain("<> 'skip'");
 
     // 2. days=3 filters using COALESCE(published_at, fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')
+    //    With default cluster=true, fetches a generous candidate window (min 250) from offset 0 before clustering
     const recentCards = await queryItemCards(sql, { days: 3 }, null);
     expect(recentCards.map((c) => c.id)).toEqual([10, 11, 12]);
     expect(capturedQueries[1]).toContain(
       "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')"
     );
-    expect(capturedParams[1]).toEqual([3, 40, 0]);
+    expect(capturedParams[1]).toEqual([3, 250, 0]);
 
     // 3. Invalid/non-positive days values are ignored gracefully
     const invalidDaysCards = await queryItemCards(sql, { days: 0 }, null);
@@ -390,7 +391,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[5]).toContain(
       'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
     );
-    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 40, 0]);
+    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 250, 0]);
   });
 
   it('supports exact case-insensitive tag filtering and offset/limit pagination with clamping', async () => {
@@ -421,7 +422,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[0]).toContain(
       "EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE LOWER(t) = LOWER($1))"
     );
-    expect(capturedParams[0]).toEqual(['Mcp', 2, 0]);
+    expect(capturedParams[0]).toEqual(['Mcp', 250, 0]);
 
     const page2 = await queryItemCards(sql, { tag: 'mcp', limit: 2, offset: 2 }, null);
     expect(page2.map((c) => c.id)).toEqual([303]);
@@ -431,7 +432,15 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
 
     const clamped = await queryItemCards(sql, { limit: 500, offset: -5 }, null);
     expect(clamped).toHaveLength(4);
-    expect(capturedParams[3]).toEqual([100, 0]);
+    expect(capturedParams[3]).toEqual([300, 0]);
+
+    const unclusteredClamped = await queryItemCards(
+      sql,
+      { limit: 500, offset: -5, cluster: false },
+      null
+    );
+    expect(unclusteredClamped).toHaveLength(4);
+    expect(capturedParams[4]).toEqual([100, 0]);
   });
 
   it('maps bilingual fields onto ItemCard & ItemDetail DTOs and searches bilingual columns + raw_content + notes', async () => {
@@ -478,7 +487,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_zh, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_en, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(n.note_markdown, ''))) > 0");
-    expect(capturedParams[0]).toEqual([7, '多智能体', 40, 0]);
+    expect(capturedParams[0]).toEqual([7, '多智能体', 250, 0]);
 
     // 2. Bilingual fields mapped identically on ItemCard root & analysis
     const mapped = cards.find((c) => c.id === 501)!;

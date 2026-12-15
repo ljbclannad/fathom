@@ -387,6 +387,10 @@ describe('DB helpers & library markdown export', () => {
           noteMarkdown: 'Revisit section on eval loops.',
           updatedAt: '2026-04-15T12:00:00.000Z',
         },
+        eventKey: 'url:example.com/agent-harness',
+        resonanceCount: 1,
+        resonanceBoost: 0,
+        relatedSignals: [],
       },
     ];
 

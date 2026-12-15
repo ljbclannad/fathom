@@ -43,25 +43,25 @@ class ItemControllerTest {
     }
 
     @Test
-    void forwardsTagOffsetLimitDaysAndExcludeSkipToQueryService() {
+    void forwardsTagOffsetLimitDaysClusterAndExcludeSkipToQueryService() {
         ItemController controller = new ItemController(queryService, orchestrator, itemQaService);
         when(queryService.listFeed(
                 any(), any(), any(), any(), any(), any(),
                 any(), any(), eq(100), any(), eq("score"),
-                eq(7), eq(Boolean.TRUE), eq("mcp"), eq(20)
+                eq(7), eq(Boolean.TRUE), eq("mcp"), eq(20), eq(Boolean.FALSE)
         )).thenReturn(List.of());
 
         controller.listItems(
                 "ai_agent", null, null, null, null, "mcp", null,
                 null, null, null, null,
-                "7", true, "score", 100, 20,
+                "7", true, "score", 100, 20, false,
                 new MockHttpServletRequest("GET", "/api/items")
         );
 
         verify(queryService).listFeed(
                 "ai_agent", null, null, null, null, null,
                 null, null, 100, null, "score",
-                7, Boolean.TRUE, "mcp", 20
+                7, Boolean.TRUE, "mcp", 20, Boolean.FALSE
         );
     }
 
@@ -71,39 +71,39 @@ class ItemControllerTest {
         when(queryService.listFeed(
                 any(), any(), any(), any(), any(), any(),
                 any(), any(), eq(40), any(), eq("score"),
-                eq(null), eq(null), eq(null), eq(0)
+                eq(null), eq(null), eq(null), eq(0), eq(Boolean.TRUE)
         )).thenReturn(List.of());
 
         controller.listItems(
                 null, null, null, null, null, null, null,
                 null, null, null, null,
-                "not-a-number", false, "score", null, null,
+                "not-a-number", false, "score", null, null, null,
                 new MockHttpServletRequest("GET", "/api/items")
         );
 
         verify(queryService).listFeed(
                 null, null, null, null, null, null,
                 null, null, 40, null, "score",
-                null, null, null, 0
+                null, null, null, 0, Boolean.TRUE
         );
 
         when(queryService.listFeed(
                 any(), any(), any(), any(), any(), any(),
                 any(), any(), eq(100), any(), eq("score"),
-                eq(null), eq(null), eq(null), eq(0)
+                eq(null), eq(null), eq(null), eq(0), eq(Boolean.TRUE)
         )).thenReturn(List.of());
 
         controller.listItems(
                 null, null, null, null, null, null, null,
                 null, null, null, null,
-                null, false, "score", 500, -15,
+                null, false, "score", 500, -15, true,
                 new MockHttpServletRequest("GET", "/api/items")
         );
 
         verify(queryService).listFeed(
                 null, null, null, null, null, null,
                 null, null, 100, null, "score",
-                null, null, null, 0
+                null, null, null, 0, Boolean.TRUE
         );
     }
 

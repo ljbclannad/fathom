@@ -6,6 +6,7 @@ import dev.fathom.entity.ItemEntity;
 import dev.fathom.entity.SourceEntity;
 import dev.fathom.entity.UserNoteEntity;
 import dev.fathom.model.SecurityReport;
+import dev.fathom.service.EventClustering;
 import jakarta.validation.constraints.NotBlank;
 
 import java.time.LocalDate;
@@ -260,6 +261,18 @@ public final class ApiDtos {
             boolean enabled
     ) {}
 
+    public record RelatedSignalDto(
+            Long id,
+            Long sourceId,
+            String sourceName,
+            String provenance,
+            String title,
+            String titleZh,
+            String canonicalUrl,
+            OffsetDateTime publishedAt,
+            Integer score
+    ) {}
+
     public record ItemCardDto(
             Long id,
             Long sourceId,
@@ -282,8 +295,48 @@ public final class ApiDtos {
             OffsetDateTime publishedAt,
             OffsetDateTime fetchedAt,
             AnalysisDto analysis,
-            NoteDto note
-    ) {}
+            NoteDto note,
+            String eventKey,
+            int resonanceCount,
+            int resonanceBoost,
+            List<RelatedSignalDto> relatedSignals
+    ) {
+        public ItemCardDto withClustering(String eventKey,
+                                          int resonanceCount,
+                                          int resonanceBoost,
+                                          List<RelatedSignalDto> relatedSignals,
+                                          AnalysisDto updatedAnalysis,
+                                          NoteDto updatedNote) {
+            return new ItemCardDto(
+                    id,
+                    sourceId,
+                    sourceName,
+                    packCode,
+                    canonicalUrl,
+                    contentType,
+                    provenance,
+                    title,
+                    titleZh,
+                    titleEn,
+                    summaryZh,
+                    summaryEn,
+                    highlightsZh,
+                    highlightsEn,
+                    author,
+                    rawSummary,
+                    metadata,
+                    status,
+                    publishedAt,
+                    fetchedAt,
+                    updatedAnalysis,
+                    updatedNote,
+                    eventKey,
+                    Math.max(1, resonanceCount),
+                    Math.max(0, resonanceBoost),
+                    relatedSignals != null ? relatedSignals : List.of()
+            );
+        }
+    }
 
     public record ItemDetailDto(
             Long id,
@@ -308,8 +361,48 @@ public final class ApiDtos {
             OffsetDateTime publishedAt,
             OffsetDateTime fetchedAt,
             AnalysisDto analysis,
-            NoteDto note
-    ) {}
+            NoteDto note,
+            String eventKey,
+            int resonanceCount,
+            int resonanceBoost,
+            List<RelatedSignalDto> relatedSignals
+    ) {
+        public ItemDetailDto withClustering(String eventKey,
+                                            int resonanceCount,
+                                            int resonanceBoost,
+                                            List<RelatedSignalDto> relatedSignals,
+                                            AnalysisDto updatedAnalysis) {
+            return new ItemDetailDto(
+                    id,
+                    sourceId,
+                    sourceName,
+                    packCode,
+                    canonicalUrl,
+                    contentType,
+                    provenance,
+                    title,
+                    titleZh,
+                    titleEn,
+                    summaryZh,
+                    summaryEn,
+                    highlightsZh,
+                    highlightsEn,
+                    author,
+                    rawSummary,
+                    rawContent,
+                    metadata,
+                    status,
+                    publishedAt,
+                    fetchedAt,
+                    updatedAnalysis,
+                    note,
+                    eventKey,
+                    Math.max(1, resonanceCount),
+                    Math.max(0, resonanceBoost),
+                    relatedSignals != null ? relatedSignals : List.of()
+            );
+        }
+    }
 
     public record AnalysisDto(
             String oneLiner,
@@ -378,6 +471,9 @@ public final class ApiDtos {
 
     public static ItemCardDto toCard(ItemEntity item, SourceEntity source, ItemAnalysisEntity analysis, UserNoteEntity note) {
         AnalysisDto analysisDto = AnalysisDto.from(analysis);
+        String eventKey = EventClustering.extractEventKey(
+                item.getCanonicalUrl(), item.getMetadataJson(), item.getTitle(), item.getRawSummary()
+        );
         return new ItemCardDto(
                 item.getId(),
                 item.getSourceId(),
@@ -400,12 +496,19 @@ public final class ApiDtos {
                 item.getPublishedAt(),
                 item.getFetchedAt(),
                 analysisDto,
-                NoteDto.from(note)
+                NoteDto.from(note),
+                eventKey,
+                1,
+                0,
+                List.of()
         );
     }
 
     public static ItemDetailDto toDetail(ItemEntity item, SourceEntity source, ItemAnalysisEntity analysis, UserNoteEntity note) {
         AnalysisDto analysisDto = AnalysisDto.from(analysis);
+        String eventKey = EventClustering.extractEventKey(
+                item.getCanonicalUrl(), item.getMetadataJson(), item.getTitle(), item.getRawSummary()
+        );
         return new ItemDetailDto(
                 item.getId(),
                 item.getSourceId(),
@@ -429,7 +532,11 @@ public final class ApiDtos {
                 item.getPublishedAt(),
                 item.getFetchedAt(),
                 analysisDto,
-                NoteDto.from(note)
+                NoteDto.from(note),
+                eventKey,
+                1,
+                0,
+                List.of()
         );
     }
 }

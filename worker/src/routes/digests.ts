@@ -1,8 +1,13 @@
 import { Hono } from 'hono';
 import { generateDigest, listDigests } from '../analyzer/qaAndDigest';
 import { requireAdmin } from '../auth';
-import { canonicalizeUrl, extractRepoRef } from '../collectors/github';
 import { getSql, type SqlClient } from '../db';
+import {
+  clusterItems,
+  DEFAULT_PROXIMITY_DAYS,
+  extractEventKeyFromCard,
+  sortItemCards,
+} from '../lib/clustering';
 import type {
   AppEnv,
   ItemCard,
@@ -67,54 +72,21 @@ export function normalizeWeeklyPack(raw: string | null | undefined): string | nu
   return trimmed;
 }
 
-function stripTrailingSlashes(value: string): string {
-  let end = value.length;
-  while (end > 0 && value[end - 1] === '/') {
-    end--;
-  }
-  return value.slice(0, end);
-}
-
 export function resolveWeeklyDedupKey(card: ItemCard): string {
-  const rawRepo = card.metadata?.repo_full_name;
-  if (typeof rawRepo === 'string' && rawRepo.trim()) {
-    const cleanedRepo = stripTrailingSlashes(rawRepo.trim());
-    const fromMeta = extractRepoRef(cleanedRepo);
-    if (fromMeta) {
-      return `repo:${fromMeta.fullName.toLowerCase()}`;
-    }
-  }
-
-  const canonicalUrl = card.canonicalUrl?.trim() ?? '';
-  if (canonicalUrl) {
-    const fromUrl = extractRepoRef(canonicalUrl);
-    if (fromUrl) {
-      return `repo:${fromUrl.fullName.toLowerCase()}`;
-    }
-    const normalizedUrl = stripTrailingSlashes(canonicalizeUrl(canonicalUrl)).toLowerCase();
-    return `url:${normalizedUrl}`;
-  }
-
-  return `id:${card.id}`;
+  return extractEventKeyFromCard(card) ?? `id:${card.id}`;
 }
 
-export function deduplicateWeeklyItems(orderedCandidates: ItemCard[], limit: number): ItemCard[] {
+export function deduplicateWeeklyItems(
+  orderedCandidates: ItemCard[],
+  limit: number,
+  proximityDays = DEFAULT_PROXIMITY_DAYS
+): ItemCard[] {
   if (!orderedCandidates.length || limit <= 0) {
     return [];
   }
-  const seenKeys = new Set<string>();
-  const selected: ItemCard[] = [];
-  for (const card of orderedCandidates) {
-    const key = resolveWeeklyDedupKey(card);
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key);
-      selected.push(card);
-      if (selected.length >= limit) {
-        break;
-      }
-    }
-  }
-  return selected;
+  const clustered = clusterItems(orderedCandidates, proximityDays);
+  const sorted = sortItemCards(clustered, 'score');
+  return sorted.slice(0, limit);
 }
 
 export async function queryWeeklyTop(
@@ -273,7 +245,7 @@ export async function queryWeeklyTop(
 
   const authenticated = userId !== null;
   const candidateCards = candidateRows.map((row) => mapItemCard(row, authenticated));
-  const items = deduplicateWeeklyItems(candidateCards, limit);
+  const items = deduplicateWeeklyItems(candidateCards, limit, Math.max(DEFAULT_PROXIMITY_DAYS, days));
 
   return {
     days,

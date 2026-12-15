@@ -68,6 +68,10 @@ function makeCard(overrides: Partial<ItemCard> = {}): ItemCard {
       noteMarkdown: null,
       updatedAt: null,
     },
+    eventKey: null,
+    resonanceCount: 1,
+    resonanceBoost: 0,
+    relatedSignals: [],
     ...overrides,
   };
 }
@@ -95,32 +99,43 @@ describe('Weekly Top 10 helpers (clamping & deduplication)', () => {
   });
 
   it('deduplicates multiple releases from the same GitHub repo and normalized canonical URLs', () => {
+    const baseAnalysis = makeCard().analysis!;
     const claudeV12 = makeCard({
       id: 102,
+      sourceId: 1,
       title: 'claude-code v1.0.12',
       canonicalUrl: 'https://github.com/anthropics/claude-code/releases/tag/v1.0.12',
       metadata: { repo_full_name: 'anthropics/claude-code' },
+      analysis: { ...baseAnalysis, score: 96 },
     });
     const claudeV10 = makeCard({
       id: 101,
+      sourceId: 1,
       title: 'claude-code v1.0.10',
       canonicalUrl: 'https://github.com/Anthropics/Claude-Code/releases/tag/v1.0.10',
       metadata: {},
+      analysis: { ...baseAnalysis, score: 88 },
     });
     const articlePrimary = makeCard({
       id: 103,
+      sourceId: 2,
       title: 'Context Harness',
       canonicalUrl: 'https://www.anthropic.com/engineering/context-harnesses?utm_source=hn',
+      analysis: { ...baseAnalysis, score: 92 },
     });
     const articleMirror = makeCard({
       id: 104,
+      sourceId: 2,
       title: 'Context Harness (Trailing Slash)',
       canonicalUrl: 'https://www.anthropic.com/engineering/context-harnesses/',
+      analysis: { ...baseAnalysis, score: 74 },
     });
     const thirdDistinct = makeCard({
       id: 105,
+      sourceId: 3,
       title: 'MCP Server Toolkit',
       canonicalUrl: 'https://github.com/modelcontextprotocol/servers',
+      analysis: { ...baseAnalysis, score: 85 },
     });
 
     expect(resolveWeeklyDedupKey(claudeV12)).toBe('repo:anthropics/claude-code');
@@ -132,6 +147,9 @@ describe('Weekly Top 10 helpers (clamping & deduplication)', () => {
       10
     );
     expect(deduped.map((item) => item.id)).toEqual([102, 103, 105]);
+    expect(deduped[0].resonanceCount).toBe(1);
+    expect(deduped[0].resonanceBoost).toBe(0);
+    expect(deduped[0].relatedSignals.map((s) => s.id)).toEqual([101]);
 
     const limited = deduplicateWeeklyItems(
       [claudeV12, claudeV10, articlePrimary, articleMirror, thirdDistinct],

@@ -49,6 +49,7 @@ public class ItemController {
             @RequestParam(required = false, defaultValue = "score") String sort,
             @RequestParam(required = false) Integer limit,
             @RequestParam(required = false) Integer offset,
+            @RequestParam(required = false) Boolean cluster,
             HttpServletRequest request) {
         Boolean effectiveBookmarkedOnly = Boolean.TRUE.equals(bookmarkedOnly) || Boolean.TRUE.equals(bookmarked) ? Boolean.TRUE : null;
         Boolean effectiveUnreadOnly = Boolean.TRUE.equals(unreadOnly) || Boolean.TRUE.equals(unread) ? Boolean.TRUE : null;
@@ -56,11 +57,12 @@ public class ItemController {
         Boolean effectiveExcludeSkip = Boolean.TRUE.equals(excludeSkip) ? Boolean.TRUE : null;
         int effectiveLimit = FathomQueryService.normalizeFeedLimit(limit);
         int effectiveOffset = FathomQueryService.normalizeFeedOffset(offset);
+        boolean effectiveCluster = cluster == null || Boolean.TRUE.equals(cluster);
         Long userId = AuthContext.getUserId(request);
         return queryService.listFeed(
                 pack, sourceId, contentType, verdict, riskLevel, q,
                 effectiveBookmarkedOnly, effectiveUnreadOnly, effectiveLimit, userId, sort,
-                effectiveDays, effectiveExcludeSkip, tag, effectiveOffset
+                effectiveDays, effectiveExcludeSkip, tag, effectiveOffset, effectiveCluster
         );
     }
 
