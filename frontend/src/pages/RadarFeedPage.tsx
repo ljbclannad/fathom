@@ -4,6 +4,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import {
   ArrowDownWideNarrow,
   Bookmark,
+  Check,
   CheckCircle2,
   ChevronDown,
   Circle,
@@ -28,6 +29,7 @@ import {
   formatDateTime,
   formatShortDate,
 } from '../lib/packs';
+import { useReadState } from '../lib/readState';
 import {
   extractDisplayDomain,
   formatCompactNumber,
@@ -62,6 +64,7 @@ import {
 } from '../components/ui';
 
 const HIDE_SKIP_STORAGE_KEY = 'fathom_hide_skip';
+const HIDE_READ_STORAGE_KEY = 'fathom_hide_read_v1';
 const GROUP_RELEASES_STORAGE_KEY = 'fathom_group_releases';
 const FEED_DAYS_STORAGE_KEY = 'fathom_feed_days_v2';
 const GUIDE_DISMISSED_STORAGE_KEY = 'fathom_guide_dismissed_v1';
@@ -162,6 +165,7 @@ export function RadarFeedPage() {
   const navigate = useNavigate();
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, loginModalOpen } = useAuth();
   const { t } = useI18n();
+  const { localReadIds, isItemRead, markItemRead, clearLocalRead } = useReadState();
   const queryClient = useQueryClient();
   const {
     viewMode,
@@ -171,6 +175,7 @@ export function RadarFeedPage() {
     setSearch,
     searchInputRef,
     ingestOpen,
+    shortcutsOpen,
     setBannerMessage,
   } = useWorkbench();
 
@@ -195,6 +200,13 @@ export function RadarFeedPage() {
       return true;
     }
   });
+  const [hideRead, setHideRead] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HIDE_READ_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [groupReleases, setGroupReleases] = useState<boolean>(() => {
     try {
       return localStorage.getItem(GROUP_RELEASES_STORAGE_KEY) !== 'false';
@@ -204,6 +216,7 @@ export function RadarFeedPage() {
   });
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
+  const [pinnedVisibleId, setPinnedVisibleId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
   const [expandedResonanceIds, setExpandedResonanceIds] = useState<Set<number>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -261,6 +274,14 @@ export function RadarFeedPage() {
       // ignore
     }
   }, [hideSkip]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HIDE_READ_STORAGE_KEY, String(hideRead));
+    } catch {
+      // ignore
+    }
+  }, [hideRead]);
 
   useEffect(() => {
     try {
@@ -342,10 +363,20 @@ export function RadarFeedPage() {
     return flattened;
   }, [pagesData]);
 
-  const displaySignals = useMemo<DisplaySignal[]>(
+  const groupedSignals = useMemo<DisplaySignal[]>(
     () => groupSignalItems(items, groupReleases),
     [items, groupReleases],
   );
+
+  const displaySignals = useMemo<DisplaySignal[]>(() => {
+    if (!hideRead) return groupedSignals;
+    return groupedSignals.filter(
+      (sig) => !isItemRead(sig.primary) || sig.primary.id === pinnedVisibleId,
+    );
+  }, [groupedSignals, hideRead, isItemRead, pinnedVisibleId]);
+
+  const hiddenReadCount = Math.max(0, groupedSignals.length - displaySignals.length);
+  const isInboxZero = hideRead && groupedSignals.length > 0 && displaySignals.length === 0;
 
   // Clamp selection cleanly when list or filters change; default to 0 in split mode so right pane is alive
   useEffect(() => {
@@ -361,6 +392,7 @@ export function RadarFeedPage() {
     pack,
     sourceId,
     unreadOnly,
+    hideRead,
     contentType,
     verdict,
     riskLevel,
@@ -375,6 +407,7 @@ export function RadarFeedPage() {
   useEffect(() => {
     setSelectedIndex(viewMode === 'split' ? 0 : -1);
     setPreviewOverrideId(null);
+    setPinnedVisibleId(null);
     setExpandedReleaseIds(new Set());
     setExpandedResonanceIds(new Set());
   }, [
@@ -456,13 +489,16 @@ export function RadarFeedPage() {
   };
 
   const handleToggleRead = (item: ItemCard) => {
-    if (!isAuthenticated) return;
-    requireAuth(() =>
-      toggleNoteMutation.mutate({
-        id: item.id,
-        isRead: !item.note.isRead,
-      }),
-    );
+    const nextRead = !isItemRead(item);
+    if (hideRead && nextRead && pinnedVisibleId === item.id) {
+      setPinnedVisibleId(null);
+    }
+    markItemRead(item.id, nextRead);
+  };
+
+  const handleToggleHideRead = (next?: boolean) => {
+    setPinnedVisibleId(null);
+    setHideRead((prev) => (typeof next === 'boolean' ? next : !prev));
   };
 
   const toggleExpandedReleases = (primaryId: number) => {
@@ -489,11 +525,12 @@ export function RadarFeedPage() {
     });
   };
 
-  // Keyboard shortcuts handler (j/k/o/Enter/m/b///Esc)
+  // Keyboard shortcuts handler (j/ArrowDown, k/ArrowUp, o, Enter, m, u, b, /, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (loginModalOpen || ingestOpen) return;
+      if (loginModalOpen || ingestOpen || shortcutsOpen) return;
+      if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) return;
 
       if (e.key === 'Escape') {
         if (document.activeElement instanceof HTMLElement) {
@@ -511,20 +548,43 @@ export function RadarFeedPage() {
         return;
       }
 
+      if (e.key === 'u') {
+        e.preventDefault();
+        setPinnedVisibleId(null);
+        setHideRead((prev) => !prev);
+        return;
+      }
+
       if (displaySignals.length === 0) return;
 
-      if (e.key === 'j') {
+      if (e.key === 'j' || e.key === 'ArrowDown') {
         e.preventDefault();
         setPreviewOverrideId(null);
+        setPinnedVisibleId(null);
+        if (selectedIndex < 0) {
+          setSelectedIndex(0);
+          return;
+        }
+        const currentSignal = displaySignals[selectedIndex];
+        if (currentSignal) {
+          const willHideCurrent = hideRead && !isItemRead(currentSignal.primary);
+          markItemRead(currentSignal.primary.id, true);
+          if (willHideCurrent) {
+            const remaining = displaySignals.length - 1;
+            setSelectedIndex(remaining <= 0 ? -1 : Math.min(selectedIndex, remaining - 1));
+            return;
+          }
+        }
         setSelectedIndex((prev) =>
           prev < 0 ? 0 : Math.min(prev + 1, displaySignals.length - 1),
         );
         return;
       }
 
-      if (e.key === 'k') {
+      if (e.key === 'k' || e.key === 'ArrowUp') {
         e.preventDefault();
         setPreviewOverrideId(null);
+        setPinnedVisibleId(null);
         setSelectedIndex((prev) => (prev <= 0 ? 0 : prev - 1));
         return;
       }
@@ -536,21 +596,32 @@ export function RadarFeedPage() {
           : null);
       if (!activeItem) return;
 
-      if (e.key === 'o' || e.key === 'Enter') {
+      if (e.key === 'o') {
         e.preventDefault();
+        markItemRead(activeItem.id, true);
+        if (activeItem.canonicalUrl) {
+          window.open(activeItem.canonicalUrl, '_blank', 'noopener,noreferrer');
+        }
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        if (e.target instanceof HTMLElement && e.target.closest('a, button')) {
+          return;
+        }
+        e.preventDefault();
+        markItemRead(activeItem.id, true);
         navigate(`/items/${activeItem.id}`);
         return;
       }
 
       if (e.key === 'm') {
-        if (!isAuthenticated) return;
         e.preventDefault();
-        requireAuth(() =>
-          toggleNoteMutation.mutate({
-            id: activeItem.id,
-            isRead: !activeItem.note.isRead,
-          }),
-        );
+        const nextRead = !isItemRead(activeItem);
+        if (hideRead && nextRead && pinnedVisibleId === activeItem.id) {
+          setPinnedVisibleId(null);
+        }
+        markItemRead(activeItem.id, nextRead);
         return;
       }
 
@@ -573,12 +644,17 @@ export function RadarFeedPage() {
     items,
     selectedIndex,
     previewOverrideId,
+    pinnedVisibleId,
+    hideRead,
+    isItemRead,
+    markItemRead,
     navigate,
     isAuthenticated,
     requireAuth,
     toggleNoteMutation,
     loginModalOpen,
     ingestOpen,
+    shortcutsOpen,
     searchInputRef,
   ]);
 
@@ -645,6 +721,7 @@ export function RadarFeedPage() {
     days !== 'all' ||
     activeTag.length > 0 ||
     unreadOnly ||
+    hideRead ||
     search.trim().length > 0;
 
   const activePopoverFilterCount =
@@ -653,12 +730,15 @@ export function RadarFeedPage() {
     (riskLevel !== 'all' ? 1 : 0) +
     (activeTag.length > 0 ? 1 : 0) +
     (!hideSkip && verdict !== 'skip' ? 1 : 0) +
+    (hideRead ? 1 : 0) +
     (!groupReleases ? 1 : 0);
 
   const resetPopoverFilters = () => {
     setContentType('all');
     setRiskLevel('all');
     setHideSkip(true);
+    setHideRead(false);
+    setPinnedVisibleId(null);
     setGroupReleases(true);
     const params = new URLSearchParams(searchParams);
     params.delete('verdict');
@@ -670,6 +750,8 @@ export function RadarFeedPage() {
     setContentType('all');
     setRiskLevel('all');
     setHideSkip(true);
+    setHideRead(false);
+    setPinnedVisibleId(null);
     setGroupReleases(true);
     setUnreadOnly(false);
     setSearch('');
@@ -707,7 +789,7 @@ export function RadarFeedPage() {
   );
 
   const isSplitMode = viewMode === 'split';
-  const foldedCount = items.length - displaySignals.length;
+  const foldedCount = items.length - groupedSignals.length;
   const visibleTrendingTags = trendingTags.slice(0, 10);
 
   // Unified Single Slim Control Bar + Filter Popover (with Trending Tags inside Popover)
@@ -810,6 +892,23 @@ export function RadarFeedPage() {
               )}
             >
               <span>#{activeTag}</span>
+              <X className="size-3 text-muted-foreground" />
+            </button>
+          )}
+
+          {/* Subtle Active Removable Pill when Hide Read is enabled (sm+) */}
+          {hideRead && (
+            <button
+              type="button"
+              onClick={() => handleToggleHideRead(false)}
+              title={t('feed.clearHideReadTitle')}
+              data-testid="active-hide-read-pill"
+              className={cn(
+                badgeVariants({ variant: 'secondary' }),
+                'hidden h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 text-[11px] font-medium text-foreground transition-colors hover:bg-accent sm:inline-flex',
+              )}
+            >
+              <span>{t('feed.hideRead')}</span>
               <X className="size-3 text-muted-foreground" />
             </button>
           )}
@@ -1054,6 +1153,42 @@ export function RadarFeedPage() {
                 {/* Display Switches */}
                 <div className="space-y-2.5">
                   <label
+                    htmlFor="fathom-hide-read-switch"
+                    title={t('feed.hideReadTitle')}
+                    className="flex cursor-pointer select-none items-center justify-between gap-3 text-xs"
+                  >
+                    <span className="flex items-center gap-2 font-medium text-foreground">
+                      <CheckCircle2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{t('feed.hideRead')}</span>
+                      <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px] text-muted-foreground">
+                        u
+                      </Kbd>
+                    </span>
+                    <Switch
+                      id="fathom-hide-read-switch"
+                      checked={hideRead}
+                      onCheckedChange={(v) => handleToggleHideRead(v)}
+                    />
+                  </label>
+
+                  {!isAuthenticated && localReadIds.size > 0 && (
+                    <div className="flex items-center justify-end -mt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearLocalRead();
+                          setPinnedVisibleId(null);
+                        }}
+                        title={t('feed.resetLocalReadTitle')}
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <RotateCcw className="size-3" aria-hidden="true" />
+                        <span>{t('feed.resetLocalReadCount', { count: localReadIds.size })}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <label
                     htmlFor="fathom-hide-skip-switch"
                     title={
                       verdict === 'skip'
@@ -1118,21 +1253,37 @@ export function RadarFeedPage() {
         </div>
       </div>
 
-      {/* Mobile Active Tag Strip (only rendered on < sm when a tag filter is active) */}
-      {activeTag && (
-        <div className="flex items-center gap-1.5 border-b border-border/70 px-3 py-1.5 sm:hidden">
-          <button
-            type="button"
-            onClick={() => setTagFilter(activeTag)}
-            title={t('feed.clearTagTitle', { tag: activeTag })}
-            className={cn(
-              badgeVariants({ variant: 'secondary' }),
-              'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
-            )}
-          >
-            <span>#{activeTag}</span>
-            <X className="size-3 text-muted-foreground" />
-          </button>
+      {/* Mobile Active Tag / Hide Read Strip (only rendered on < sm when active) */}
+      {(activeTag || hideRead) && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1.5 sm:hidden">
+          {activeTag && (
+            <button
+              type="button"
+              onClick={() => setTagFilter(activeTag)}
+              title={t('feed.clearTagTitle', { tag: activeTag })}
+              className={cn(
+                badgeVariants({ variant: 'secondary' }),
+                'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
+              )}
+            >
+              <span>#{activeTag}</span>
+              <X className="size-3 text-muted-foreground" />
+            </button>
+          )}
+          {hideRead && (
+            <button
+              type="button"
+              onClick={() => handleToggleHideRead(false)}
+              title={t('feed.clearHideReadTitle')}
+              className={cn(
+                badgeVariants({ variant: 'secondary' }),
+                'h-6 shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
+              )}
+            >
+              <span>{t('feed.hideRead')}</span>
+              <X className="size-3 text-muted-foreground" />
+            </button>
+          )}
         </div>
       )}
 
@@ -1283,7 +1434,45 @@ export function RadarFeedPage() {
     }
 
     if (displaySignals.length === 0) {
-      const emptyInner = (
+      const emptyInner = isInboxZero ? (
+        <div className="mx-auto flex max-w-sm flex-col items-center text-center">
+          <div className="relative">
+            <FathomMascot variant="reading" size="lg" />
+            <span className="absolute -bottom-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border border-emerald-500/30 bg-emerald-500/15 text-emerald-600 shadow-xs dark:border-emerald-400/30 dark:text-emerald-400">
+              <Check className="size-3.5" />
+            </span>
+          </div>
+          <p className="mt-4 text-sm font-semibold tracking-tight text-foreground">
+            {t('feed.inboxZeroTitle')}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+            {t('feed.inboxZeroHint', { count: hiddenReadCount })}
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => handleToggleHideRead(false)}
+            >
+              {t('feed.showRead')}
+            </Button>
+            {hasNextPage && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void fetchNextPage()}
+                disabled={isFetchingNextPage}
+                className="gap-1.5"
+              >
+                {isFetchingNextPage && <Loader2 className="size-3.5 animate-spin" />}
+                <span>{isFetchingNextPage ? t('feed.loadingMore') : t('feed.loadMore')}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
         <div className="mx-auto flex max-w-sm flex-col items-center text-center">
           <FathomMascot variant="reading" size="lg" />
           <p className="mt-4 text-sm font-semibold tracking-tight text-foreground">
@@ -1352,15 +1541,25 @@ export function RadarFeedPage() {
                       resonanceExpanded={resonanceExpanded}
                       onToggleResonance={() => toggleExpandedResonance(primary.id)}
                       isAuthenticated={isAuthenticated}
+                      isRead={isItemRead(primary)}
+                      isDesktopSplit={isDesktopSplit}
                       selected={selectedItem?.id === primary.id}
                       onSelect={() => {
                         setPreviewOverrideId(null);
                         setSelectedIndex(idx);
+                        if (hideRead && isDesktopSplit) {
+                          setPinnedVisibleId(primary.id);
+                        }
+                        markItemRead(primary.id, true);
                         if (window.innerWidth < 1280) {
                           navigate(`/items/${primary.id}`);
                         }
                       }}
-                      onDoubleClick={() => navigate(`/items/${primary.id}`)}
+                      onMarkRead={() => markItemRead(primary.id, true)}
+                      onDoubleClick={() => {
+                        markItemRead(primary.id, true);
+                        navigate(`/items/${primary.id}`);
+                      }}
                       setRef={(el) => registerItemRef(primary.id, el)}
                     />
                     {resonanceExpanded && (primary.relatedSignals?.length ?? 0) > 0 && (
@@ -1378,11 +1577,15 @@ export function RadarFeedPage() {
                         onSelectSplitRelease={(older) => {
                           setSelectedIndex(idx);
                           setPreviewOverrideId(older.id);
+                          markItemRead(older.id, true);
                           if (window.innerWidth < 1280) {
                             navigate(`/items/${older.id}`);
                           }
                         }}
-                        onOpenRelease={(older) => navigate(`/items/${older.id}`)}
+                        onOpenRelease={(older) => {
+                          markItemRead(older.id, true);
+                          navigate(`/items/${older.id}`);
+                        }}
                       />
                     )}
                   </div>
@@ -1393,26 +1596,28 @@ export function RadarFeedPage() {
 
               {/* Subtle keyboard hint footer at bottom of feed list */}
               <div className="hidden items-center justify-between px-1.5 py-1.5 text-[11px] text-muted-foreground sm:flex">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="inline-flex items-center gap-1">
                     <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">j/k</Kbd>
                     <span>{t('feed.keyHintNavigate')}</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">o</Kbd>
-                    <span>{t('feed.keyHintOpen')}</span>
+                    <span>{t('feed.keyHintOpenOriginal')}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">m</Kbd>
+                    <span>{t('feed.keyHintRead')}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">u</Kbd>
+                    <span>{t('feed.keyHintHideRead')}</span>
                   </span>
                   {isAuthenticated && (
-                    <>
-                      <span className="inline-flex items-center gap-1">
-                        <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">m</Kbd>
-                        <span>{t('feed.keyHintRead')}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">b</Kbd>
-                        <span>{t('feed.keyHintBookmark')}</span>
-                      </span>
-                    </>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd className="h-[18px] min-w-[18px] px-1 text-[10px]">b</Kbd>
+                      <span>{t('feed.keyHintBookmark')}</span>
+                    </span>
                   )}
                 </div>
                 <span className="font-mono tabular-nums">
@@ -1474,8 +1679,13 @@ export function RadarFeedPage() {
                       resonanceExpanded={resonanceExpanded}
                       onToggleResonance={() => toggleExpandedResonance(primary.id)}
                       isAuthenticated={isAuthenticated}
+                      isRead={isItemRead(primary)}
                       selected={idx === selectedIndex}
-                      onSelect={() => setSelectedIndex(idx)}
+                      onSelect={() => {
+                        setSelectedIndex(idx);
+                        markItemRead(primary.id, true);
+                      }}
+                      onMarkRead={() => markItemRead(primary.id, true)}
                       setRef={(el) => registerItemRef(primary.id, el)}
                       onToggleBookmark={() => handleToggleBookmark(primary)}
                       onToggleRead={() => handleToggleRead(primary)}
@@ -1508,8 +1718,13 @@ export function RadarFeedPage() {
                     resonanceExpanded={resonanceExpanded}
                     onToggleResonance={() => toggleExpandedResonance(primary.id)}
                     isAuthenticated={isAuthenticated}
+                    isRead={isItemRead(primary)}
                     selected={idx === selectedIndex}
-                    onSelect={() => setSelectedIndex(idx)}
+                    onSelect={() => {
+                      setSelectedIndex(idx);
+                      markItemRead(primary.id, true);
+                    }}
+                    onMarkRead={() => markItemRead(primary.id, true)}
                     setRef={(el) => registerItemRef(primary.id, el)}
                     onToggleBookmark={() => handleToggleBookmark(primary)}
                     onToggleRead={() => handleToggleRead(primary)}
@@ -1524,7 +1739,7 @@ export function RadarFeedPage() {
           {/* Calm Keyboard Hint Footer */}
           {displaySignals.length > 0 && (
             <div className="hidden items-center justify-between border-t border-border pt-4 text-xs text-muted-foreground sm:flex">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <span className="inline-flex items-center gap-1.5">
                   <KbdGroup>
                     <Kbd>j</Kbd>
@@ -1534,19 +1749,21 @@ export function RadarFeedPage() {
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Kbd>o</Kbd>
-                  <span>{t('feed.keyHintOpen')}</span>
+                  <span>{t('feed.keyHintOpenOriginal')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Kbd>m</Kbd>
+                  <span>{t('feed.keyHintRead')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Kbd>u</Kbd>
+                  <span>{t('feed.keyHintHideRead')}</span>
                 </span>
                 {isAuthenticated && (
-                  <>
-                    <span className="inline-flex items-center gap-1.5">
-                      <Kbd>m</Kbd>
-                      <span>{t('feed.keyHintRead')}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <Kbd>b</Kbd>
-                      <span>{t('feed.keyHintBookmark')}</span>
-                    </span>
-                  </>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Kbd>b</Kbd>
+                    <span>{t('feed.keyHintBookmark')}</span>
+                  </span>
                 )}
                 <span className="inline-flex items-center gap-1.5">
                   <Kbd>[</Kbd>
@@ -1720,8 +1937,11 @@ function SplitListRow({
   resonanceExpanded,
   onToggleResonance,
   isAuthenticated,
+  isRead,
+  isDesktopSplit,
   selected,
   onSelect,
+  onMarkRead,
   onDoubleClick,
   setRef,
 }: {
@@ -1732,8 +1952,11 @@ function SplitListRow({
   resonanceExpanded: boolean;
   onToggleResonance: () => void;
   isAuthenticated: boolean;
+  isRead: boolean;
+  isDesktopSplit: boolean;
   selected: boolean;
   onSelect: () => void;
+  onMarkRead: () => void;
   onDoubleClick: () => void;
   setRef: (el: HTMLElement | null) => void;
 }) {
@@ -1744,7 +1967,8 @@ function SplitListRow({
   const relatedCount = item.relatedSignals?.length ?? 0;
   const showResonanceChip =
     resonanceCount >= 2 || (relatedCount > 0 && olderReleasesCount === 0);
-  const showReadState = isAuthenticated && item.note.isRead;
+  const isActivePreview = selected && isDesktopSplit;
+  const isDimmed = isRead && !isActivePreview;
   const localizedTitle = getLocalizedTitle(item, locale);
   const summary = getLocalizedSummary(item, locale, 240);
   const shortSource = formatShortSourceName(item.sourceName, locale);
@@ -1757,20 +1981,24 @@ function SplitListRow({
   return (
     <article
       ref={setRef}
+      data-item-id={item.id}
+      data-read={isRead ? 'true' : 'false'}
+      data-selected={isActivePreview ? 'true' : 'false'}
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'group relative cursor-pointer overflow-hidden rounded-xl border px-4 py-3.5 transition-colors',
-        selected
-          ? 'border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700 xl:border-foreground/20 xl:bg-zinc-100/85 xl:ring-1 xl:ring-foreground/10 xl:shadow-xs dark:xl:bg-zinc-800/85'
-          : 'border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700',
-        showReadState && !selected && 'opacity-70',
+        'group relative cursor-pointer overflow-hidden rounded-xl border px-4 py-3.5 transition-[opacity,background-color,border-color] duration-200',
+        isActivePreview
+          ? 'opacity-100 border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
+          : isDimmed
+            ? 'opacity-55 hover:opacity-95 border-border/70 bg-muted/20 hover:border-border dark:border-zinc-800/90 dark:bg-zinc-900/40 dark:hover:border-zinc-700'
+            : 'opacity-100 border-border/70 bg-card hover:border-border hover:bg-accent/30 dark:border-zinc-800/90 dark:hover:border-zinc-700',
       )}
     >
-      {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
+      {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] [Quiet read check] */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          {isAuthenticated && !item.note.isRead && (
+          {isAuthenticated && !isRead && (
             <span
               className="size-1.5 shrink-0 rounded-full bg-foreground/80"
               title={t('feed.unread')}
@@ -1808,14 +2036,20 @@ function SplitListRow({
           >
             {compactTime}
           </time>
+          {isRead && (
+            <Check
+              className="size-3 shrink-0 text-muted-foreground/60"
+              aria-label={t('feed.read')}
+            />
+          )}
         </div>
       </div>
 
       {/* Headline */}
       <h3
         className={cn(
-          'mt-2.5 line-clamp-2 text-[15px] leading-snug tracking-tight',
-          showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
+          'mt-2.5 line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors',
+          isDimmed ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
         )}
       >
         {localizedTitle}
@@ -1867,7 +2101,10 @@ function SplitListRow({
           <>
             <Link
               to={`/items/${item.id}`}
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMarkRead();
+              }}
               className="hidden shrink-0 items-center gap-1.5 font-medium text-foreground xl:inline-flex"
             >
               <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />
@@ -1875,7 +2112,10 @@ function SplitListRow({
             </Link>
             <Link
               to={`/items/${item.id}`}
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMarkRead();
+              }}
               className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground xl:hidden"
             >
               {t('feed.detailsCue')}
@@ -1884,7 +2124,10 @@ function SplitListRow({
         ) : (
           <Link
             to={`/items/${item.id}`}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkRead();
+            }}
             className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
           >
             {t('feed.detailsCue')}
@@ -1903,8 +2146,10 @@ function CardSignalRow({
   resonanceExpanded,
   onToggleResonance,
   isAuthenticated,
+  isRead,
   selected,
   onSelect,
+  onMarkRead,
   setRef,
   onToggleBookmark,
   onToggleRead,
@@ -1916,8 +2161,10 @@ function CardSignalRow({
   resonanceExpanded: boolean;
   onToggleResonance: () => void;
   isAuthenticated: boolean;
+  isRead: boolean;
   selected: boolean;
   onSelect: () => void;
+  onMarkRead: () => void;
   setRef: (el: HTMLElement | null) => void;
   onToggleBookmark: () => void;
   onToggleRead: () => void;
@@ -1937,26 +2184,27 @@ function CardSignalRow({
   const compactTime =
     formatCompactRelativeDate(item.publishedAt, locale) ||
     formatShortDate(item.publishedAt, locale);
-  const showReadState = isAuthenticated && item.note.isRead;
 
   return (
     <Card
       ref={setRef}
       role="article"
+      data-item-id={item.id}
+      data-read={isRead ? 'true' : 'false'}
       onClick={onSelect}
       className={cn(
-        'relative flex h-full flex-col gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-colors',
-        showReadState && !selected && 'opacity-70',
+        'relative flex h-full flex-col gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-[opacity,background-color,border-color] duration-200',
         selected
           ? 'border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
           : 'border-border/70 bg-card hover:border-border hover:bg-accent/25 dark:border-zinc-800/90 dark:hover:border-zinc-700',
+        isRead && 'opacity-55 hover:opacity-95 bg-muted/20 dark:bg-zinc-900/40',
       )}
     >
       <div>
-        {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] */}
+        {/* Top Row: [20px circular source icon] [Short localized source] [1 soft pastel category pill] | [Score] [Soft time chip] [Quiet read check] */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            {isAuthenticated && !item.note.isRead && (
+            {isAuthenticated && !isRead && (
               <span
                 className="size-1.5 shrink-0 rounded-full bg-foreground/80"
                 title={t('feed.unread')}
@@ -1988,6 +2236,12 @@ function CardSignalRow({
             >
               {compactTime}
             </time>
+            {isRead && (
+              <Check
+                className="size-3 shrink-0 text-muted-foreground/60"
+                aria-label={t('feed.read')}
+              />
+            )}
           </div>
         </div>
 
@@ -1995,9 +2249,10 @@ function CardSignalRow({
         <h3 className="mt-2.5">
           <Link
             to={`/items/${item.id}`}
+            onClick={() => onMarkRead()}
             className={cn(
-              'fathom-link line-clamp-2 text-[15px] leading-snug tracking-tight',
-              showReadState ? 'font-medium text-foreground/80' : 'font-semibold text-foreground',
+              'fathom-link line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors',
+              isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
             )}
           >
             {localizedTitle}
@@ -2047,8 +2302,8 @@ function CardSignalRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {isAuthenticated && (
-            <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5">
+            {isAuthenticated && (
               <Button
                 type="button"
                 variant="ghost"
@@ -2073,30 +2328,33 @@ function CardSignalRow({
                   className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
                 />
               </Button>
+            )}
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleRead();
-                }}
-                className="size-6 text-muted-foreground/70 hover:text-foreground"
-                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-              >
-                {item.note.isRead ? (
-                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <Circle className="size-3.5" />
-                )}
-              </Button>
-            </div>
-          )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleRead();
+              }}
+              className="size-6 text-muted-foreground/70 hover:text-foreground"
+              title={isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+            >
+              {isRead ? (
+                <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Circle className="size-3.5" />
+              )}
+            </Button>
+          </div>
 
           <Link
             to={`/items/${item.id}`}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkRead();
+            }}
             className="shrink-0 font-medium text-muted-foreground/85 transition-colors hover:text-foreground"
           >
             {t('feed.detailsCue')}
@@ -2123,8 +2381,10 @@ function CompactSignalRow({
   resonanceExpanded,
   onToggleResonance,
   isAuthenticated,
+  isRead,
   selected,
   onSelect,
+  onMarkRead,
   setRef,
   onToggleBookmark,
   onToggleRead,
@@ -2136,8 +2396,10 @@ function CompactSignalRow({
   resonanceExpanded: boolean;
   onToggleResonance: () => void;
   isAuthenticated: boolean;
+  isRead: boolean;
   selected: boolean;
   onSelect: () => void;
+  onMarkRead: () => void;
   setRef: (el: HTMLElement | null) => void;
   onToggleBookmark: () => void;
   onToggleRead: () => void;
@@ -2148,7 +2410,6 @@ function CompactSignalRow({
   const relatedCount = item.relatedSignals?.length ?? 0;
   const showResonanceChip =
     resonanceCount >= 2 || (relatedCount > 0 && olderReleasesCount === 0);
-  const showReadState = isAuthenticated && item.note.isRead;
   const localizedTitle = getLocalizedTitle(item, locale);
   const summary = getLocalizedSummary(item, locale, 140);
   const shortSource = formatShortSourceName(item.sourceName, locale);
@@ -2159,11 +2420,13 @@ function CompactSignalRow({
   return (
     <article
       ref={setRef}
+      data-item-id={item.id}
+      data-read={isRead ? 'true' : 'false'}
       onClick={onSelect}
       className={cn(
-        'group relative flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-colors',
-        showReadState && 'opacity-70',
+        'group relative flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-[opacity,background-color,border-color] duration-200',
         selected ? 'bg-accent/70' : 'hover:bg-muted/45',
+        isRead && 'opacity-55 hover:opacity-95 bg-muted/20 dark:bg-zinc-900/40',
       )}
     >
       {/* Unread Dot */}
@@ -2171,9 +2434,9 @@ function CompactSignalRow({
         <span
           className={cn(
             'size-1.5 shrink-0 rounded-full',
-            item.note.isRead ? 'bg-transparent' : 'bg-foreground/75',
+            isRead ? 'bg-transparent' : 'bg-foreground/75',
           )}
-          title={item.note.isRead ? t('feed.read') : t('feed.unread')}
+          title={isRead ? t('feed.read') : t('feed.unread')}
         />
       )}
 
@@ -2185,10 +2448,11 @@ function CompactSignalRow({
         <div className="flex min-w-0 items-baseline gap-2">
           <Link
             to={`/items/${item.id}`}
+            onClick={() => onMarkRead()}
             className={cn(
-              'fathom-link truncate text-[13.5px]',
+              'fathom-link truncate text-[13.5px] transition-colors',
               summary ? 'max-w-[55%] shrink-0 sm:max-w-[46%]' : 'min-w-0 flex-1',
-              showReadState ? 'font-normal text-foreground/80' : 'font-semibold text-foreground',
+              isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
             )}
           >
             {localizedTitle}
@@ -2207,6 +2471,12 @@ function CompactSignalRow({
           <time dateTime={item.publishedAt} className="shrink-0 tabular-nums">
             {compactTime}
           </time>
+          {isRead && (
+            <Check
+              className="size-3 shrink-0 text-muted-foreground/60"
+              aria-label={t('feed.read')}
+            />
+          )}
         </div>
       </div>
 
@@ -2236,69 +2506,78 @@ function CompactSignalRow({
         {shortSource}
       </span>
 
-      {/* Compact Time */}
-      <time
-        dateTime={item.publishedAt}
-        title={formatDateTime(item.publishedAt, locale)}
-        className="hidden shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground/80 sm:block"
-      >
-        {compactTime}
-      </time>
+      {/* Compact Time + Quiet Read Check */}
+      <div className="hidden shrink-0 items-center gap-1 sm:flex">
+        <time
+          dateTime={item.publishedAt}
+          title={formatDateTime(item.publishedAt, locale)}
+          className="text-right font-mono text-[11px] tabular-nums text-muted-foreground/80"
+        >
+          {compactTime}
+        </time>
+        {isRead && (
+          <Check
+            className="size-3 shrink-0 text-muted-foreground/60"
+            aria-label={t('feed.read')}
+          />
+        )}
+      </div>
 
       {/* Subtle Quick Actions */}
       <div className="flex shrink-0 items-center gap-0.5">
         {isAuthenticated && (
-          <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleBookmark();
-              }}
-              className={cn(
-                'size-7',
-                item.note.isBookmarked
-                  ? 'text-foreground'
-                  : 'text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100',
-              )}
-              title={
-                item.note.isBookmarked
-                  ? t('feed.removeBookmarkTitle')
-                  : t('feed.bookmarkShortTitle')
-              }
-            >
-              <Bookmark
-                className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
-              />
-            </Button>
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleRead();
-              }}
-              className="size-7 text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100"
-              title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-            >
-              {item.note.isRead ? (
-                <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <Circle className="size-3.5" />
-              )}
-            </Button>
-          </>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleBookmark();
+            }}
+            className={cn(
+              'size-7',
+              item.note.isBookmarked
+                ? 'text-foreground'
+                : 'text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100',
+            )}
+            title={
+              item.note.isBookmarked
+                ? t('feed.removeBookmarkTitle')
+                : t('feed.bookmarkShortTitle')
+            }
+          >
+            <Bookmark
+              className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
+            />
+          </Button>
         )}
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleRead();
+          }}
+          className="size-7 text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100"
+          title={isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+        >
+          {isRead ? (
+            <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+          ) : (
+            <Circle className="size-3.5" />
+          )}
+        </Button>
 
         <a
           href={item.canonicalUrl}
           target="_blank"
           rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onMarkRead();
+          }}
           className={cn(
             buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
             'size-7 text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100',

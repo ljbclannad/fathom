@@ -37,6 +37,7 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
+import { useReadState } from '../lib/readState';
 import {
   buildTranslateUrl,
   formatShortSourceName,
@@ -91,6 +92,7 @@ export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  const { isItemRead, markItemRead } = useReadState();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<'reader' | 'skill'>('reader');
@@ -194,10 +196,11 @@ export function ItemDetailPage() {
     },
   });
 
-  // Gentle auto-mark-as-read for authenticated readers (both GitHub users and admins)
+  // Auto-mark-as-read when opening an item directly (cloud sync if signed in, localStorage for visitors)
+  const itemIsRead = item ? isItemRead(item) : false;
   useEffect(() => {
-    if (!isAuthenticated || !autoMarkRead || !item) return;
-    if (item.note.isRead) {
+    if (!autoMarkRead || !item) return;
+    if (itemIsRead) {
       autoMarkedIdRef.current = item.id;
       return;
     }
@@ -205,12 +208,11 @@ export function ItemDetailPage() {
 
     const timer = window.setTimeout(() => {
       autoMarkedIdRef.current = item.id;
-      noteMutation.mutate({ isRead: true });
-    }, 1200);
+      markItemRead(item.id, true);
+    }, 300);
 
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, autoMarkRead, item?.id, item?.note.isRead]);
+  }, [autoMarkRead, item, itemIsRead, markItemRead]);
 
   const reanalyzeMutation = useMutation({
     mutationFn: () => api.reanalyzeItem(item!.id),
@@ -433,60 +435,58 @@ export function ItemDetailPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           {isAuthenticated && (
-            <>
-              <Button
-                type="button"
-                variant={autoMarkRead ? 'secondary' : 'outline'}
-                size="sm"
-                onClick={() => setAutoMarkRead((v) => !v)}
-                className={cn(
-                  'min-h-[36px] px-2.5 md:min-h-0',
-                  !autoMarkRead && 'text-muted-foreground hover:text-foreground',
-                )}
-                title={t('detail.autoReadTitle')}
-              >
-                {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
-              </Button>
+            <Button
+              type="button"
+              variant={autoMarkRead ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={() => setAutoMarkRead((v) => !v)}
+              className={cn(
+                'min-h-[36px] px-2.5 md:min-h-0',
+                !autoMarkRead && 'text-muted-foreground hover:text-foreground',
+              )}
+              title={t('detail.autoReadTitle')}
+            >
+              {autoMarkRead ? t('detail.autoReadOn') : t('detail.autoReadOff')}
+            </Button>
+          )}
 
-              <Button
-                type="button"
-                variant={item.note.isRead ? 'secondary' : 'outline'}
-                size="sm"
-                onClick={() =>
-                  requireAuth(() => {
-                    autoMarkedIdRef.current = item.id;
-                    noteMutation.mutate({ isRead: !item.note.isRead });
-                  })
-                }
-                disabled={noteMutation.isPending}
-                className="min-h-[36px] md:min-h-0"
-              >
-                {item.note.isRead ? (
-                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <Circle className="size-3.5 text-muted-foreground" />
-                )}
-                <span>{item.note.isRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
-              </Button>
+          <Button
+            type="button"
+            variant={itemIsRead ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => {
+              autoMarkedIdRef.current = item.id;
+              markItemRead(item.id, !itemIsRead);
+            }}
+            className="min-h-[36px] md:min-h-0"
+            title={itemIsRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+          >
+            {itemIsRead ? (
+              <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Circle className="size-3.5 text-muted-foreground" />
+            )}
+            <span>{itemIsRead ? t('detail.readMarkUnread') : t('detail.markRead')}</span>
+          </Button>
 
-              <Button
-                type="button"
-                variant={item.note.isBookmarked ? 'default' : 'outline'}
-                size="sm"
-                onClick={() =>
-                  requireAuth(() =>
-                    noteMutation.mutate({ isBookmarked: !item.note.isBookmarked }),
-                  )
-                }
-                disabled={noteMutation.isPending}
-                className="min-h-[36px] md:min-h-0"
-              >
-                <Bookmark
-                  className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
-                />
-                <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
-              </Button>
-            </>
+          {isAuthenticated && (
+            <Button
+              type="button"
+              variant={item.note.isBookmarked ? 'default' : 'outline'}
+              size="sm"
+              onClick={() =>
+                requireAuth(() =>
+                  noteMutation.mutate({ isBookmarked: !item.note.isBookmarked }),
+                )
+              }
+              disabled={noteMutation.isPending}
+              className="min-h-[36px] md:min-h-0"
+            >
+              <Bookmark
+                className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
+              />
+              <span>{item.note.isBookmarked ? t('detail.bookmarked') : t('detail.bookmark')}</span>
+            </Button>
           )}
 
           <Button
@@ -547,6 +547,7 @@ export function ItemDetailPage() {
             href={item.canonicalUrl}
             target="_blank"
             rel="noreferrer"
+            onClick={() => markItemRead(item.id, true)}
             className={cn(
               buttonVariants({ variant: 'outline', size: 'sm' }),
               'min-h-[36px] md:min-h-0',
@@ -560,6 +561,7 @@ export function ItemDetailPage() {
             href={translateUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => markItemRead(item.id, true)}
             className={cn(
               buttonVariants({ variant: 'outline', size: 'sm' }),
               'min-h-[36px] gap-1.5 md:min-h-0',

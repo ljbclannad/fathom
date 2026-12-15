@@ -33,6 +33,7 @@ import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
+import { useReadState } from '../lib/readState';
 import {
   buildTranslateUrl,
   formatCompactNumber,
@@ -94,6 +95,7 @@ export function SplitPreviewPane({
 }) {
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  const { isItemRead, markItemRead } = useReadState();
   const [contentTab, setContentTab] = useState<'reader' | 'skill'>('reader');
   const [summaryLang, setSummaryLang] = useState<'zh' | 'en' | 'both'>(
     locale === 'zh-CN' ? 'zh' : 'en',
@@ -210,6 +212,7 @@ export function SplitPreviewPane({
   }
 
   const active = detail ?? item;
+  const itemRead = isItemRead(active);
   const effectiveRelatedSignals =
     active.relatedSignals && active.relatedSignals.length > 0
       ? active.relatedSignals
@@ -346,56 +349,55 @@ export function SplitPreviewPane({
       {/* Sticky shadcn Mail Reader Toolbar (h-12) */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-4 backdrop-blur">
         <div className="flex min-w-0 items-center gap-1">
+          <Button
+            type="button"
+            variant={itemRead ? 'secondary' : 'ghost'}
+            size="xs"
+            onClick={() => onToggleRead(item)}
+            className={cn(
+              'h-7 gap-1.5 px-2',
+              !itemRead && 'text-muted-foreground hover:text-foreground',
+            )}
+            title={itemRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+          >
+            {itemRead ? (
+              <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Circle className="size-3.5" />
+            )}
+            <span>{itemRead ? t('feed.read') : t('feed.unread')}</span>
+          </Button>
+
           {isAuthenticated && (
-            <>
-              <Button
-                type="button"
-                variant={item.note.isRead ? 'secondary' : 'ghost'}
-                size="xs"
-                onClick={() => onToggleRead(item)}
-                className={cn(
-                  'h-7 gap-1.5 px-2',
-                  !item.note.isRead && 'text-muted-foreground hover:text-foreground',
-                )}
-                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
-              >
-                {item.note.isRead ? (
-                  <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <Circle className="size-3.5" />
-                )}
-                <span>{item.note.isRead ? t('feed.read') : t('feed.unread')}</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant={item.note.isBookmarked ? 'default' : 'ghost'}
-                size="xs"
-                onClick={() => onToggleBookmark(item)}
-                className={cn(
-                  'h-7 gap-1.5 px-2',
-                  !item.note.isBookmarked && 'text-muted-foreground hover:text-foreground',
-                )}
-                title={
-                  item.note.isBookmarked
-                    ? t('feed.removeBookmarkTitle')
-                    : t('feed.bookmarkToLibraryTitle')
-                }
-              >
-                <Bookmark
-                  className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
-                />
-                <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
-              </Button>
-
-              <Separator orientation="vertical" className="mx-1 h-4" />
-            </>
+            <Button
+              type="button"
+              variant={item.note.isBookmarked ? 'default' : 'ghost'}
+              size="xs"
+              onClick={() => onToggleBookmark(item)}
+              className={cn(
+                'h-7 gap-1.5 px-2',
+                !item.note.isBookmarked && 'text-muted-foreground hover:text-foreground',
+              )}
+              title={
+                item.note.isBookmarked
+                  ? t('feed.removeBookmarkTitle')
+                  : t('feed.bookmarkToLibraryTitle')
+              }
+            >
+              <Bookmark
+                className={cn('size-3.5', item.note.isBookmarked && 'fill-current')}
+              />
+              <span>{item.note.isBookmarked ? t('feed.saved') : t('feed.save')}</span>
+            </Button>
           )}
+
+          <Separator orientation="vertical" className="mx-1 h-4" />
 
           <a
             href={active.canonicalUrl}
             target="_blank"
             rel="noreferrer"
+            onClick={() => markItemRead(active.id, true)}
             className={cn(
               buttonVariants({ variant: 'ghost', size: 'xs' }),
               'h-7 px-2 text-muted-foreground hover:text-foreground',
@@ -410,6 +412,7 @@ export function SplitPreviewPane({
             href={translateUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => markItemRead(active.id, true)}
             className={cn(
               buttonVariants({ variant: 'ghost', size: 'xs' }),
               'h-7 gap-1 px-2 text-muted-foreground hover:text-foreground',
@@ -1077,18 +1080,18 @@ export function SplitPreviewPane({
 
               <Button
                 type="button"
-                variant={item.note.isRead ? 'secondary' : 'outline'}
+                variant={itemRead ? 'secondary' : 'outline'}
                 size="xs"
                 onClick={() => onToggleRead(item)}
                 className="h-7 gap-1.5 px-2.5"
-                title={item.note.isRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
+                title={itemRead ? t('feed.markUnreadTitle') : t('feed.markReadTitle')}
               >
-                {item.note.isRead ? (
+                {itemRead ? (
                   <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <Circle className="size-3.5 text-muted-foreground" />
                 )}
-                <span>{item.note.isRead ? t('feed.read') : t('detail.markRead')}</span>
+                <span>{itemRead ? t('feed.read') : t('detail.markRead')}</span>
               </Button>
             </div>
 
@@ -1106,7 +1109,7 @@ export function SplitPreviewPane({
         ) : (
           <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <span className="flex min-w-0 items-center gap-2">
-              <Bookmark className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+              <Sparkles className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />
               <span className="truncate">{t('preview.visitorFooterHint')}</span>
             </span>
             <Button

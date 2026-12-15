@@ -23,6 +23,7 @@ import {
   getPackLabel,
   STARTER_PACKS,
 } from '../lib/packs';
+import { useReadState } from '../lib/readState';
 import {
   buildWeeklyMarkdown,
   formatReadableDateRange,
@@ -406,9 +407,11 @@ function WeeklyRankCard({
   onShareCard: () => void;
 }) {
   const { locale, t } = useI18n();
+  const { isItemRead, markItemRead } = useReadState();
   const [relatedExpanded, setRelatedExpanded] = useState(false);
   const rankStr = String(rank).padStart(2, '0');
   const isTop3 = rank <= 3;
+  const isRead = isItemRead(item);
   const showResonance = hasResonanceData(item);
 
   const primaryTitle = getLocalizedTitle(item, locale);
@@ -436,7 +439,15 @@ function WeeklyRankCard({
 
   return (
     <li>
-      <Card className="gap-0 p-4 transition-colors hover:border-foreground/20 shadow-xs sm:p-5">
+      <Card
+        data-item-id={item.id}
+        data-read={isRead ? 'true' : 'false'}
+        onClick={() => markItemRead(item.id, true)}
+        className={cn(
+          'gap-0 p-4 shadow-xs transition-[opacity,background-color,border-color] duration-200 hover:border-foreground/20 sm:p-5',
+          isRead && 'opacity-55 hover:opacity-95 bg-muted/20 dark:bg-zinc-900/40',
+        )}
+      >
         <div className="flex items-start gap-3 sm:gap-4">
           {/* Editorial Rank Badge */}
           <div
@@ -453,7 +464,7 @@ function WeeklyRankCard({
 
           {/* Main Content Column */}
           <div className="min-w-0 flex-1 space-y-2.5">
-            {/* Top Meta Row: SourceAvatar + Source + Category Pill + Date + Score */}
+            {/* Top Meta Row: SourceAvatar + Source + Category Pill + Date + Quiet Read Check + Score */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
                 <SourceAvatar item={item} />
@@ -474,6 +485,12 @@ function WeeklyRankCard({
                 {relativeDate && (
                   <span className="text-[11px] text-muted-foreground/80">{relativeDate}</span>
                 )}
+                {isRead && (
+                  <Check
+                    className="size-3 shrink-0 text-muted-foreground/60"
+                    aria-label={t('feed.read')}
+                  />
+                )}
               </div>
 
               <span
@@ -491,7 +508,11 @@ function WeeklyRankCard({
             <div className="space-y-0.5">
               <Link
                 to={`/items/${item.id}`}
-                className="block text-[15px] font-semibold leading-snug tracking-tight text-foreground transition-colors hover:text-emerald-700 dark:hover:text-emerald-400 sm:text-base"
+                onClick={() => markItemRead(item.id, true)}
+                className={cn(
+                  'block text-[15px] leading-snug tracking-tight transition-colors hover:text-emerald-700 dark:hover:text-emerald-400 sm:text-base',
+                  isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
+                )}
               >
                 {primaryTitle}
               </Link>
@@ -557,6 +578,10 @@ function WeeklyRankCard({
                   href={item.canonicalUrl}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    markItemRead(item.id, true);
+                  }}
                   className={cn(
                     buttonVariants({ variant: 'ghost', size: 'xs' }),
                     'h-7 gap-1 px-2 text-muted-foreground hover:text-foreground',
@@ -570,7 +595,10 @@ function WeeklyRankCard({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={onShareCard}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onShareCard();
+                  }}
                   className="h-7 gap-1 px-2 text-muted-foreground hover:text-foreground"
                   title={t('share.cardButtonTitle')}
                 >
@@ -580,6 +608,10 @@ function WeeklyRankCard({
 
                 <Link
                   to={`/items/${item.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    markItemRead(item.id, true);
+                  }}
                   className={cn(
                     buttonVariants({ variant: 'secondary', size: 'xs' }),
                     'h-7 px-2.5 font-medium',

@@ -19,15 +19,17 @@ export function ShortcutsModal({ onClose }: { onClose: () => void }) {
     {
       title: t('shortcuts.groupNavigation'),
       items: [
-        { keys: ['j'], description: t('shortcuts.moveDown') },
-        { keys: ['k'], description: t('shortcuts.moveUp') },
-        { keys: ['o', 'Enter'], description: t('shortcuts.openSelected') },
+        { keys: ['j', '↓'], description: t('shortcuts.moveDown') },
+        { keys: ['k', '↑'], description: t('shortcuts.moveUp') },
+        { keys: ['o'], description: t('shortcuts.openOriginal') },
+        { keys: ['Enter'], description: t('shortcuts.openSelected') },
       ],
     },
     {
       title: t('shortcuts.groupTriage'),
       items: [
         { keys: ['m'], description: t('shortcuts.toggleRead') },
+        { keys: ['u'], description: t('shortcuts.toggleHideRead') },
         { keys: ['b'], description: t('shortcuts.toggleBookmark') },
       ],
     },
