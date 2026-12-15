@@ -25,9 +25,14 @@ import {
 } from './og';
 import { digestsRoutes, queryWeeklyTop } from './routes/digests';
 import {
+  buildLlmsTxt,
   buildSitemapXml,
   injectWeeklySeoHtml,
+  mapCardToLlmsTxtItem,
+  queryEnabledSourceCount,
   querySitemapItems,
+  type LlmsTxtItem,
+  type LlmsTxtStats,
 } from './seo';
 import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
@@ -100,9 +105,10 @@ app.use(
   })
 );
 
-// Edge cache for anonymous public GET /api/* and /sitemap.xml routes (strict auth bypass before attachUser)
+// Edge cache for anonymous public GET /api/*, /sitemap.xml, and /llms.txt routes (strict auth bypass before attachUser)
 app.use('/api/*', edgeCacheMiddleware);
 app.use('/sitemap.xml', edgeCacheMiddleware);
+app.use('/llms.txt', edgeCacheMiddleware);
 
 // Attach authenticated user context (JWT Bearer) for all /api/* routes
 app.use('/api/*', attachUser);
@@ -171,6 +177,51 @@ app.get('/sitemap.xml', async (c) => {
       'Content-Type': 'application/xml; charset=utf-8',
       'Cache-Control': 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200',
     },
+  });
+});
+
+// Dynamic edge-cached /llms.txt for AI search engines & LLM crawlers (llmstxt.org)
+app.get('/llms.txt', async (c) => {
+  const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+  let items: LlmsTxtItem[] = [];
+  let stats: LlmsTxtStats = {
+    totalSources: 0,
+    totalWeeklySignals: 0,
+    mustReadWeekly: 0,
+  };
+  let dbSucceeded = false;
+
+  try {
+    const sql = getSql(c.env);
+    const [weekly, totalSources] = await Promise.all([
+      queryWeeklyTop(sql, { days: 7, limit: 10 }, null),
+      queryEnabledSourceCount(sql).catch(() => 0),
+    ]);
+    items = weekly.items.map(mapCardToLlmsTxtItem);
+    stats = {
+      totalSources,
+      totalWeeklySignals: weekly.totalSignals,
+      mustReadWeekly: weekly.mustReadCount,
+    };
+    dbSucceeded = true;
+  } catch (err) {
+    console.warn('[fathom-worker] Dynamic /llms.txt lookup failed, serving static fallback:', err);
+  }
+
+  const body = buildLlmsTxt(baseUrl, items, stats);
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': dbSucceeded
+      ? 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
+      : 'public, max-age=30',
+  };
+  if (!dbSucceeded) {
+    headers['X-Fathom-Skip-Cache'] = '1';
+  }
+
+  return new Response(body, {
+    status: 200,
+    headers,
   });
 });
 

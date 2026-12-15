@@ -38,6 +38,24 @@ export interface HeadMetaTags {
   ogType: 'article' | 'website';
 }
 
+export interface LlmsTxtItem {
+  id: number;
+  title: string;
+  titleZh?: string | null;
+  summaryZh?: string | null;
+  summaryEn?: string | null;
+  oneLiner?: string | null;
+  score?: number | null;
+  sourceName?: string | null;
+  canonicalUrl?: string | null;
+}
+
+export interface LlmsTxtStats {
+  totalSources: number;
+  totalWeeklySignals: number;
+  mustReadWeekly: number;
+}
+
 export function stripTrailingSlashes(url: string): string {
   let result = url.trim();
   while (result.endsWith('/') && result.length > 1) {
@@ -543,4 +561,167 @@ export function injectWeeklySeoHtml(
   result = injectSemanticRootHtml(result, semanticHtml);
 
   return result;
+}
+
+// --- Dynamic /llms.txt (llmstxt.org) ---
+
+const LLMS_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+export function sanitizeLlmsText(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(LLMS_CONTROL_CHARS, '')
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeLlmsLinkLabel(raw: string): string {
+  return sanitizeLlmsText(raw).replace(/\[/g, '(').replace(/\]/g, ')');
+}
+
+export function mapCardToLlmsTxtItem(card: ItemCard): LlmsTxtItem {
+  return {
+    id: card.id,
+    title: card.title,
+    titleZh: card.titleZh ?? card.analysis?.titleZh ?? null,
+    summaryZh: card.summaryZh ?? card.analysis?.summaryZh ?? null,
+    summaryEn: card.summaryEn ?? card.analysis?.summaryEn ?? null,
+    oneLiner: card.analysis?.oneLiner ?? card.rawSummary ?? null,
+    score: card.analysis?.score ?? null,
+    sourceName: card.sourceName ?? null,
+    canonicalUrl: card.canonicalUrl ?? null,
+  };
+}
+
+export async function queryEnabledSourceCount(sql: SqlClient): Promise<number> {
+  const rows = (await sql.query(
+    'SELECT COUNT(*)::int AS total_sources FROM sources WHERE enabled = TRUE',
+    []
+  )) as Record<string, unknown>[];
+  const count = Number(rows?.[0]?.total_sources ?? 0);
+  return Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+}
+
+export function buildLlmsTxt(
+  baseUrl: string,
+  items: LlmsTxtItem[],
+  stats: LlmsTxtStats
+): string {
+  const cleanBase = stripTrailingSlashes(sanitizeLlmsText(baseUrl) || DEFAULT_PUBLIC_BASE_URL);
+  const totalSources =
+    Number.isFinite(stats.totalSources) && stats.totalSources > 0
+      ? Math.trunc(stats.totalSources)
+      : 0;
+  const totalWeeklySignals =
+    Number.isFinite(stats.totalWeeklySignals) && stats.totalWeeklySignals > 0
+      ? Math.trunc(stats.totalWeeklySignals)
+      : 0;
+  const mustReadWeekly =
+    Number.isFinite(stats.mustReadWeekly) && stats.mustReadWeekly > 0
+      ? Math.trunc(stats.mustReadWeekly)
+      : 0;
+
+  const sourceCountLabel = totalSources > 0 ? `${totalSources}` : '50+';
+
+  const lines: string[] = [
+    '# Fathom — AI 工程与开源信号雷达 (AI Engineering & Open-Source Signal Radar)',
+    '',
+    `> Bilingual (zh-CN / EN) curated developer & AI signal radar tracking ${sourceCountLabel} first-party AI labs, GitHub radars/releases, Show HN, Lobsters, and Hugging Face Daily Papers with 0–100 AI scoring, SKILL.md security checks, and multi-source resonance.`,
+  ];
+
+  const snapshotParts: string[] = [];
+  if (totalSources > 0) {
+    snapshotParts.push(`${totalSources} active sources`);
+  }
+  if (totalWeeklySignals > 0) {
+    snapshotParts.push(`${totalWeeklySignals} signals tracked in the past 7 days`);
+  }
+  if (mustReadWeekly > 0) {
+    snapshotParts.push(`${mustReadWeekly} must-read signals`);
+  }
+  if (snapshotParts.length > 0) {
+    lines.push('', `Live Radar Snapshot: ${snapshotParts.join(' · ')}.`);
+  }
+
+  lines.push(
+    '',
+    '## Core Pages',
+    `- [Home Radar Feed (24h Top Signals)](${cleanBase}/): Highest-scored AI engineering, coding agent, MCP, and open-source signals from the last 24 hours.`,
+    `- [Weekly Top 10 Must-Read](${cleanBase}/weekly): Deduplicated top 10 highest-impact signals of the past 7 days with one-click Markdown & poster sharing.`,
+    `- [Daily Digest](${cleanBase}/digest): Automated daily bilingual synthesis of top verified signals.`,
+    `- [Sources & OPML](${cleanBase}/sources): Directory of tracked sources (with OPML export).`,
+    '',
+    '## Machine-Readable Feeds & Discovery',
+    `- [Curated RSS 2.0 Feed](${cleanBase}/api/feed.xml): High-signal curated RSS feed for Folo, Reeder, and RSS readers.`,
+    `- [Dynamic XML Sitemap](${cleanBase}/sitemap.xml): Search-engine sitemap covering core pages and up to 500 high-score item analyses.`,
+    `- [Weekly Top 10 JSON API](${cleanBase}/api/digests/weekly): Public JSON endpoint for this week's deduplicated Top 10 signals.`,
+    `- [Public Signal Stream JSON API](${cleanBase}/api/items?days=1&excludeSkip=true&limit=20): Public JSON endpoint for top recent signals.`,
+    '- [GitHub Repository](https://github.com/ljbclannad/fathom): Open-source code (Cloudflare Workers + Java 21 Spring Boot + React).',
+    '',
+    "## This Week's Top 10 Must-Read Signals (Live)"
+  );
+
+  const seenIds = new Set<number>();
+  const uniqueItems: LlmsTxtItem[] = [];
+  for (const item of items) {
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 || seenIds.has(item.id)) {
+      continue;
+    }
+    seenIds.add(item.id);
+    uniqueItems.push(item);
+    if (uniqueItems.length >= 10) {
+      break;
+    }
+  }
+
+  if (uniqueItems.length === 0) {
+    lines.push(
+      `- [Browse Weekly Top 10](${cleanBase}/weekly): Live weekly signals are temporarily refreshing; see the Weekly Top 10 page or JSON API for the latest ranked items.`
+    );
+  } else {
+    uniqueItems.forEach((item, idx) => {
+      const rank = String(idx + 1).padStart(2, '0');
+      const rawTitle = sanitizeLlmsText(item.titleZh) || sanitizeLlmsText(item.title) || `Signal #${item.id}`;
+      const labelTitle = sanitizeLlmsLinkLabel(truncateDescription(rawTitle, 120));
+      const scoreSuffix =
+        typeof item.score === 'number' && Number.isFinite(item.score)
+          ? ` (${Math.round(item.score)}/100)`
+          : '';
+
+      const zhSummary = truncateDescription(
+        sanitizeLlmsText(item.summaryZh) || sanitizeLlmsText(item.oneLiner),
+        160
+      );
+      const enSummary = truncateDescription(sanitizeLlmsText(item.summaryEn), 160);
+      let summary = '';
+      if (zhSummary && enSummary && zhSummary !== enSummary) {
+        summary = `${zhSummary} / ${enSummary}`;
+      } else {
+        summary = zhSummary || enSummary || truncateDescription(sanitizeLlmsText(item.title), 160);
+      }
+
+      const metaParts: string[] = [];
+      const cleanSource = sanitizeLlmsText(item.sourceName);
+      if (cleanSource) {
+        metaParts.push(`Source: ${cleanSource}`);
+      }
+      const cleanCanonical = item.canonicalUrl
+        ? item.canonicalUrl.replace(/[\u0000-\u001F\u007F\u2028\u2029]/g, '').trim()
+        : '';
+      if (isSafeHttpUrl(cleanCanonical)) {
+        metaParts.push(`Original: ${cleanCanonical}`);
+      }
+      const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(' | ')})` : '';
+
+      const detail = summary ? `${summary}${metaSuffix}` : metaSuffix.trim();
+      const bullet = detail
+        ? `- [${rank}. ${labelTitle}${scoreSuffix}](${cleanBase}/items/${item.id}): ${detail}`
+        : `- [${rank}. ${labelTitle}${scoreSuffix}](${cleanBase}/items/${item.id})`;
+      lines.push(bullet);
+    });
+  }
+
+  lines.push('');
+  return lines.join('\n');
 }

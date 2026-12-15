@@ -6,6 +6,7 @@ import { app } from '../src/index';
 import { resolveCachePolicy } from '../src/lib/edgeCache';
 import { injectItemOgTags, queryItemForOg, type ItemOgRecord } from '../src/og';
 import {
+  buildLlmsTxt,
   buildSitemapXml,
   injectWeeklySeoHtml,
   querySitemapItems,
@@ -532,6 +533,210 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         );
         expect(fallbackRes.status).toBe(200);
         expect(await fallbackRes.text()).toBe(SAMPLE_INDEX_HTML);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('dynamic /llms.txt (llmstxt.org)', () => {
+    it('builds valid llmstxt.org Markdown with sanitized single-line bullets and crisp size', () => {
+      const md = buildLlmsTxt(
+        'https://radar.manbangbang.com/',
+        [
+          {
+            id: 901,
+            title: 'Raw Agent\nTitle\t[RFC]',
+            titleZh: '生产级 Agent\r\n评测指南\u0000 [v2]',
+            summaryZh: '第一行摘要\n第二行摘要\t含控制字符\u0007。',
+            summaryEn: 'Line 1 summary\r\nLine 2 summary.',
+            score: 94.4,
+            sourceName: 'Anthropic\nEngineering',
+            canonicalUrl: 'https://www.anthropic.com/engineering/agent-evals',
+          },
+          {
+            id: 902,
+            title: 'Unsafe URL Signal',
+            titleZh: null,
+            summaryZh: null,
+            summaryEn: 'English-only concise summary.',
+            score: 82,
+            sourceName: 'Show HN',
+            canonicalUrl: 'javascript:alert(1)',
+          },
+          {
+            id: 901, // duplicate ID ignored
+            title: 'Duplicate',
+            score: 50,
+          },
+        ],
+        {
+          totalSources: 56,
+          totalWeeklySignals: 312,
+          mustReadWeekly: 24,
+        }
+      );
+
+      expect(md.startsWith('# Fathom — AI 工程与开源信号雷达')).toBe(true);
+      expect(md).toContain('\n> Bilingual (zh-CN / EN) curated developer & AI signal radar tracking 56 first-party AI labs');
+      expect(md).toContain('Live Radar Snapshot: 56 active sources · 312 signals tracked in the past 7 days · 24 must-read signals.');
+      expect(md).toContain('## Core Pages');
+      expect(md).toContain('- [Home Radar Feed (24h Top Signals)](https://radar.manbangbang.com/):');
+      expect(md).toContain('- [Weekly Top 10 Must-Read](https://radar.manbangbang.com/weekly):');
+      expect(md).toContain('- [Daily Digest](https://radar.manbangbang.com/digest):');
+      expect(md).toContain('- [Sources & OPML](https://radar.manbangbang.com/sources):');
+      expect(md).toContain('## Machine-Readable Feeds & Discovery');
+      expect(md).toContain('- [Curated RSS 2.0 Feed](https://radar.manbangbang.com/api/feed.xml):');
+      expect(md).toContain('- [Dynamic XML Sitemap](https://radar.manbangbang.com/sitemap.xml):');
+      expect(md).toContain('- [Weekly Top 10 JSON API](https://radar.manbangbang.com/api/digests/weekly):');
+      expect(md).toContain('- [Public Signal Stream JSON API](https://radar.manbangbang.com/api/items?days=1&excludeSkip=true&limit=20):');
+      expect(md).toContain('- [GitHub Repository](https://github.com/ljbclannad/fathom):');
+      expect(md).toContain("## This Week's Top 10 Must-Read Signals (Live)");
+
+      const lines = md.split('\n');
+      const bullet01 = lines.find((line) => line.startsWith('- [01. '));
+      expect(bullet01).toBeDefined();
+      expect(bullet01).toContain(
+        '- [01. 生产级 Agent 评测指南 (v2) (94/100)](https://radar.manbangbang.com/items/901): 第一行摘要 第二行摘要 含控制字符。 / Line 1 summary Line 2 summary. (Source: Anthropic Engineering | Original: https://www.anthropic.com/engineering/agent-evals)'
+      );
+      expect(bullet01).not.toMatch(/[\u0000-\u001F\u007F]/);
+
+      const bullet02 = lines.find((line) => line.startsWith('- [02. '));
+      expect(bullet02).toBeDefined();
+      expect(bullet02).toContain(
+        '- [02. Unsafe URL Signal (82/100)](https://radar.manbangbang.com/items/902): English-only concise summary. (Source: Show HN)'
+      );
+      expect(bullet02).not.toContain('javascript:');
+
+      expect(lines.find((line) => line.startsWith('- [03. '))).toBeUndefined();
+
+      // Empty items fallback still emits valid llmstxt.org sections
+      const emptyMd = buildLlmsTxt('https://radar.manbangbang.com', [], {
+        totalSources: 0,
+        totalWeeklySignals: 0,
+        mustReadWeekly: 0,
+      });
+      expect(emptyMd).toContain('tracking 50+ first-party AI labs');
+      expect(emptyMd).toContain("## This Week's Top 10 Must-Read Signals (Live)");
+      expect(emptyMd).toContain('- [Browse Weekly Top 10](https://radar.manbangbang.com/weekly):');
+    });
+
+    it('serves edge-cached GET /llms.txt (MISS -> HIT) and falls back cleanly with 200 on DB error', async () => {
+      expect(resolveCachePolicy('/llms.txt')).toEqual({
+        maxAge: 600,
+        sMaxAge: 3600,
+        swr: 7200,
+      });
+
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const query = vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('total_sources')) {
+          return [{ total_sources: 58 }];
+        }
+        if (sqlText.includes('total_signals')) {
+          return [{ total_signals: 210, analyzed_count: 195, must_read_count: 19 }];
+        }
+        if (sqlText.includes('GROUP BY')) {
+          return [{ pack_code: 'ai_agent', count: 140 }];
+        }
+        return [
+          {
+            id: 612,
+            source_id: 1,
+            canonical_url: 'https://github.com/acme/agent-router',
+            content_type: 'repo',
+            provenance: 'github_radar',
+            title: 'acme/agent-router',
+            author: 'acme',
+            raw_summary: 'Fast agent router',
+            metadata_json: {},
+            status: 'analyzed',
+            published_at: '2026-12-14T10:00:00.000Z',
+            fetched_at: '2026-12-14T10:05:00.000Z',
+            source_name: 'GitHub Agent Radar',
+            source_pack_code: 'ai_agent',
+            analysis_id: 101,
+            one_liner: 'Agent router',
+            title_zh: '轻量 Agent 路由器',
+            title_en: 'Lightweight Agent Router',
+            summary_zh: '面向生产环境的低延迟多 Agent 路由框架。',
+            summary_en: 'Low-latency multi-agent routing framework for production.',
+            highlights_zh_json: ['低延迟'],
+            highlights_en_json: ['Low latency'],
+            verdict: 'must_read',
+            score: 91,
+            highlights_json: ['Low latency'],
+            fit_scenarios: 'AI engineers',
+            tags_json: ['agent'],
+            security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+            model_name: 'deepseek-chat',
+            analyzed_at: '2026-12-14T10:10:00.000Z',
+            note_id: null,
+            note_is_bookmarked: false,
+            note_is_read: false,
+            note_markdown: null,
+            note_updated_at: null,
+          },
+        ];
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: vi.fn() } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      const res1 = await app.fetch(new Request('https://radar.manbangbang.com/llms.txt'), env);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      expect(res1.headers.get('Cache-Control')).toBe(
+        'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
+      );
+      expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+
+      const body1 = await res1.text();
+      expect(body1).toContain('# Fathom — AI 工程与开源信号雷达');
+      expect(body1).toContain('58 active sources · 210 signals tracked in the past 7 days · 19 must-read signals.');
+      expect(body1).toContain(
+        '- [01. 轻量 Agent 路由器 (91/100)](https://radar.manbangbang.com/items/612):'
+      );
+      const callsAfterMiss = query.mock.calls.length;
+
+      // 2nd request hits edge cache with zero additional DB queries
+      const res2 = await app.fetch(new Request('https://radar.manbangbang.com/llms.txt'), env);
+      expect(res2.status).toBe(200);
+      expect(res2.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await res2.text()).toBe(body1);
+      expect(query.mock.calls.length).toBe(callsAfterMiss);
+
+      // Transient DB failure on an uncached key still returns HTTP 200 static sections and does not pin in edge cache
+      mockCache.store.clear();
+      query.mockRejectedValue(new Error('Neon connection timeout'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const fallbackRes = await app.fetch(
+          new Request('https://radar.manbangbang.com/llms.txt'),
+          env
+        );
+        expect(fallbackRes.status).toBe(200);
+        expect(fallbackRes.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+        expect(fallbackRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+        expect(fallbackRes.headers.get('X-Fathom-Skip-Cache')).toBeNull();
+        expect(mockCache.store.size).toBe(0);
+
+        const fallbackBody = await fallbackRes.text();
+        expect(fallbackBody).toContain('# Fathom — AI 工程与开源信号雷达');
+        expect(fallbackBody).toContain('## Core Pages');
+        expect(fallbackBody).toContain('## Machine-Readable Feeds & Discovery');
+        expect(fallbackBody).toContain("## This Week's Top 10 Must-Read Signals (Live)");
       } finally {
         warnSpy.mockRestore();
       }

@@ -5,6 +5,7 @@ Allow: /weekly
 Allow: /digest
 Allow: /sources
 Allow: /api/feed.xml
+Allow: /llms.txt
 Disallow: /api/auth/
 Disallow: /api/library
 Disallow: /library

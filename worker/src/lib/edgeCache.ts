@@ -61,7 +61,7 @@ export function resolveCachePolicy(pathname: string): EdgeCachePolicy | null {
   if (path === '/api/feed.xml') {
     return { maxAge: 300, sMaxAge: 300, swr: 600 };
   }
-  if (path === '/sitemap.xml') {
+  if (path === '/sitemap.xml' || path === '/llms.txt') {
     return { maxAge: 600, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/weekly') {
@@ -160,6 +160,23 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   await next();
 
   if (c.res.status !== 200) {
+    return;
+  }
+
+  if (c.res.headers.get('X-Fathom-Skip-Cache') === '1') {
+    const headers = new Headers(c.res.headers);
+    headers.delete('X-Fathom-Skip-Cache');
+    headers.set('X-Fathom-Cache', 'BYPASS');
+    try {
+      c.res.headers.delete('X-Fathom-Skip-Cache');
+    } catch {
+      // Ignore if response headers are immutable
+    }
+    c.res = new Response(c.res.body, {
+      status: c.res.status,
+      statusText: c.res.statusText,
+      headers,
+    });
     return;
   }
 
