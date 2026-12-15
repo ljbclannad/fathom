@@ -39,6 +39,18 @@ export interface Note {
   updatedAt: string | null;
 }
 
+export interface RelatedSignal {
+  id: number;
+  sourceId: number | null;
+  sourceName: string;
+  provenance: string;
+  title: string;
+  titleZh?: string | null;
+  canonicalUrl: string;
+  publishedAt: string | null;
+  score: number | null;
+}
+
 export interface ItemCard {
   id: number;
   sourceId: number | null;
@@ -62,6 +74,10 @@ export interface ItemCard {
   fetchedAt: string;
   analysis: Analysis | null;
   note: Note;
+  eventKey?: string | null;
+  resonanceCount?: number;
+  resonanceBoost?: number;
+  relatedSignals?: RelatedSignal[];
 }
 
 export interface ItemDetail extends ItemCard {

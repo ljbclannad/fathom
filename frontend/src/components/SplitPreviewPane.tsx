@@ -50,6 +50,7 @@ import { cn } from '../lib/utils';
 import type { ItemCard } from '../types';
 import { VerdictBadge } from './Badges';
 import { FathomMascot } from './FathomMascot';
+import { ResonanceBoostPill, ResonanceRelatedList } from './ResonancePanel';
 import { SharePosterDialog } from './SharePosterDialog';
 import { SourceAvatar } from './SourceAvatar';
 import {
@@ -207,6 +208,12 @@ export function SplitPreviewPane({
   }
 
   const active = detail ?? item;
+  const effectiveRelatedSignals =
+    active.relatedSignals && active.relatedSignals.length > 0
+      ? active.relatedSignals
+      : (item.relatedSignals ?? []);
+  const effectiveResonanceCount = active.resonanceCount ?? item.resonanceCount ?? 1;
+  const effectiveResonanceBoost = active.resonanceBoost ?? item.resonanceBoost ?? 0;
   const security = active.analysis?.securityReport;
   const analysisScore =
     typeof active.analysis?.score === 'number'
@@ -648,14 +655,20 @@ export function SplitPreviewPane({
                         );
                       })}
                     </div>
-                    <div
-                      className="inline-flex items-baseline gap-1 font-mono tabular-nums"
-                      title={t('badge.scoreTitle', { score: analysisScore })}
-                    >
-                      <span className={cn('text-sm font-semibold leading-none', scoreTextTone)}>
-                        {analysisScore}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">/ 100</span>
+                    <div className="flex items-center gap-2">
+                      <ResonanceBoostPill
+                        resonanceBoost={effectiveResonanceBoost}
+                        resonanceCount={effectiveResonanceCount}
+                      />
+                      <div
+                        className="inline-flex items-baseline gap-1 font-mono tabular-nums"
+                        title={t('badge.scoreTitle', { score: analysisScore })}
+                      >
+                        <span className={cn('text-sm font-semibold leading-none', scoreTextTone)}>
+                          {analysisScore}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">/ 100</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -781,6 +794,18 @@ export function SplitPreviewPane({
                 </CardContent>
               )}
             </Card>
+          )}
+
+          {/* Multi-Source Resonance & Related Coverage */}
+          {effectiveRelatedSignals.length > 0 && (
+            <ResonanceRelatedList
+              item={{
+                resonanceCount: effectiveResonanceCount,
+                resonanceBoost: effectiveResonanceBoost,
+                relatedSignals: effectiveRelatedSignals,
+              }}
+              variant="panel"
+            />
           )}
 
           {/* Optional Reader vs SKILL.md Toggle */}

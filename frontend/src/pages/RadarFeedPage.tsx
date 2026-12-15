@@ -42,6 +42,7 @@ import { cn } from '../lib/utils';
 import { useWorkbench } from '../lib/workbench';
 import type { ItemCard } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
+import { ResonanceBadgeChip, ResonanceRelatedList } from '../components/ResonancePanel';
 import { SourceAvatar } from '../components/SourceAvatar';
 import { SplitPreviewPane } from '../components/SplitPreviewPane';
 import {
@@ -175,6 +176,7 @@ export function RadarFeedPage() {
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [previewOverrideId, setPreviewOverrideId] = useState<number | null>(null);
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
+  const [expandedResonanceIds, setExpandedResonanceIds] = useState<Set<number>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => {
     try {
@@ -343,6 +345,7 @@ export function RadarFeedPage() {
     setSelectedIndex(viewMode === 'split' ? 0 : -1);
     setPreviewOverrideId(null);
     setExpandedReleaseIds(new Set());
+    setExpandedResonanceIds(new Set());
   }, [
     pack,
     sourceId,
@@ -433,6 +436,18 @@ export function RadarFeedPage() {
 
   const toggleExpandedReleases = (primaryId: number) => {
     setExpandedReleaseIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(primaryId)) {
+        next.delete(primaryId);
+      } else {
+        next.add(primaryId);
+      }
+      return next;
+    });
+  };
+
+  const toggleExpandedResonance = (primaryId: number) => {
+    setExpandedResonanceIds((prev) => {
       const next = new Set(prev);
       if (next.has(primaryId)) {
         next.delete(primaryId);
@@ -1295,6 +1310,7 @@ export function RadarFeedPage() {
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
+                const resonanceExpanded = expandedResonanceIds.has(primary.id);
                 return (
                   <div key={primary.id}>
                     <SplitListRow
@@ -1302,6 +1318,8 @@ export function RadarFeedPage() {
                       olderReleasesCount={olderReleases.length}
                       releasesExpanded={expanded}
                       onToggleReleases={() => toggleExpandedReleases(primary.id)}
+                      resonanceExpanded={resonanceExpanded}
+                      onToggleResonance={() => toggleExpandedResonance(primary.id)}
                       isAuthenticated={isAuthenticated}
                       selected={selectedItem?.id === primary.id}
                       onSelect={() => {
@@ -1314,6 +1332,13 @@ export function RadarFeedPage() {
                       onDoubleClick={() => navigate(`/items/${primary.id}`)}
                       setRef={(el) => registerItemRef(primary.id, el)}
                     />
+                    {resonanceExpanded && (primary.relatedSignals?.length ?? 0) > 0 && (
+                      <ResonanceRelatedList
+                        item={primary}
+                        variant="inline"
+                        className="mt-1.5"
+                      />
+                    )}
                     {expanded && olderReleases.length > 0 && (
                       <FoldedReleasesDrawer
                         releases={olderReleases}
@@ -1404,6 +1429,7 @@ export function RadarFeedPage() {
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
+                const resonanceExpanded = expandedResonanceIds.has(primary.id);
                 return (
                   <div key={primary.id}>
                     <CompactSignalRow
@@ -1411,6 +1437,8 @@ export function RadarFeedPage() {
                       olderReleasesCount={olderReleases.length}
                       releasesExpanded={expanded}
                       onToggleReleases={() => toggleExpandedReleases(primary.id)}
+                      resonanceExpanded={resonanceExpanded}
+                      onToggleResonance={() => toggleExpandedResonance(primary.id)}
                       isAuthenticated={isAuthenticated}
                       selected={idx === selectedIndex}
                       onSelect={() => setSelectedIndex(idx)}
@@ -1418,6 +1446,11 @@ export function RadarFeedPage() {
                       onToggleBookmark={() => handleToggleBookmark(primary)}
                       onToggleRead={() => handleToggleRead(primary)}
                     />
+                    {resonanceExpanded && (primary.relatedSignals?.length ?? 0) > 0 && (
+                      <div className="border-t border-border/60 bg-muted/20 px-3.5 py-2.5 sm:pl-10">
+                        <ResonanceRelatedList item={primary} variant="inline" />
+                      </div>
+                    )}
                     {expanded && olderReleases.length > 0 && (
                       <FoldedReleasesDrawer releases={olderReleases} mode="compact" />
                     )}
@@ -1430,6 +1463,7 @@ export function RadarFeedPage() {
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
+                const resonanceExpanded = expandedResonanceIds.has(primary.id);
                 return (
                   <CardSignalRow
                     key={primary.id}
@@ -1437,6 +1471,8 @@ export function RadarFeedPage() {
                     olderReleases={olderReleases}
                     releasesExpanded={expanded}
                     onToggleReleases={() => toggleExpandedReleases(primary.id)}
+                    resonanceExpanded={resonanceExpanded}
+                    onToggleResonance={() => toggleExpandedResonance(primary.id)}
                     isAuthenticated={isAuthenticated}
                     selected={idx === selectedIndex}
                     onSelect={() => setSelectedIndex(idx)}
@@ -1647,6 +1683,8 @@ function SplitListRow({
   olderReleasesCount,
   releasesExpanded,
   onToggleReleases,
+  resonanceExpanded,
+  onToggleResonance,
   isAuthenticated,
   selected,
   onSelect,
@@ -1657,6 +1695,8 @@ function SplitListRow({
   olderReleasesCount: number;
   releasesExpanded: boolean;
   onToggleReleases: () => void;
+  resonanceExpanded: boolean;
+  onToggleResonance: () => void;
   isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -1666,6 +1706,10 @@ function SplitListRow({
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
+  const resonanceCount = item.resonanceCount ?? 1;
+  const relatedCount = item.relatedSignals?.length ?? 0;
+  const showResonanceChip =
+    resonanceCount >= 2 || (relatedCount > 0 && olderReleasesCount === 0);
   const showReadState = isAuthenticated && item.note.isRead;
   const localizedTitle = getLocalizedTitle(item, locale);
   const summary = getLocalizedSummary(item, locale, 240);
@@ -1752,28 +1796,37 @@ function SplitListRow({
 
       {/* Quiet Bottom Anchor Row — mt-auto keeps footers aligned across every card row */}
       <div className="mt-auto flex items-center justify-between gap-2 pt-3 text-[12px] text-muted-foreground">
-        <div className="flex min-w-0 items-center gap-2">
-          {olderReleasesCount > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {showResonanceChip && (
+            <ResonanceBadgeChip
+              item={item}
+              expanded={resonanceExpanded}
+              onToggle={onToggleResonance}
+              compact
+            />
+          )}
+          {olderReleasesCount > 0 && (
             <MoreReleasesQuietButton
               count={olderReleasesCount}
               expanded={releasesExpanded}
               onClick={onToggleReleases}
             />
-          ) : stars !== null && stars > 0 ? (
+          )}
+          {stars !== null && stars > 0 ? (
             <span
-              className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
+              className="inline-flex shrink-0 items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
               title={t('detail.stars', { count: stars.toLocaleString() })}
             >
               <Star className="size-3 fill-amber-400/70 text-amber-500/80" aria-hidden="true" />
               <span>{formatCompactNumber(stars)}</span>
             </span>
-          ) : domain ? (
+          ) : !showResonanceChip && olderReleasesCount === 0 && domain ? (
             <span className="truncate font-mono text-[11px] text-muted-foreground/75">
               {domain}
             </span>
-          ) : (
+          ) : !showResonanceChip && olderReleasesCount === 0 ? (
             <span />
-          )}
+          ) : null}
         </div>
 
         {selected ? (
@@ -1813,6 +1866,8 @@ function CardSignalRow({
   olderReleases,
   releasesExpanded,
   onToggleReleases,
+  resonanceExpanded,
+  onToggleResonance,
   isAuthenticated,
   selected,
   onSelect,
@@ -1824,6 +1879,8 @@ function CardSignalRow({
   olderReleases: ItemCard[];
   releasesExpanded: boolean;
   onToggleReleases: () => void;
+  resonanceExpanded: boolean;
+  onToggleResonance: () => void;
   isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -1834,6 +1891,10 @@ function CardSignalRow({
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
   const stars = typeof item.metadata?.stars === 'number' ? item.metadata.stars : null;
+  const resonanceCount = item.resonanceCount ?? 1;
+  const relatedCount = item.relatedSignals?.length ?? 0;
+  const showResonanceChip =
+    resonanceCount >= 2 || (relatedCount > 0 && olderReleases.length === 0);
   const localizedTitle = getLocalizedTitle(item, locale);
   const summary = getLocalizedSummary(item, locale, 240);
   const shortSource = formatShortSourceName(item.sourceName, locale);
@@ -1919,28 +1980,36 @@ function CardSignalRow({
 
       {/* Quiet Bottom Anchor Row — mt-auto keeps footers aligned across every card row */}
       <div className="mt-auto flex items-center justify-between gap-2 pt-3 text-[12px] text-muted-foreground">
-        <div className="flex min-w-0 items-center gap-2">
-          {olderReleases.length > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {showResonanceChip && (
+            <ResonanceBadgeChip
+              item={item}
+              expanded={resonanceExpanded}
+              onToggle={onToggleResonance}
+            />
+          )}
+          {olderReleases.length > 0 && (
             <MoreReleasesQuietButton
               count={olderReleases.length}
               expanded={releasesExpanded}
               onClick={onToggleReleases}
             />
-          ) : stars !== null && stars > 0 ? (
+          )}
+          {stars !== null && stars > 0 ? (
             <span
-              className="inline-flex items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
+              className="inline-flex shrink-0 items-center gap-1 font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
               title={t('detail.stars', { count: stars.toLocaleString() })}
             >
               <Star className="size-3 fill-amber-400/70 text-amber-500/80" aria-hidden="true" />
               <span>{formatCompactNumber(stars)}</span>
             </span>
-          ) : domain ? (
+          ) : !showResonanceChip && olderReleases.length === 0 && domain ? (
             <span className="truncate font-mono text-[11px] text-muted-foreground/75">
               {domain}
             </span>
-          ) : (
+          ) : !showResonanceChip && olderReleases.length === 0 ? (
             <span />
-          )}
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -2001,6 +2070,10 @@ function CardSignalRow({
         </div>
       </div>
 
+      {resonanceExpanded && (item.relatedSignals?.length ?? 0) > 0 && (
+        <ResonanceRelatedList item={item} variant="inline" className="mt-2.5" />
+      )}
+
       {releasesExpanded && olderReleases.length > 0 && (
         <FoldedReleasesDrawer releases={olderReleases} mode="cards" />
       )}
@@ -2013,6 +2086,8 @@ function CompactSignalRow({
   olderReleasesCount,
   releasesExpanded,
   onToggleReleases,
+  resonanceExpanded,
+  onToggleResonance,
   isAuthenticated,
   selected,
   onSelect,
@@ -2024,6 +2099,8 @@ function CompactSignalRow({
   olderReleasesCount: number;
   releasesExpanded: boolean;
   onToggleReleases: () => void;
+  resonanceExpanded: boolean;
+  onToggleResonance: () => void;
   isAuthenticated: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -2033,6 +2110,10 @@ function CompactSignalRow({
 }) {
   const { locale, t } = useI18n();
   const score = typeof item.analysis?.score === 'number' ? Math.round(item.analysis.score) : 0;
+  const resonanceCount = item.resonanceCount ?? 1;
+  const relatedCount = item.relatedSignals?.length ?? 0;
+  const showResonanceChip =
+    resonanceCount >= 2 || (relatedCount > 0 && olderReleasesCount === 0);
   const showReadState = isAuthenticated && item.note.isRead;
   const localizedTitle = getLocalizedTitle(item, locale);
   const summary = getLocalizedSummary(item, locale, 140);
@@ -2095,7 +2176,16 @@ function CompactSignalRow({
         </div>
       </div>
 
-      {/* Quiet Folded Releases Button */}
+      {/* Calm Multi-Source Resonance & Folded Releases Chips */}
+      {showResonanceChip && (
+        <ResonanceBadgeChip
+          item={item}
+          expanded={resonanceExpanded}
+          onToggle={onToggleResonance}
+          compact
+          className="hidden shrink-0 sm:inline-flex"
+        />
+      )}
       {olderReleasesCount > 0 && (
         <MoreReleasesQuietButton
           count={olderReleasesCount}

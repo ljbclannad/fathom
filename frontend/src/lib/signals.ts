@@ -506,10 +506,20 @@ export interface SourceBadgeMeta {
 const LAB_MONOCHROME_CLASS =
   'bg-zinc-900 text-zinc-50 ring-1 ring-zinc-900/15 dark:bg-zinc-100 dark:text-zinc-900 dark:ring-white/20';
 
+export interface SourceBadgeInput {
+  sourceName?: string | null;
+  canonicalUrl?: string | null;
+  title?: string | null;
+  provenance?: string | null;
+  author?: string | null;
+  analysis?: { tags?: string[] } | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 /**
- * Returns crisp 20px circular visual badge metadata for immediate sub-source recognition.
+ * Returns crisp circular visual badge metadata for immediate sub-source recognition.
  */
-export function getSourceBadgeMeta(item: ItemCard): SourceBadgeMeta {
+export function getSourceBadgeMeta(item: SourceBadgeInput): SourceBadgeMeta {
   const source = (item.sourceName || '').toLowerCase();
   const url = (item.canonicalUrl || '').toLowerCase();
   const title = (item.title || '').toLowerCase();

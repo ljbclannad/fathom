@@ -546,6 +546,12 @@ function buildItemMetaLine(item: ItemCard, lang: Locale): string {
     parts.push(lang === 'zh-CN' ? `▲ ${hfUpvotes} 赞` : `▲ ${hfUpvotes} upvotes`);
   }
 
+  if ((item.resonanceCount ?? 1) >= 2) {
+    parts.push(
+      lang === 'zh-CN' ? `${item.resonanceCount} 源共振` : `${item.resonanceCount} sources`,
+    );
+  }
+
   const shortDate = formatShortItemDate(item.publishedAt || item.fetchedAt, lang);
   if (shortDate) parts.push(shortDate);
 
@@ -1058,6 +1064,11 @@ export async function renderItemShareCardDataUrl(
   if (hfUpvotes !== null && hfUpvotes > 0) {
     metaParts.push(lang === 'zh-CN' ? `▲ ${hfUpvotes} 赞` : `▲ ${hfUpvotes} upvotes`);
   }
+  if ((item.resonanceCount ?? 1) >= 2) {
+    metaParts.push(
+      lang === 'zh-CN' ? `${item.resonanceCount} 源共振` : `${item.resonanceCount} sources`,
+    );
+  }
   const domain = extractDisplayDomain(item.canonicalUrl);
   if (domain) metaParts.push(domain);
   const shortDate = formatShortItemDate(item.publishedAt || item.fetchedAt, lang);
@@ -1378,6 +1389,11 @@ export function buildWeeklyMarkdown(weekly: WeeklyTopResponse, lang: Locale): st
     if (stars !== null && stars > 0) metaBits.push(`★ ${formatCompactNumber(stars)}`);
     else if (hnPoints !== null && hnPoints > 0) {
       metaBits.push(lang === 'zh-CN' ? `▲ ${hnPoints} 分` : `▲ ${hnPoints} pts`);
+    }
+    if ((item.resonanceCount ?? 1) >= 2) {
+      metaBits.push(
+        lang === 'zh-CN' ? `${item.resonanceCount} 源共振` : `${item.resonanceCount} sources`,
+      );
     }
 
     const metaSuffix = metaBits.length > 0 ? ` — \`${metaBits.join(' · ')}\`` : '';

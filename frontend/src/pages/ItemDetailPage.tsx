@@ -57,6 +57,7 @@ import {
   SecurityBadge,
   VerdictBadge,
 } from '../components/Badges';
+import { ResonanceBoostPill, ResonanceRelatedList } from '../components/ResonancePanel';
 import { SharePosterDialog } from '../components/SharePosterDialog';
 import {
   Badge,
@@ -841,9 +842,15 @@ export function ItemDetailPage() {
                         );
                       })}
                     </div>
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {analysisScore} / 100
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <ResonanceBoostPill
+                        resonanceBoost={item.resonanceBoost}
+                        resonanceCount={item.resonanceCount}
+                      />
+                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {analysisScore} / 100
+                      </span>
+                    </div>
                   </div>
 
                   <div
@@ -959,6 +966,11 @@ export function ItemDetailPage() {
               </CardContent>
             )}
           </Card>
+
+          {/* Multi-Source Resonance & Related Coverage */}
+          {(item.relatedSignals?.length ?? 0) > 0 && (
+            <ResonanceRelatedList item={item} variant="panel" />
+          )}
 
           {/* Ask AI about this article/repo (Admin only) */}
           {isAdmin && (

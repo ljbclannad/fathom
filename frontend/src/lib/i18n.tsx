@@ -564,6 +564,20 @@ const zhCN = {
   'share.previewAltWeekly': 'Fathom 本周必读 Top 10 分享长图预览',
   'share.previewAltItem': 'Fathom 单条信号分享卡片预览',
 
+  // Multi-Source Resonance & Related Signals
+  'resonance.sourcesCount': '{count} 源共振',
+  'resonance.relatedCount': '{count} 条相关动态',
+  'resonance.relatedCountCompact': '{count} 条相关',
+  'resonance.title': '多源共振',
+  'resonance.relatedHeading': '相关动态',
+  'resonance.boostPill': '共振加权 +{boost}',
+  'resonance.boostShort': '共振 +{boost}',
+  'resonance.boostTooltip': '多源共振加权 +{boost} 分（{count} 个独立来源报道）',
+  'resonance.boostTooltipSimple': '多源共振加权 +{boost} 分',
+  'resonance.openSource': '查看原帖',
+  'resonance.expandAria': '展开相关动态',
+  'resonance.collapseAria': '收起相关动态',
+
   // Error Boundary
   'errorBoundary.title': '页面渲染出现异常',
   'errorBoundary.description':
@@ -1164,6 +1178,20 @@ const en: Record<TranslationKey, string> = {
   'share.cardButtonTitle': 'Generate branded share card PNG',
   'share.previewAltWeekly': 'Fathom Weekly Top 10 share poster preview',
   'share.previewAltItem': 'Fathom signal share card preview',
+
+  // Multi-Source Resonance & Related Signals
+  'resonance.sourcesCount': '{count} sources',
+  'resonance.relatedCount': '{count} related',
+  'resonance.relatedCountCompact': '{count} related',
+  'resonance.title': 'Multi-Source Resonance',
+  'resonance.relatedHeading': 'Related Coverage',
+  'resonance.boostPill': '+{boost} resonance',
+  'resonance.boostShort': '+{boost}',
+  'resonance.boostTooltip': '+{boost} multi-source resonance boost ({count} independent sources)',
+  'resonance.boostTooltipSimple': '+{boost} multi-source resonance boost',
+  'resonance.openSource': 'Open source',
+  'resonance.expandAria': 'Expand related signals',
+  'resonance.collapseAria': 'Collapse related signals',
 
   // Error Boundary
   'errorBoundary.title': 'Something went wrong',

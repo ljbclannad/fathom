@@ -39,6 +39,11 @@ import {
 import { cn } from '../lib/utils';
 import type { ItemCard } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
+import {
+  hasResonanceData,
+  ResonanceBadgeChip,
+  ResonanceRelatedList,
+} from '../components/ResonancePanel';
 import { SharePosterDialog } from '../components/SharePosterDialog';
 import { SourceAvatar } from '../components/SourceAvatar';
 import {
@@ -401,8 +406,10 @@ function WeeklyRankCard({
   onShareCard: () => void;
 }) {
   const { locale, t } = useI18n();
+  const [relatedExpanded, setRelatedExpanded] = useState(false);
   const rankStr = String(rank).padStart(2, '0');
   const isTop3 = rank <= 3;
+  const showResonance = hasResonanceData(item);
 
   const primaryTitle = getLocalizedTitle(item, locale);
   const secondaryTitle = getSecondaryTitle(item, locale);
@@ -517,7 +524,14 @@ function WeeklyRankCard({
 
             {/* Bottom Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+                {showResonance && (
+                  <ResonanceBadgeChip
+                    item={item}
+                    expanded={relatedExpanded}
+                    onToggle={() => setRelatedExpanded((v) => !v)}
+                  />
+                )}
                 {stars !== null && stars > 0 && (
                   <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                     <Star className="size-3.5 fill-amber-400/80 text-amber-500" />
@@ -575,6 +589,10 @@ function WeeklyRankCard({
                 </Link>
               </div>
             </div>
+
+            {relatedExpanded && (item.relatedSignals?.length ?? 0) > 0 && (
+              <ResonanceRelatedList item={item} variant="inline" className="mt-2" />
+            )}
           </div>
         </div>
       </Card>
