@@ -29,6 +29,32 @@ export interface GitHubInspectionResult {
   metadata: Record<string, unknown>;
 }
 
+export interface LeanRepoEnrichmentOptions {
+  description?: string;
+  contentType?: string;
+  packCode?: string;
+  topics?: string[];
+  hasRepoMetadata?: boolean;
+  maxFetches?: number;
+  canFetch?: () => boolean;
+  onFetch?: () => void;
+}
+
+export interface LeanRepoEnrichmentResult {
+  fullName: string;
+  author: string;
+  description: string;
+  readme: string;
+  skillMdContent: string | null;
+  detectedFiles: string[];
+  metadata: Record<string, unknown>;
+  fetchesUsed: number;
+}
+
+export const SHORT_REPO_DESCRIPTION_THRESHOLD = 220;
+const SKILL_RELEVANT_PATTERN =
+  /(?:^|[-_\s/])(skill|skills|agent-skill|claude|codex|mcp|harness)(?:$|[-_\s/])/i;
+
 const GITHUB_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'Fathom-Radar/1.0';
 const NOISY_PRERELEASE_PATTERN = /canary|nightly|alpha|snapshot|dev-\d+/i;
@@ -416,11 +442,16 @@ export async function collectGitHubSearch(
       repo_full_name: fullName,
       stars: Number(repo.stargazers_count ?? 0),
       forks: Number(repo.forks_count ?? 0),
+      open_issues: Number(repo.open_issues_count ?? 0),
       language: repo.language ?? '',
+      default_branch: repo.default_branch ?? 'main',
       topics,
     };
     if (repo.license?.spdx_id) {
       metadata.license = repo.license.spdx_id;
+    }
+    if (repo.pushed_at) {
+      metadata.pushed_at = repo.pushed_at;
     }
 
     const publishedAt = parseIsoOrNow(repo.pushed_at);
@@ -606,6 +637,131 @@ export async function inspectGitHubRepo(
       skillMdContent,
       detectedFiles,
       metadata,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isSkillRelevantRepo(input: {
+  fullName?: string;
+  description?: string;
+  contentType?: string;
+  packCode?: string;
+  topics?: string[];
+}): boolean {
+  if (input.contentType?.toLowerCase() === 'skill') return true;
+  if (input.packCode?.toLowerCase() === 'ai_agent') return true;
+  const corpus = [
+    input.fullName ?? '',
+    input.description ?? '',
+    ...(input.topics ?? []),
+  ].join(' ');
+  return SKILL_RELEVANT_PATTERN.test(corpus);
+}
+
+/**
+ * Budget-bounded GitHub enrichment for genuinely NEW candidates discovered during Cron ticks.
+ * Uses at most `maxFetches` (default 2, hard-capped at 3) GitHub API calls:
+ * - Only fetches repo metadata if not already provided by GitHub Search API.
+ * - Only fetches README when description is short (< SHORT_REPO_DESCRIPTION_THRESHOLD chars).
+ * - Only checks root SKILL.md when repo is skill/agent relevant.
+ */
+export async function enrichGitHubRepoLean(
+  repoUrl: string,
+  env?: Partial<WorkerEnv>,
+  options?: LeanRepoEnrichmentOptions
+): Promise<LeanRepoEnrichmentResult | null> {
+  const ref = extractRepoRef(repoUrl);
+  if (!ref) return null;
+
+  const base = `${GITHUB_API_BASE}/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(
+    ref.repo
+  )}`;
+  const maxFetches = Math.min(Math.max(Math.trunc(options?.maxFetches ?? 2), 0), 3);
+  let fetchesUsed = 0;
+
+  const consumeFetch = (): boolean => {
+    if (fetchesUsed >= maxFetches) return false;
+    if (options?.canFetch && !options.canFetch()) return false;
+    fetchesUsed++;
+    options?.onFetch?.();
+    return true;
+  };
+
+  let description = (options?.description ?? '').trim();
+  let author = ref.owner;
+  let topics = Array.isArray(options?.topics) ? options.topics : [];
+  const metadata: Record<string, unknown> = {};
+  const detectedFiles: string[] = [];
+
+  try {
+    if (!options?.hasRepoMetadata && consumeFetch()) {
+      const repoNode = await fetchGitHubJson<GitHubRepoApi>(base, env);
+      if (repoNode) {
+        topics = Array.isArray(repoNode.topics)
+          ? repoNode.topics.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          : topics;
+        description = repoNode.description?.trim() || description;
+        author = repoNode.owner?.login?.trim() || author;
+        metadata.repo_full_name = repoNode.full_name?.trim() || ref.fullName;
+        metadata.stars = Number(repoNode.stargazers_count ?? 0);
+        metadata.forks = Number(repoNode.forks_count ?? 0);
+        metadata.open_issues = Number(repoNode.open_issues_count ?? 0);
+        metadata.language = repoNode.language ?? '';
+        metadata.default_branch = repoNode.default_branch ?? 'main';
+        metadata.topics = topics;
+        if (repoNode.license?.spdx_id) {
+          metadata.license = repoNode.license.spdx_id;
+        }
+        if (repoNode.pushed_at) {
+          metadata.pushed_at = repoNode.pushed_at;
+        }
+      }
+    }
+
+    let readme = '';
+    if (description.length < SHORT_REPO_DESCRIPTION_THRESHOLD && consumeFetch()) {
+      const readmeNode = await fetchGitHubJson<GitHubContentEntry>(`${base}/readme`, env);
+      if (readmeNode?.content) {
+        readme = decodeBase64Utf8(readmeNode.content).slice(0, 16_000);
+      }
+    }
+
+    let skillMdContent: string | null = null;
+    if (
+      isSkillRelevantRepo({
+        fullName: ref.fullName,
+        description,
+        contentType: options?.contentType,
+        packCode: options?.packCode,
+        topics,
+      }) &&
+      consumeFetch()
+    ) {
+      const skillNode = await fetchGitHubJson<GitHubContentEntry>(`${base}/contents/SKILL.md`, env);
+      if (skillNode?.content) {
+        const decoded = decodeBase64Utf8(skillNode.content).trim();
+        if (decoded) {
+          skillMdContent = decoded.slice(0, 16_000);
+          detectedFiles.push('SKILL.md');
+          metadata.skill_md_path = 'SKILL.md';
+          metadata.skill_md_content = skillMdContent;
+        }
+      }
+    }
+
+    metadata.detected_files = detectedFiles;
+
+    return {
+      fullName: ref.fullName,
+      author,
+      description,
+      readme,
+      skillMdContent,
+      detectedFiles,
+      metadata,
+      fetchesUsed,
     };
   } catch {
     return null;

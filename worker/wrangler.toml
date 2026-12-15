@@ -13,7 +13,7 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/items/*"]
 
 [triggers]
-crons = ["*/30 * * * *"]
+crons = ["*/15 * * * *"]
 
 [vars]
 FATHOM_LLM_BASE_URL = "https://api.deepseek.com/v1"
@@ -21,3 +21,4 @@ FATHOM_LLM_MODEL = "deepseek-chat"
 FATHOM_ANALYSIS_LANGUAGE = "zh-CN"
 FATHOM_DIGEST_HOURS = "24"
 FATHOM_CRON_BATCH_SIZE = "6"
+FATHOM_CRON_MAX_NEW_ITEMS = "5"

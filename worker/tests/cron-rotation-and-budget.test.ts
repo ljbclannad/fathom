@@ -1,0 +1,630 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SqlClient } from '../src/db';
+import {
+  DEFAULT_CRON_SUBREQUEST_LIMIT,
+  runFetchCycle,
+  SubrequestBudget,
+} from '../src/collectors/pipeline';
+import { enrichGitHubRepoLean } from '../src/collectors/github';
+import type { WorkerEnv } from '../src/types';
+
+function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+  return {
+    ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+    FATHOM_ADMIN_PASSWORD: 'test-password',
+    FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
+    FATHOM_ANALYSIS_LANGUAGE: 'zh-CN',
+    FATHOM_GITHUB_TOKEN: 'github_pat_test_cron_token',
+    FATHOM_LLM_API_KEY: 'test-deepseek-key',
+    FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
+    FATHOM_LLM_MODEL: 'deepseek-chat',
+    FATHOM_CRON_BATCH_SIZE: '6',
+    FATHOM_CRON_MAX_NEW_ITEMS: '5',
+    ...overrides,
+  };
+}
+
+function makeSourceRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 1,
+    pack_code: 'ai_agent',
+    source_type: 'github_search',
+    name: 'GitHub Topic: agent-skills',
+    endpoint: 'topic:agent-skills stars:>=10',
+    config_json: { sort: 'updated', perPage: 10, defaultContentType: 'skill' },
+    fetch_interval_min: 120,
+    enabled: true,
+    last_fetched_at: '2026-12-14T12:00:01.000Z',
+    last_error: 'GitHub API HTTP 403: API rate limit exceeded',
+    created_at: '2026-12-11T08:00:00.000Z',
+    updated_at: '2026-12-14T12:00:01.000Z',
+    ...overrides,
+  };
+}
+
+function makeLlmJsonResponse(titleZh = '测试项目发布'): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              title_zh: titleZh,
+              title_en: 'Test Project Release',
+              summary_zh: '用于自动化测试的高质量工程项目摘要。',
+              summary_en: 'High-signal engineering summary for unit tests.',
+              highlights_zh: ['支持隔离运行'],
+              highlights_en: ['Supports isolated execution'],
+              verdict: 'skim',
+              score: 76,
+              fitScenarios: '适合 Agent 工程研发团队。',
+              tags: ['agent-skills'],
+              securitySummary: '未发现高危风险。',
+            }),
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+describe('Cron source rotation, batch SQL deduplication, and subrequest budget', () => {
+  it('advances last_fetched_at UP FRONT in one batch SQL query BEFORE any external fetches, even if source #1 throws', async () => {
+    const events: string[] = [];
+    const claimedIds: number[] = [];
+    const clearedIds: number[] = [];
+    const erroredSources: Array<{ id: number; error: string }> = [];
+
+    const sourceRows = [
+      makeSourceRow({ id: 10, name: 'Failing GitHub Source', endpoint: 'topic:broken' }),
+      makeSourceRow({ id: 20, name: 'Healthy GitHub Source', endpoint: 'topic:healthy' }),
+    ];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(' ');
+      if (text.includes('SELECT * FROM sources')) {
+        events.push('sql:select_sources');
+        return sourceRows;
+      }
+      if (text.includes('UPDATE sources') && text.includes('last_error =')) {
+        events.push(`sql:set_source_error:${values[1]}`);
+        erroredSources.push({ id: Number(values[1]), error: String(values[0]) });
+        return [];
+      }
+      return [];
+    });
+
+    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
+      if (
+        queryText.includes('UPDATE sources SET last_fetched_at = NOW(), updated_at = NOW() WHERE id = ANY')
+      ) {
+        events.push('sql:claim_batch_upfront');
+        claimedIds.push(...((params[0] as number[]) ?? []));
+        return [];
+      }
+      if (
+        queryText.includes(
+          'UPDATE sources SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = ANY'
+        )
+      ) {
+        events.push('sql:clear_last_error_batch');
+        clearedIds.push(...((params[0] as number[]) ?? []));
+        return [];
+      }
+      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
+        events.push('sql:batch_dedup');
+        return [];
+      }
+      return [];
+    });
+
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      events.push(`fetch:${url}`);
+      if (url.includes('topic%3Abroken')) {
+        throw new Error('simulated worker network abort');
+      }
+      if (url.includes('topic%3Ahealthy')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      const summary = await runFetchCycle(createTestEnv(), {
+        batchSize: 6,
+        sqlOverride: mockSql,
+      });
+
+      expect(summary.sourcesProcessed).toBe(2);
+      expect(summary.errors).toHaveLength(1);
+      expect(summary.errors[0]).toContain('Failing GitHub Source');
+
+      // Up-front claim MUST happen BEFORE any external fetch!
+      const claimIdx = events.indexOf('sql:claim_batch_upfront');
+      const firstFetchIdx = events.findIndex((e) => e.startsWith('fetch:'));
+      expect(claimIdx).toBeGreaterThan(-1);
+      expect(firstFetchIdx).toBeGreaterThan(claimIdx);
+
+      // Both sources (including the failing one!) had their rotation pointer advanced up front.
+      expect(claimedIds).toEqual([10, 20]);
+      // Healthy source cleared stale last_error = NULL even with 0 items returned.
+      expect(clearedIds).toEqual([20]);
+      // Failing source recorded its error message.
+      expect(erroredSources).toEqual([
+        { id: 10, error: 'simulated worker network abort' },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates GitHub Search candidates in ONE batch SQL ANY query BEFORE README/SKILL.md or DeepSeek LLM calls', async () => {
+    const fetchedUrls: string[] = [];
+    const dedupQueries: string[][] = [];
+    let perItemSelectCount = 0;
+    let insertedId = 100;
+
+    const existingRepos = Array.from({ length: 8 }, (_, idx) => ({
+      html_url: `https://github.com/acme/existing-repo-${idx + 1}`,
+      full_name: `acme/existing-repo-${idx + 1}`,
+      description: 'Short desc',
+      stargazers_count: 200 + idx,
+      forks_count: 10,
+      language: 'TypeScript',
+      topics: ['agent-skills'],
+      owner: { login: 'acme' },
+      pushed_at: '2026-12-15T01:00:00Z',
+    }));
+
+    const newRepos = [
+      {
+        // Short description + skill-relevant => fetches README + SKILL.md (2 fetches max, NO /repos/ or /contents listing!)
+        html_url: 'https://github.com/acme/brand-new-skill',
+        full_name: 'acme/brand-new-skill',
+        description: 'Compact agent skill.',
+        stargazers_count: 95,
+        forks_count: 8,
+        language: 'TypeScript',
+        topics: ['agent-skills'],
+        owner: { login: 'acme' },
+        pushed_at: '2026-12-15T02:00:00Z',
+      },
+      {
+        // Long description (>= 220 chars) + non-skill oss_design repo => 0 enrichment fetches!
+        html_url: 'https://github.com/acme/rich-desc-cli',
+        full_name: 'acme/rich-desc-cli',
+        description:
+          'A comprehensive developer CLI for inspecting distributed build graphs, profiling incremental compilation latency across monorepos, comparing artifact hashes deterministically, and exporting interactive flamegraphs with zero configuration overhead.',
+        stargazers_count: 420,
+        forks_count: 35,
+        language: 'Rust',
+        topics: ['developer-tools', 'cli'],
+        owner: { login: 'acme' },
+        pushed_at: '2026-12-15T02:30:00Z',
+      },
+    ];
+
+    const existingUrlSet = new Set(existingRepos.map((r) => r.html_url));
+
+    const sourceRows = [
+      makeSourceRow({
+        id: 1,
+        pack_code: 'oss_design',
+        name: 'GitHub Topic: developer-tools',
+        endpoint: 'topic:developer-tools stars:>=50',
+        config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
+      }),
+    ];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(' ');
+      if (text.includes('SELECT * FROM sources')) {
+        return sourceRows;
+      }
+      if (text.includes('SELECT id FROM items WHERE canonical_url =')) {
+        perItemSelectCount++;
+        return [];
+      }
+      if (text.includes('INSERT INTO items')) {
+        insertedId++;
+        return [
+          {
+            id: insertedId,
+            canonical_url: String(values[1]),
+            content_type: String(values[2]),
+            provenance: String(values[3]),
+            title: String(values[4]),
+            author: String(values[5]),
+            raw_summary: String(values[6]),
+            raw_content: String(values[7]),
+            metadata_json: JSON.parse(String(values[8])),
+          },
+        ];
+      }
+      if (text.includes('INSERT INTO item_analyses')) {
+        return [];
+      }
+      return [];
+    });
+
+    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
+      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
+        const urls = (params[0] as string[]) ?? [];
+        dedupQueries.push(urls);
+        return urls.filter((u) => existingUrlSet.has(u)).map((u) => ({ canonical_url: u }));
+      }
+      return [];
+    });
+
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      fetchedUrls.push(url);
+
+      if (url.includes('/search/repositories')) {
+        return new Response(JSON.stringify({ items: [...existingRepos, ...newRepos] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/repos/acme/brand-new-skill/readme')) {
+        return new Response(
+          JSON.stringify({ content: btoa('# Brand New Skill\nDetailed README body for agents.') }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/repos/acme/brand-new-skill/contents/SKILL.md')) {
+        return new Response(
+          JSON.stringify({ content: btoa('# Skill Spec\nRead-only workspace tools.') }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/chat/completions')) {
+        return makeLlmJsonResponse();
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      const summary = await runFetchCycle(createTestEnv(), {
+        batchSize: 6,
+        sqlOverride: mockSql,
+      });
+
+      expect(summary.itemsDiscovered).toBe(2);
+      expect(summary.itemsAnalyzed).toBe(2);
+
+      // Exactly ONE batch SQL dedup query across all 10 candidate URLs, ZERO per-item SELECTs!
+      expect(perItemSelectCount).toBe(0);
+      expect(dedupQueries).toHaveLength(1);
+      expect(dedupQueries[0]).toHaveLength(10);
+
+      // ZERO GitHub enrichment fetches for any of the 8 existing repos!
+      expect(fetchedUrls.filter((u) => u.includes('existing-repo-'))).toHaveLength(0);
+
+      // Only 2 lean GitHub fetches for brand-new-skill (readme + SKILL.md), 0 for rich-desc-cli!
+      expect(fetchedUrls.filter((u) => u.includes('/repos/acme/brand-new-skill'))).toEqual([
+        'https://api.github.com/repos/acme/brand-new-skill/readme',
+        'https://api.github.com/repos/acme/brand-new-skill/contents/SKILL.md',
+      ]);
+      expect(fetchedUrls.filter((u) => u.includes('/repos/acme/rich-desc-cli'))).toHaveLength(0);
+
+      // Exactly 2 DeepSeek LLM calls (only for the 2 genuinely new repos, 0 for existing 8)!
+      expect(fetchedUrls.filter((u) => u.includes('/chat/completions'))).toHaveLength(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('caps new items via FATHOM_CRON_MAX_NEW_ITEMS & subrequestBudget while clearing last_error on zero-new-item sources', async () => {
+    const clearedSourceIds: number[] = [];
+    const llmCalls: string[] = [];
+    let insertedId = 200;
+
+    const sourceRows = [
+      makeSourceRow({
+        id: 101,
+        name: 'Zero-New Errored Source',
+        endpoint: 'topic:zero-new',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }),
+      makeSourceRow({
+        id: 102,
+        name: 'Busy Source A',
+        endpoint: 'topic:busy-a',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }),
+      makeSourceRow({
+        id: 103,
+        name: 'Busy Source B',
+        endpoint: 'topic:busy-b',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }),
+    ];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(' ');
+      if (text.includes('SELECT * FROM sources')) {
+        return sourceRows;
+      }
+      if (text.includes('INSERT INTO items')) {
+        insertedId++;
+        return [
+          {
+            id: insertedId,
+            canonical_url: String(values[1]),
+            content_type: String(values[2]),
+            provenance: String(values[3]),
+            title: String(values[4]),
+            author: String(values[5]),
+            raw_summary: String(values[6]),
+            raw_content: String(values[7]),
+            metadata_json: JSON.parse(String(values[8])),
+          },
+        ];
+      }
+      return [];
+    });
+
+    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
+      if (queryText.includes('last_error = NULL')) {
+        clearedSourceIds.push(...((params[0] as number[]) ?? []));
+        return [];
+      }
+      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
+        // Source 101's only item already exists -> 0 new items!
+        return [{ canonical_url: 'https://github.com/acme/already-ingested' }];
+      }
+      return [];
+    });
+
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+
+    const makeLongDescRepos = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        html_url: `https://github.com/acme/${prefix}-${idx + 1}`,
+        full_name: `acme/${prefix}-${idx + 1}`,
+        description:
+          'Long detailed architecture description that exceeds the short description threshold so no README fetch is needed during this scheduled cron test run and keeps subrequests completely predictable.',
+        stargazers_count: 100 + idx,
+        forks_count: 10,
+        language: 'Go',
+        topics: ['tools'],
+        owner: { login: 'acme' },
+        pushed_at: '2026-12-15T03:00:00Z',
+      }));
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('topic%3Azero-new')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                html_url: 'https://github.com/acme/already-ingested',
+                full_name: 'acme/already-ingested',
+                description: 'Already in DB.',
+                stargazers_count: 50,
+                owner: { login: 'acme' },
+                pushed_at: '2026-12-15T01:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('topic%3Abusy-a')) {
+        return new Response(JSON.stringify({ items: makeLongDescRepos('busy-a', 5) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('topic%3Abusy-b')) {
+        return new Response(JSON.stringify({ items: makeLongDescRepos('busy-b', 5) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/chat/completions')) {
+        llmCalls.push(url);
+        return makeLlmJsonResponse();
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      // Cap total new items per tick to 4 (maxNewPerSource default = 3 => 3 from busy-a + 1 from busy-b)
+      const summary = await runFetchCycle(
+        createTestEnv({ FATHOM_CRON_MAX_NEW_ITEMS: '4' }),
+        {
+          batchSize: 6,
+          sqlOverride: mockSql,
+        }
+      );
+
+      expect(summary.sourcesProcessed).toBe(3);
+      expect(summary.itemsDiscovered).toBe(4);
+      expect(summary.itemsAnalyzed).toBe(4);
+      expect(llmCalls).toHaveLength(4);
+      // All 3 succeeded sources (including the zero-new-item source 101!) cleared last_error = NULL.
+      expect(clearedSourceIds.sort((a, b) => a - b)).toEqual([101, 102, 103]);
+
+      // Now test hard subrequest budget guard: with subrequestLimit = 10, after select(1) + claim(1) +
+      // 3 source fetches(3) + clear_error(1) + batch_dedup(1) = 7 used, only 3 remaining => at most 1 new item!
+      llmCalls.length = 0;
+      clearedSourceIds.length = 0;
+
+      const budgetCappedSummary = await runFetchCycle(
+        createTestEnv({ FATHOM_CRON_MAX_NEW_ITEMS: '5' }),
+        {
+          batchSize: 6,
+          subrequestLimit: 10,
+          sqlOverride: mockSql,
+        }
+      );
+
+      expect(budgetCappedSummary.sourcesProcessed).toBe(3);
+      expect(budgetCappedSummary.itemsDiscovered).toBe(1);
+      expect(budgetCappedSummary.itemsAnalyzed).toBe(1);
+      expect(llmCalls).toHaveLength(1);
+      expect(clearedSourceIds.sort((a, b) => a - b)).toEqual([101, 102, 103]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('skips short-RSS HTML enrichment for already-ingested articles and enriches only genuinely new RSS items', async () => {
+    const fetchedUrls: string[] = [];
+    let insertedId = 300;
+
+    const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test AI Blog</title>
+    <item>
+      <title>Old Post 1</title>
+      <link>https://blog.example.dev/old-1</link>
+      <description>Short old teaser 1.</description>
+    </item>
+    <item>
+      <title>Old Post 2</title>
+      <link>https://blog.example.dev/old-2</link>
+      <description>Short old teaser 2.</description>
+    </item>
+    <item>
+      <title>Brand New Post</title>
+      <link>https://blog.example.dev/new-1</link>
+      <description>Short new teaser.</description>
+    </item>
+  </channel>
+</rss>`;
+
+    const sourceRows = [
+      makeSourceRow({
+        id: 55,
+        pack_code: 'ai_engineering',
+        source_type: 'rss',
+        name: 'Test AI Blog',
+        endpoint: 'https://blog.example.dev/rss.xml',
+        config_json: { maxItems: 8, defaultContentType: 'article' },
+      }),
+    ];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(' ');
+      if (text.includes('SELECT * FROM sources')) return sourceRows;
+      if (text.includes('INSERT INTO items')) {
+        insertedId++;
+        return [
+          {
+            id: insertedId,
+            canonical_url: String(values[1]),
+            content_type: String(values[2]),
+            provenance: String(values[3]),
+            title: String(values[4]),
+            author: String(values[5]),
+            raw_summary: String(values[6]),
+            raw_content: String(values[7]),
+            metadata_json: JSON.parse(String(values[8])),
+          },
+        ];
+      }
+      return [];
+    });
+
+    const query = vi.fn(async (queryText: string) => {
+      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
+        return [
+          { canonical_url: 'https://blog.example.dev/old-1' },
+          { canonical_url: 'https://blog.example.dev/old-2' },
+        ];
+      }
+      return [];
+    });
+
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      fetchedUrls.push(url);
+      if (url === 'https://blog.example.dev/rss.xml') {
+        return new Response(rssXml, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      }
+      if (url === 'https://blog.example.dev/new-1') {
+        return new Response(
+          '<html><body><article><p>Full detailed engineering article body with benchmarks and architectural takeaways for production systems.</p></article></body></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html' } }
+        );
+      }
+      if (url.includes('/chat/completions')) {
+        return makeLlmJsonResponse('全新工程文章');
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      const summary = await runFetchCycle(createTestEnv(), {
+        batchSize: 6,
+        sqlOverride: mockSql,
+      });
+
+      expect(summary.itemsDiscovered).toBe(1);
+      expect(summary.itemsAnalyzed).toBe(1);
+      // Old posts MUST NOT be fetched for HTML enrichment!
+      expect(fetchedUrls).not.toContain('https://blog.example.dev/old-1');
+      expect(fetchedUrls).not.toContain('https://blog.example.dev/old-2');
+      // Only the genuinely new short RSS post gets enriched!
+      expect(fetchedUrls).toContain('https://blog.example.dev/new-1');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('enforces SubrequestBudget accounting and <= 3 fetches cap in enrichGitHubRepoLean', async () => {
+    const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 34);
+    expect(budget.remaining()).toBe(2);
+    expect(budget.trySpend(1)).toBe(true);
+    expect(budget.trySpend(2)).toBe(false);
+    expect(budget.trySpend(1)).toBe(true);
+    expect(budget.remaining()).toBe(0);
+
+    const calls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      return new Response(JSON.stringify({ content: btoa('# Doc') }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      // Even when caller asks for maxFetches=10 without repo metadata, hard cap is <= 3!
+      const result = await enrichGitHubRepoLean(
+        'https://github.com/acme/agent-skill-pack',
+        { FATHOM_GITHUB_TOKEN: 'ghp_test' },
+        {
+          description: 'Short',
+          contentType: 'skill',
+          packCode: 'ai_agent',
+          hasRepoMetadata: false,
+          maxFetches: 10,
+        }
+      );
+      expect(result).not.toBeNull();
+      expect(result!.fetchesUsed).toBeLessThanOrEqual(3);
+      expect(calls.length).toBeLessThanOrEqual(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

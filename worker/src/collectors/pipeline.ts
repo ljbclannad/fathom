@@ -15,20 +15,32 @@ import {
   canonicalizeUrl,
   collectGitHubRelease,
   collectGitHubSearch,
+  enrichGitHubRepoLean,
   extractRepoRef,
   inspectGitHubRepo,
   type CollectedSignal,
 } from './github';
 import { collectHfPapers } from './hfPapers';
 import { collectHackerNews } from './hn';
-import { collectRss, stripHtmlTags, validateSafeHttpUrl } from './rss';
+import {
+  collectRss,
+  enrichShortSignals,
+  SHORT_CONTENT_THRESHOLD,
+  stripHtmlTags,
+  validateSafeHttpUrl,
+} from './rss';
 import { collectWebIndex } from './webIndex';
 
 type DbRow = Record<string, unknown>;
 
-const MAX_GITHUB_INSPECTIONS_PER_SOURCE = 5;
 const SOURCE_CONCURRENCY = 3;
 const REANALYZE_BATCH_CONCURRENCY = 2;
+
+export const DEFAULT_CRON_BATCH_SIZE = 6;
+export const DEFAULT_CRON_MAX_NEW_ITEMS = 5;
+export const DEFAULT_MAX_NEW_PER_SOURCE = 3;
+export const DEFAULT_CRON_SUBREQUEST_LIMIT = 36;
+export const MIN_SUBREQUESTS_FOR_NEW_ITEM = 3;
 
 export const DEFAULT_REANALYZE_BATCH_LIMIT = 8;
 export const MAX_REANALYZE_BATCH_LIMIT = 20;
@@ -37,6 +49,66 @@ export const DEFAULT_CLEANUP_OLDER_THAN_DAYS = 30;
 export const MIN_CLEANUP_OLDER_THAN_DAYS = 7;
 export const MAX_CLEANUP_OLDER_THAN_DAYS = 365;
 export const CJK_REGEX = /[\u4e00-\u9fff]/;
+
+export interface RunFetchCycleOptions {
+  sourceId?: number;
+  batchSize?: number;
+  maxNewItems?: number;
+  maxNewPerSource?: number;
+  subrequestLimit?: number;
+  initialSubrequests?: number;
+  sqlOverride?: SqlClient;
+}
+
+export class SubrequestBudget {
+  readonly limit: number;
+  private used: number;
+
+  constructor(limit = DEFAULT_CRON_SUBREQUEST_LIMIT, initialUsed = 0) {
+    this.limit = Math.max(1, Math.trunc(limit));
+    this.used = Math.max(0, Math.trunc(initialUsed));
+  }
+
+  get consumed(): number {
+    return this.used;
+  }
+
+  remaining(): number {
+    return Math.max(0, this.limit - this.used);
+  }
+
+  canSpend(cost = 1): boolean {
+    return this.used + cost <= this.limit;
+  }
+
+  trySpend(cost = 1): boolean {
+    if (!this.canSpend(cost)) return false;
+    this.used += cost;
+    return true;
+  }
+
+  record(cost = 1): void {
+    this.used += Math.max(0, cost);
+  }
+}
+
+export function resolveCronBatchSize(env: Partial<WorkerEnv>, override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.trunc(override), 50);
+  }
+  const parsed = Number(env.FATHOM_CRON_BATCH_SIZE ?? DEFAULT_CRON_BATCH_SIZE);
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.min(Math.trunc(parsed), 50)
+    : DEFAULT_CRON_BATCH_SIZE;
+}
+
+export function resolveCronMaxNewItems(env: Partial<WorkerEnv>, override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+    return Math.trunc(override);
+  }
+  const parsed = Number(env.FATHOM_CRON_MAX_NEW_ITEMS ?? DEFAULT_CRON_MAX_NEW_ITEMS);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : DEFAULT_CRON_MAX_NEW_ITEMS;
+}
 
 export function containsChinese(text: string | null | undefined): boolean {
   return Boolean(text && CJK_REGEX.test(text));
@@ -113,7 +185,8 @@ async function runCollectorForSource(
   const type = source.sourceType.toLowerCase();
   switch (type) {
     case 'rss':
-      return collectRss(source, env);
+      // Skip short-article HTML enrichment here; runFetchCycle enriches only genuinely NEW items after SQL dedup.
+      return collectRss(source, env, { enrichShort: false });
     case 'github_search':
       return collectGitHubSearch(source, env);
     case 'github_release':
@@ -177,61 +250,63 @@ async function analyzeAndPersistOrThrow(
       result.highlightsEn.length > 0 ? JSON.stringify(result.highlightsEn) : null;
 
     await sql`
-      INSERT INTO item_analyses (
-        item_id,
-        one_liner,
-        title_zh,
-        title_en,
-        summary_zh,
-        summary_en,
-        highlights_zh_json,
-        highlights_en_json,
-        verdict,
-        score,
-        highlights_json,
-        fit_scenarios,
-        tags_json,
-        security_report_json,
-        model_name,
-        analyzed_at
+      WITH upserted AS (
+        INSERT INTO item_analyses (
+          item_id,
+          one_liner,
+          title_zh,
+          title_en,
+          summary_zh,
+          summary_en,
+          highlights_zh_json,
+          highlights_en_json,
+          verdict,
+          score,
+          highlights_json,
+          fit_scenarios,
+          tags_json,
+          security_report_json,
+          model_name,
+          analyzed_at
+        )
+        VALUES (
+          ${itemId},
+          ${result.oneLiner},
+          ${result.titleZh},
+          ${result.titleEn},
+          ${result.summaryZh},
+          ${result.summaryEn},
+          ${highlightsZhText},
+          ${highlightsEnText},
+          ${result.verdict},
+          ${result.score},
+          ${JSON.stringify(result.highlights)}::jsonb,
+          ${result.fitScenarios},
+          ${JSON.stringify(result.tags)}::jsonb,
+          ${JSON.stringify(result.securityReport)}::jsonb,
+          ${result.modelName},
+          NOW()
+        )
+        ON CONFLICT (item_id) DO UPDATE SET
+          one_liner = EXCLUDED.one_liner,
+          title_zh = EXCLUDED.title_zh,
+          title_en = EXCLUDED.title_en,
+          summary_zh = EXCLUDED.summary_zh,
+          summary_en = EXCLUDED.summary_en,
+          highlights_zh_json = EXCLUDED.highlights_zh_json,
+          highlights_en_json = EXCLUDED.highlights_en_json,
+          verdict = EXCLUDED.verdict,
+          score = EXCLUDED.score,
+          highlights_json = EXCLUDED.highlights_json,
+          fit_scenarios = EXCLUDED.fit_scenarios,
+          tags_json = EXCLUDED.tags_json,
+          security_report_json = EXCLUDED.security_report_json,
+          model_name = EXCLUDED.model_name,
+          analyzed_at = NOW()
+        RETURNING item_id
       )
-      VALUES (
-        ${itemId},
-        ${result.oneLiner},
-        ${result.titleZh},
-        ${result.titleEn},
-        ${result.summaryZh},
-        ${result.summaryEn},
-        ${highlightsZhText},
-        ${highlightsEnText},
-        ${result.verdict},
-        ${result.score},
-        ${JSON.stringify(result.highlights)}::jsonb,
-        ${result.fitScenarios},
-        ${JSON.stringify(result.tags)}::jsonb,
-        ${JSON.stringify(result.securityReport)}::jsonb,
-        ${result.modelName},
-        NOW()
-      )
-      ON CONFLICT (item_id) DO UPDATE SET
-        one_liner = EXCLUDED.one_liner,
-        title_zh = EXCLUDED.title_zh,
-        title_en = EXCLUDED.title_en,
-        summary_zh = EXCLUDED.summary_zh,
-        summary_en = EXCLUDED.summary_en,
-        highlights_zh_json = EXCLUDED.highlights_zh_json,
-        highlights_en_json = EXCLUDED.highlights_en_json,
-        verdict = EXCLUDED.verdict,
-        score = EXCLUDED.score,
-        highlights_json = EXCLUDED.highlights_json,
-        fit_scenarios = EXCLUDED.fit_scenarios,
-        tags_json = EXCLUDED.tags_json,
-        security_report_json = EXCLUDED.security_report_json,
-        model_name = EXCLUDED.model_name,
-        analyzed_at = NOW()
+      UPDATE items SET status = 'analyzed' WHERE id IN (SELECT item_id FROM upserted)
     `;
-
-    await sql`UPDATE items SET status = 'analyzed' WHERE id = ${itemId}`;
     return result;
   } catch (err) {
     await sql`UPDATE items SET status = 'failed' WHERE id = ${itemId}`.catch(() => {});
@@ -239,39 +314,15 @@ async function analyzeAndPersistOrThrow(
   }
 }
 
-async function enrichAndInsertSignal(
-  env: WorkerEnv,
+async function insertSignalRow(
+  sql: SqlClient,
   signal: CollectedSignal,
   source: SourceItem | null,
-  allowGitHubInspection: boolean
+  contentType: string,
+  rawSummary: string,
+  rawContent: string,
+  metadata: Record<string, unknown>
 ): Promise<DbRow | null> {
-  const sql = getSql(env);
-  const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
-  if (source) {
-    metadata.pack_code = source.packCode;
-  }
-
-  let rawContent = signal.rawContent ?? '';
-  let rawSummary = signal.rawSummary ?? '';
-  let contentType = signal.contentType || 'article';
-
-  const repoRef = extractRepoRef(signal.canonicalUrl);
-  if (allowGitHubInspection && repoRef && !('detected_files' in metadata)) {
-    const inspected = await inspectGitHubRepo(repoRef.canonicalRepoUrl, env);
-    if (inspected) {
-      Object.assign(metadata, inspected.metadata);
-      if (rawContent.length < 200 && inspected.readme) {
-        rawContent = inspected.readme;
-      }
-      if (!rawSummary && inspected.description) {
-        rawSummary = inspected.description;
-      }
-      if (inspected.skillMdContent && contentType.toLowerCase() === 'repo') {
-        contentType = 'skill';
-      }
-    }
-  }
-
   const inserted = (await sql`
     INSERT INTO items (
       source_id,
@@ -308,12 +359,62 @@ async function enrichAndInsertSignal(
   return inserted[0] ?? null;
 }
 
+async function enrichAndInsertSignal(
+  env: WorkerEnv,
+  signal: CollectedSignal,
+  source: SourceItem | null,
+  allowGitHubInspection: boolean,
+  sqlOverride?: SqlClient
+): Promise<DbRow | null> {
+  const sql = sqlOverride ?? getSql(env);
+  const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
+  if (source) {
+    metadata.pack_code = source.packCode;
+  }
+
+  let rawContent = signal.rawContent ?? '';
+  let rawSummary = signal.rawSummary ?? '';
+  let contentType = signal.contentType || 'article';
+
+  const repoRef = extractRepoRef(signal.canonicalUrl);
+  if (allowGitHubInspection && repoRef && !('detected_files' in metadata)) {
+    const inspected = await inspectGitHubRepo(repoRef.canonicalRepoUrl, env);
+    if (inspected) {
+      Object.assign(metadata, inspected.metadata);
+      if (rawContent.length < 200 && inspected.readme) {
+        rawContent = inspected.readme;
+      }
+      if (!rawSummary && inspected.description) {
+        rawSummary = inspected.description;
+      }
+      if (inspected.skillMdContent && contentType.toLowerCase() === 'repo') {
+        contentType = 'skill';
+      }
+    }
+  }
+
+  return insertSignalRow(sql, signal, source, contentType, rawSummary, rawContent, metadata);
+}
+
 export async function runFetchCycle(
   env: WorkerEnv,
-  options?: { sourceId?: number; batchSize?: number }
+  options?: RunFetchCycleOptions
 ): Promise<FetchRunSummary> {
-  const sql = getSql(env);
+  const sql = options?.sqlOverride ?? getSql(env);
+  const budget = new SubrequestBudget(
+    options?.subrequestLimit ?? DEFAULT_CRON_SUBREQUEST_LIMIT,
+    options?.initialSubrequests ?? 0
+  );
+  const maxNewItems = resolveCronMaxNewItems(env, options?.maxNewItems);
+  const maxNewPerSource =
+    typeof options?.maxNewPerSource === 'number' &&
+    Number.isFinite(options.maxNewPerSource) &&
+    options.maxNewPerSource >= 0
+      ? Math.trunc(options.maxNewPerSource)
+      : DEFAULT_MAX_NEW_PER_SOURCE;
+
   let sourceRows: DbRow[];
+  budget.record(1);
 
   if (options?.sourceId != null) {
     sourceRows = (await sql`
@@ -322,78 +423,213 @@ export async function runFetchCycle(
     if (sourceRows.length === 0) {
       throw new Error(`Source not found: ${options.sourceId}`);
     }
-  } else if (options?.batchSize && options.batchSize > 0) {
-    const limit = Math.min(Math.trunc(options.batchSize), 50);
+  } else {
+    const limit = resolveCronBatchSize(env, options?.batchSize);
     sourceRows = (await sql`
       SELECT * FROM sources
       WHERE enabled = TRUE
       ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
       LIMIT ${limit}
     `) as DbRow[];
-  } else {
-    sourceRows = (await sql`
-      SELECT * FROM sources
-      WHERE enabled = TRUE
-      ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
-    `) as DbRow[];
   }
 
   const sources = sourceRows.map(mapSourceRow);
-  let itemsDiscovered = 0;
-  let itemsAnalyzed = 0;
+  if (sources.length === 0) {
+    return {
+      triggered: true,
+      alreadyRunning: false,
+      sourcesProcessed: 0,
+      itemsDiscovered: 0,
+      itemsAnalyzed: 0,
+      errors: [],
+    };
+  }
+
+  // Advance rotation pointer UP FRONT in ONE single SQL query before any external fetches.
+  // Guarantees zero starvation even if Cloudflare kills an invocation mid-source.
+  const selectedSourceIds = sources.map((s) => s.id);
+  budget.record(1);
+  await sql.query(
+    'UPDATE sources SET last_fetched_at = NOW(), updated_at = NOW() WHERE id = ANY($1::bigint[])',
+    [selectedSourceIds]
+  );
+
+  const collectedSources: Array<{ source: SourceItem; signals: CollectedSignal[] }> = [];
+  const failedSources: Array<{ source: SourceItem; reason: string }> = [];
   const errors: string[] = [];
 
-  const processOneSource = async (source: SourceItem): Promise<void> => {
-    try {
-      const signals = await runCollectorForSource(source, env);
-      let inspectionsDone = 0;
-
-      for (const signal of signals) {
-        const existing = (await sql`
-          SELECT id FROM items WHERE canonical_url = ${signal.canonicalUrl} LIMIT 1
-        `) as DbRow[];
-        if (existing.length > 0) {
-          continue;
+  // Phase 1: Collect raw candidate signals (1 external fetch per source; no pre-dedup enrichment).
+  for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
+    const slice = sources.slice(i, i + SOURCE_CONCURRENCY);
+    await Promise.all(
+      slice.map(async (source) => {
+        if (!budget.trySpend(1)) {
+          return;
         }
-
-        const shouldInspect =
-          inspectionsDone < MAX_GITHUB_INSPECTIONS_PER_SOURCE &&
-          Boolean(extractRepoRef(signal.canonicalUrl));
-        if (shouldInspect) {
-          inspectionsDone++;
+        try {
+          const signals = await runCollectorForSource(source, env);
+          collectedSources.push({ source, signals });
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          errors.push(`${source.name}: ${reason}`);
+          failedSources.push({ source, reason });
         }
+      })
+    );
+  }
 
-        const inserted = await enrichAndInsertSignal(env, signal, source, shouldInspect);
-        if (!inserted) {
-          continue;
+  // Phase 1b: Persist source health immediately so succeeded sources always clear last_error = NULL
+  // (even when 0 new items are found or subrequest budget caps new-item analysis).
+  if (collectedSources.length > 0) {
+    budget.record(1);
+    await sql
+      .query(
+        'UPDATE sources SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = ANY($1::bigint[])',
+        [collectedSources.map((entry) => entry.source.id)]
+      )
+      .catch(() => {});
+  }
+  for (const failed of failedSources) {
+    budget.record(1);
+    await sql`
+      UPDATE sources
+      SET last_fetched_at = NOW(), last_error = ${truncateText(failed.reason, 500)}, updated_at = NOW()
+      WHERE id = ${failed.source.id}
+    `.catch(() => {});
+  }
+
+  // Phase 2: ONE single batch SQL deduplication query across all collected candidate URLs.
+  const uniqueCandidateUrls = Array.from(
+    new Set(
+      collectedSources.flatMap((entry) =>
+        entry.signals.map((sig) => sig.canonicalUrl).filter((u) => Boolean(u))
+      )
+    )
+  );
+
+  const existingUrlSet = new Set<string>();
+  const llmEnabled = Boolean(env.FATHOM_LLM_API_KEY?.trim());
+  const minSubrequestsForItem = llmEnabled ? MIN_SUBREQUESTS_FOR_NEW_ITEM : 2;
+
+  if (
+    uniqueCandidateUrls.length > 0 &&
+    maxNewItems > 0 &&
+    maxNewPerSource > 0 &&
+    budget.canSpend(1)
+  ) {
+    budget.record(1);
+    const existingRows = (await sql.query(
+      'SELECT canonical_url FROM items WHERE canonical_url = ANY($1::text[])',
+      [uniqueCandidateUrls]
+    )) as DbRow[];
+    for (const row of existingRows) {
+      const url = typeof row.canonical_url === 'string' ? row.canonical_url : '';
+      if (url) existingUrlSet.add(url);
+    }
+  }
+
+  // Phase 3: Enrich, insert, and analyze ONLY genuinely NEW candidates within caps & subrequest budget.
+  let itemsDiscovered = 0;
+  let itemsAnalyzed = 0;
+  let totalNewProcessed = 0;
+  const seenInRun = new Set<string>();
+
+  for (const { source, signals } of collectedSources) {
+    if (totalNewProcessed >= maxNewItems) break;
+    if (!budget.canSpend(minSubrequestsForItem)) break;
+
+    let newForSource = 0;
+    for (const rawSignal of signals) {
+      if (newForSource >= maxNewPerSource || totalNewProcessed >= maxNewItems) break;
+      if (!budget.canSpend(minSubrequestsForItem)) break;
+
+      const canonicalUrl = rawSignal.canonicalUrl;
+      if (!canonicalUrl || existingUrlSet.has(canonicalUrl) || seenInRun.has(canonicalUrl)) {
+        continue;
+      }
+      seenInRun.add(canonicalUrl);
+
+      let signal = rawSignal;
+      const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
+      metadata.pack_code = source.packCode;
+
+      let rawContent = signal.rawContent ?? '';
+      let rawSummary = signal.rawSummary ?? '';
+      let contentType = signal.contentType || 'article';
+
+      // Selective enrichment ONLY for genuinely NEW items, leaving headroom for INSERT + LLM + analysis write.
+      const enrichmentFetchRoom = Math.max(0, budget.remaining() - minSubrequestsForItem);
+      const repoRef = extractRepoRef(canonicalUrl);
+      const isReleaseUrl = canonicalUrl.includes('/releases/tag/');
+
+      if (repoRef && !isReleaseUrl && !('detected_files' in metadata) && enrichmentFetchRoom > 0) {
+        const hasRepoMetadata =
+          source.sourceType.toLowerCase() === 'github_search' &&
+          typeof metadata.stars === 'number';
+        const topics = Array.isArray(metadata.topics)
+          ? metadata.topics.filter((t): t is string => typeof t === 'string')
+          : [];
+        const enriched = await enrichGitHubRepoLean(repoRef.canonicalRepoUrl, env, {
+          description: rawSummary || rawContent,
+          contentType,
+          packCode: source.packCode,
+          topics,
+          hasRepoMetadata,
+          maxFetches: Math.min(2, enrichmentFetchRoom),
+          canFetch: () => budget.remaining() > minSubrequestsForItem,
+          onFetch: () => budget.record(1),
+        });
+        if (enriched) {
+          Object.assign(metadata, enriched.metadata);
+          if (rawContent.length < 220 && enriched.readme) {
+            rawContent = enriched.readme;
+          }
+          if (!rawSummary && enriched.description) {
+            rawSummary = enriched.description;
+          }
+          if (enriched.skillMdContent && contentType.toLowerCase() === 'repo') {
+            contentType = 'skill';
+          }
         }
-
-        itemsDiscovered++;
-        const analysis = await analyzeAndPersist(env, inserted);
-        if (analysis) {
-          itemsAnalyzed++;
+      } else if (
+        source.sourceType.toLowerCase() === 'rss' &&
+        rawContent.length < SHORT_CONTENT_THRESHOLD &&
+        enrichmentFetchRoom >= 1 &&
+        budget.trySpend(1)
+      ) {
+        const [enrichedRss] = await enrichShortSignals([signal]);
+        if (enrichedRss) {
+          signal = enrichedRss;
+          rawContent = enrichedRss.rawContent ?? rawContent;
+          rawSummary = enrichedRss.rawSummary ?? rawSummary;
+          Object.assign(metadata, enrichedRss.metadata ?? {});
         }
       }
 
-      await sql`
-        UPDATE sources
-        SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW()
-        WHERE id = ${source.id}
-      `;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      errors.push(`${source.name}: ${reason}`);
-      await sql`
-        UPDATE sources
-        SET last_fetched_at = NOW(), last_error = ${truncateText(reason, 500)}, updated_at = NOW()
-        WHERE id = ${source.id}
-      `.catch(() => {});
-    }
-  };
+      budget.record(1);
+      const inserted = await insertSignalRow(
+        sql,
+        signal,
+        source,
+        contentType,
+        rawSummary,
+        rawContent,
+        metadata
+      );
+      if (!inserted) {
+        continue;
+      }
 
-  for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
-    const slice = sources.slice(i, i + SOURCE_CONCURRENCY);
-    await Promise.all(slice.map((src) => processOneSource(src)));
+      itemsDiscovered++;
+      newForSource++;
+      totalNewProcessed++;
+
+      budget.record(llmEnabled ? 2 : 1);
+      const analysis = await analyzeAndPersist(env, inserted, sql);
+      if (analysis) {
+        itemsAnalyzed++;
+      }
+    }
   }
 
   return {

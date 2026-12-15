@@ -10,6 +10,7 @@ export interface WorkerEnv {
   FATHOM_ANALYSIS_LANGUAGE?: string;
   FATHOM_DIGEST_HOURS?: string;
   FATHOM_CRON_BATCH_SIZE?: string;
+  FATHOM_CRON_MAX_NEW_ITEMS?: string;
   FATHOM_GITHUB_TOKEN?: string;
   FATHOM_GITHUB_OAUTH_CLIENT_ID?: string;
   FATHOM_GITHUB_OAUTH_CLIENT_SECRET?: string;

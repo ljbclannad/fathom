@@ -615,7 +615,8 @@ export async function enrichShortSignals(
 
 export async function collectRss(
   source: SourceItem,
-  _env?: Partial<WorkerEnv>
+  _env?: Partial<WorkerEnv>,
+  options?: { enrichShort?: boolean }
 ): Promise<CollectedSignal[]> {
   const cfg = source.configJson ?? {};
   const maxItems = Math.max(parseIntConfig(cfg.maxItems, 8), 1);
@@ -635,6 +636,9 @@ export async function collectRss(
   }
   const xml = await response.text();
   const parsed = parseFeedXml(xml, source.name, defaultContentType, provenance, maxItems);
+  if (options?.enrichShort === false) {
+    return parsed;
+  }
   return enrichShortSignals(parsed);
 }
 

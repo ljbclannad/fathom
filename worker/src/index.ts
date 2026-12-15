@@ -3,7 +3,13 @@ import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { ensureDailyDigest } from './analyzer/qaAndDigest';
 import { attachUser, authRoutes } from './auth';
-import { cleanupOldSkipNoise, runFetchCycle } from './collectors/pipeline';
+import {
+  cleanupOldSkipNoise,
+  DEFAULT_CRON_SUBREQUEST_LIMIT,
+  resolveCronBatchSize,
+  resolveCronMaxNewItems,
+  runFetchCycle,
+} from './collectors/pipeline';
 import { getSql } from './db';
 import { edgeCacheMiddleware } from './lib/edgeCache';
 import {
@@ -215,21 +221,32 @@ export default {
     env: WorkerEnv,
     ctx: ExecutionContext
   ): Promise<void> {
-    const parsedBatch = Number(env.FATHOM_CRON_BATCH_SIZE || 6);
-    const batchSize =
-      Number.isFinite(parsedBatch) && parsedBatch > 0 ? Math.trunc(parsedBatch) : 6;
+    const batchSize = resolveCronBatchSize(env);
+    const maxNewItems = resolveCronMaxNewItems(env);
     const scheduledTime = controller?.scheduledTime ?? Date.now();
     ctx.waitUntil(
       (async () => {
-        // Check/generate daily digest first (1 SQL query when already present; ~4 subrequests once/day)
+        let initialSubrequests = 0;
+        // Check/generate daily digest first (1 SQL query when already present; ~5 subrequests once/day)
         // so heavy source batches never starve daily digest generation under Worker subrequest budgets.
         try {
-          await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
+          const digestRes = await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
+          initialSubrequests += digestRes.generated
+            ? 5
+            : digestRes.reason === 'already_exists'
+              ? 1
+              : 2;
         } catch (err) {
+          initialSubrequests += 2;
           console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
         }
         try {
-          await runFetchCycle(env, { batchSize });
+          await runFetchCycle(env, {
+            batchSize,
+            maxNewItems,
+            subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
+            initialSubrequests,
+          });
         } catch (err) {
           console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
         }
