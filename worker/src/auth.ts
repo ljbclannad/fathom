@@ -20,6 +20,77 @@ const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_USER_API_URL = 'https://api.github.com/user';
 
+export const LOGIN_MAX_FAILED_ATTEMPTS = 8;
+export const LOGIN_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+export const LOGIN_RETRY_AFTER_SECONDS = 600;
+const LOGIN_RATE_LIMIT_PRUNE_THRESHOLD = 256;
+
+const failedLoginAttemptsByIp = new Map<string, number[]>();
+
+export function resolveClientIp(req: Request): string {
+  const cfIp = req.headers.get('CF-Connecting-IP')?.trim();
+  if (cfIp) {
+    return cfIp;
+  }
+  const forwarded = req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (forwarded) {
+    return forwarded;
+  }
+  return 'unknown';
+}
+
+function pruneSlidingWindow(timestamps: number[], nowMs: number): number[] {
+  const cutoff = nowMs - LOGIN_WINDOW_MS;
+  return timestamps.filter((ts) => ts > cutoff);
+}
+
+function pruneStaleLoginEntries(nowMs: number): void {
+  if (failedLoginAttemptsByIp.size < LOGIN_RATE_LIMIT_PRUNE_THRESHOLD) {
+    return;
+  }
+  for (const [ip, timestamps] of failedLoginAttemptsByIp.entries()) {
+    const active = pruneSlidingWindow(timestamps, nowMs);
+    if (active.length === 0) {
+      failedLoginAttemptsByIp.delete(ip);
+    } else {
+      failedLoginAttemptsByIp.set(ip, active);
+    }
+  }
+}
+
+export function isLoginRateLimited(ip: string, nowMs = Date.now()): boolean {
+  const existing = failedLoginAttemptsByIp.get(ip);
+  if (!existing || existing.length === 0) {
+    return false;
+  }
+  const active = pruneSlidingWindow(existing, nowMs);
+  if (active.length === 0) {
+    failedLoginAttemptsByIp.delete(ip);
+    return false;
+  }
+  if (active.length !== existing.length) {
+    failedLoginAttemptsByIp.set(ip, active);
+  }
+  return active.length >= LOGIN_MAX_FAILED_ATTEMPTS;
+}
+
+export function recordFailedLoginAttempt(ip: string, nowMs = Date.now()): number {
+  pruneStaleLoginEntries(nowMs);
+  const existing = failedLoginAttemptsByIp.get(ip) ?? [];
+  const active = pruneSlidingWindow(existing, nowMs);
+  active.push(nowMs);
+  failedLoginAttemptsByIp.set(ip, active);
+  return active.length;
+}
+
+export function clearFailedLoginAttempts(ip: string): void {
+  failedLoginAttemptsByIp.delete(ip);
+}
+
+export function resetLoginRateLimiter(): void {
+  failedLoginAttemptsByIp.clear();
+}
+
 function base64UrlEncodeBytes(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -514,6 +585,18 @@ authRoutes.get('/me', async (c) => {
 });
 
 authRoutes.post('/login', async (c) => {
+  const clientIp = resolveClientIp(c.req.raw);
+  if (isLoginRateLimited(clientIp)) {
+    c.header('Retry-After', String(LOGIN_RETRY_AFTER_SECONDS));
+    return c.json(
+      {
+        error: 'TOO_MANY_ATTEMPTS',
+        message: 'Too many login attempts. Please try again later.',
+      },
+      429
+    );
+  }
+
   let body: { password?: string } = {};
   try {
     body = (await c.req.json()) as { password?: string };
@@ -524,11 +607,14 @@ authRoutes.post('/login', async (c) => {
   const expectedPassword = c.env.FATHOM_ADMIN_PASSWORD?.trim();
   const valid = await verifyAdminPassword(body.password, expectedPassword);
   if (!valid) {
+    recordFailedLoginAttempt(clientIp);
     return c.json(
       { error: 'INVALID_CREDENTIALS', message: 'Invalid admin password.' },
       401
     );
   }
+
+  clearFailedLoginAttempts(clientIp);
 
   const sql = getSql(c.env);
   const rows = await sql`

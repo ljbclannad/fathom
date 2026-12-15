@@ -235,7 +235,7 @@ export async function queryCuratedFeedItems(
       i.id,
       i.canonical_url,
       i.title,
-      i.metadata_json,
+      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
       i.published_at,
       i.fetched_at,
       s.pack_code AS source_pack_code,

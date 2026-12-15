@@ -5,6 +5,7 @@ import { ensureDailyDigest } from './analyzer/qaAndDigest';
 import { attachUser, authRoutes } from './auth';
 import { cleanupOldSkipNoise, runFetchCycle } from './collectors/pipeline';
 import { getSql } from './db';
+import { edgeCacheMiddleware } from './lib/edgeCache';
 import {
   injectItemOgTags,
   parsePositiveItemId,
@@ -82,6 +83,9 @@ app.use(
     maxAge: 86400,
   })
 );
+
+// Edge cache for anonymous public GET /api/* routes (strict auth bypass before attachUser)
+app.use('/api/*', edgeCacheMiddleware);
 
 // Attach authenticated user context (JWT Bearer) for all /api/* routes
 app.use('/api/*', attachUser);

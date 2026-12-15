@@ -115,11 +115,13 @@ export function SourcesPage() {
   const { data: packs = [] } = useQuery({
     queryKey: ['packs'],
     queryFn: api.listPacks,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: sources = [], isLoading } = useQuery({
     queryKey: ['sources', packFilter],
     queryFn: () => api.listSources(packFilter),
+    staleTime: 5 * 60 * 1000,
   });
 
   const invalidateAll = () => {

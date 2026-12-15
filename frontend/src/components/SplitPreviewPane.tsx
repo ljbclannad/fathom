@@ -79,12 +79,14 @@ interface QuickQaMessage {
 
 export function SplitPreviewPane({
   item,
+  prefetchEnabled = true,
   onToggleBookmark,
   onToggleRead,
   activeTag,
   onTagClick,
 }: {
   item: ItemCard | null;
+  prefetchEnabled?: boolean;
   onToggleBookmark: (item: ItemCard) => void;
   onToggleRead: (item: ItemCard) => void;
   activeTag?: string;
@@ -156,8 +158,8 @@ export function SplitPreviewPane({
   const { data: detail, isFetching: detailLoading } = useQuery({
     queryKey: ['item', item ? String(item.id) : ''],
     queryFn: () => api.getItem(item!.id),
-    enabled: Boolean(item?.id),
-    staleTime: 60_000,
+    enabled: prefetchEnabled && Boolean(item?.id),
+    staleTime: 3 * 60 * 1000,
   });
 
   const askMutation = useMutation({

@@ -28,6 +28,57 @@ export type ItemSortMode = 'score' | 'latest';
 export const DEFAULT_FEED_LIMIT = 40;
 export const MAX_FEED_LIMIT = 100;
 export const MAX_EXTENDED_LIMIT = 300;
+export const MAX_DETAIL_RAW_CONTENT_CHARS = 24_000;
+export const MAX_DETAIL_SKILL_MD_CHARS = 16_000;
+export const DETAIL_TRUNCATION_SUFFIX =
+  '\n\n… (content truncated for performance; open original link for full text)';
+
+const ITEM_CARD_METADATA_KEYS = [
+  'stars',
+  'stargazers_count',
+  'forks',
+  'repo_full_name',
+  'language',
+  'topics',
+  'points',
+  'hn_points',
+  'upvotes',
+  'external_url',
+  'story_url',
+  'detected_files',
+  'pack_code',
+  'pushed_at',
+  'open_issues',
+  'arxivId',
+  'arxivUrl',
+  'arxiv_id',
+  'arxiv_url',
+  'source_type',
+  'tag_name',
+  'release_tag',
+  'license',
+  'organization',
+  'skill_md_path',
+] as const;
+
+export function pickCardMetadata(
+  rawMetadata: Record<string, unknown>
+): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ITEM_CARD_METADATA_KEYS) {
+    if (key in rawMetadata && rawMetadata[key] !== undefined) {
+      slim[key] = rawMetadata[key];
+    }
+  }
+  return slim;
+}
+
+export function boundDetailText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  return `${text.slice(0, maxChars)}${DETAIL_TRUNCATION_SUFFIX}`;
+}
 
 export interface ItemListFilter {
   pack?: string | null;
@@ -166,7 +217,8 @@ function mapNote(row: Record<string, unknown>, authenticated: boolean): Note {
 }
 
 export function mapItemCard(row: Record<string, unknown>, authenticated: boolean): ItemCard {
-  const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const rawMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const metadata = pickCardMetadata(rawMetadata);
   const metaPack =
     typeof metadata.pack_code === 'string' && metadata.pack_code.trim()
       ? metadata.pack_code.trim()
@@ -181,7 +233,7 @@ export function mapItemCard(row: Record<string, unknown>, authenticated: boolean
   const title = String(row.title);
   const rawSummary =
     row.raw_summary !== null && row.raw_summary !== undefined ? String(row.raw_summary) : '';
-  const eventKey = extractEventKey(canonicalUrl, metadata, title, rawSummary);
+  const eventKey = extractEventKey(canonicalUrl, rawMetadata, title, rawSummary);
 
   return {
     id: Number(row.id),
@@ -346,7 +398,7 @@ export async function queryItemCards(
   const shouldCluster = filter.cluster !== false && !hasSourceFilter;
 
   const queryLimit = shouldCluster
-    ? Math.min(500, Math.max(250, (safeOffset + max) * 3))
+    ? Math.min(300, Math.max(120, (safeOffset + max) * 3))
     : max;
   const queryOffset = shouldCluster ? 0 : safeOffset;
 
@@ -365,7 +417,7 @@ export async function queryItemCards(
       i.title,
       i.author,
       i.raw_summary,
-      i.metadata_json,
+      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,
@@ -427,8 +479,17 @@ export async function getItemDetailById(
           i.title,
           i.author,
           i.raw_summary,
-          i.raw_content,
-          i.metadata_json,
+          LEFT(COALESCE(i.raw_content, ''), 24001) AS raw_content,
+          CASE
+            WHEN jsonb_typeof(i.metadata_json->'skill_md_content') = 'string'
+              AND length(i.metadata_json->>'skill_md_content') > 16000
+            THEN jsonb_set(
+              i.metadata_json,
+              '{skill_md_content}',
+              to_jsonb(LEFT(i.metadata_json->>'skill_md_content', 16001))
+            )
+            ELSE i.metadata_json
+          END AS metadata_json,
           i.status,
           i.published_at,
           i.fetched_at,
@@ -472,8 +533,17 @@ export async function getItemDetailById(
           i.title,
           i.author,
           i.raw_summary,
-          i.raw_content,
-          i.metadata_json,
+          LEFT(COALESCE(i.raw_content, ''), 24001) AS raw_content,
+          CASE
+            WHEN jsonb_typeof(i.metadata_json->'skill_md_content') = 'string'
+              AND length(i.metadata_json->>'skill_md_content') > 16000
+            THEN jsonb_set(
+              i.metadata_json,
+              '{skill_md_content}',
+              to_jsonb(LEFT(i.metadata_json->>'skill_md_content', 16001))
+            )
+            ELSE i.metadata_json
+          END AS metadata_json,
           i.status,
           i.published_at,
           i.fetched_at,
@@ -512,11 +582,21 @@ export async function getItemDetailById(
   }
 
   const row = rows[0] as Record<string, unknown>;
+  const rawMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
   const card = mapItemCard(row, userId !== null);
+  const detailMetadata = { ...card.metadata };
+  if (typeof rawMetadata.skill_md_content === 'string' && rawMetadata.skill_md_content.length > 0) {
+    detailMetadata.skill_md_content = boundDetailText(
+      rawMetadata.skill_md_content,
+      MAX_DETAIL_SKILL_MD_CHARS
+    );
+  }
+  const rawContentFull =
+    row.raw_content !== null && row.raw_content !== undefined ? String(row.raw_content) : '';
   const baseDetail: ItemDetail = {
     ...card,
-    rawContent:
-      row.raw_content !== null && row.raw_content !== undefined ? String(row.raw_content) : '',
+    metadata: detailMetadata,
+    rawContent: boundDetailText(rawContentFull, MAX_DETAIL_RAW_CONTENT_CHARS),
   };
 
   if (!baseDetail.eventKey) {
@@ -550,7 +630,7 @@ export async function getItemDetailById(
       i.title,
       i.author,
       i.raw_summary,
-      i.metadata_json,
+      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,

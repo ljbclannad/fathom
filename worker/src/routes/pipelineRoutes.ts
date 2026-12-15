@@ -50,22 +50,22 @@ async function listPackSummaries(env: WorkerEnv): Promise<PackSummary[]> {
   const sourceRows = (await sql`
     SELECT id, pack_code, enabled FROM sources
   `) as DbRow[];
-  const itemRows = (await sql`
-    SELECT i.source_id, i.metadata_json, s.pack_code AS source_pack_code
+  const itemCountRows = (await sql`
+    SELECT
+      COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent') AS pack_code,
+      COUNT(*)::int AS item_count
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
+    GROUP BY 1
   `) as DbRow[];
 
   const itemCounts = new Map<string, number>();
-  for (const row of itemRows) {
-    const meta = asJson<Record<string, unknown>>(row.metadata_json, {});
+  for (const row of itemCountRows) {
     const pack =
-      typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
-        ? row.source_pack_code.trim()
-        : typeof meta.pack_code === 'string' && meta.pack_code.trim()
-          ? meta.pack_code.trim()
-          : 'ai_agent';
-    itemCounts.set(pack, (itemCounts.get(pack) ?? 0) + 1);
+      typeof row.pack_code === 'string' && row.pack_code.trim()
+        ? row.pack_code.trim()
+        : 'ai_agent';
+    itemCounts.set(pack, (itemCounts.get(pack) ?? 0) + Number(row.item_count ?? 0));
   }
 
   return PACK_CATALOG.map((pack) => {

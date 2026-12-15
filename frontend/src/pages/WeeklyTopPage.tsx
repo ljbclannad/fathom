@@ -105,7 +105,7 @@ export function WeeklyTopPage() {
         limit: 10,
         pack: selectedPack === 'all' ? null : selectedPack,
       }),
-    staleTime: 60_000,
+    staleTime: 3 * 60 * 1000,
     retry: 1,
   });
 

@@ -1,0 +1,199 @@
+import type { MiddlewareHandler } from 'hono';
+import type { AppEnv } from '../types';
+
+export interface EdgeCachePolicy {
+  maxAge: number;
+  sMaxAge: number;
+  swr: number;
+}
+
+const AUTH_COOKIE_PATTERN = /(?:^|;\s*)(?:fathom_session|fathom_token|token)=/i;
+const NUMERIC_ITEM_PATH_PATTERN = /^\/api\/items\/\d+$/;
+
+const NEVER_CACHE_PREFIXES = ['/api/auth', '/api/library', '/api/webhooks', '/api/health'];
+
+function normalizePathname(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith('/')) {
+    return pathname.slice(0, -1);
+  }
+  return pathname;
+}
+
+export function hasAuthCredentials(req: Request): boolean {
+  const authHeader = req.headers.get('Authorization');
+  if (authHeader && authHeader.trim().length > 0) {
+    return true;
+  }
+  const cookieHeader = req.headers.get('Cookie');
+  if (cookieHeader && AUTH_COOKIE_PATTERN.test(cookieHeader)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveCachePolicy(pathname: string): EdgeCachePolicy | null {
+  const path = normalizePathname(pathname);
+
+  for (const prefix of NEVER_CACHE_PREFIXES) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) {
+      return null;
+    }
+  }
+
+  if (path === '/api/items' || NUMERIC_ITEM_PATH_PATTERN.test(path)) {
+    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+  }
+  if (path === '/api/stats/summary') {
+    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+  }
+  if (path === '/api/stats/tags') {
+    return { maxAge: 120, sMaxAge: 600, swr: 600 };
+  }
+  if (path === '/api/sources') {
+    return { maxAge: 120, sMaxAge: 600, swr: 600 };
+  }
+  if (path === '/api/packs') {
+    return { maxAge: 300, sMaxAge: 1800, swr: 1800 };
+  }
+  if (path === '/api/digests' || path === '/api/digests/weekly') {
+    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+  }
+  if (path === '/api/feed.xml') {
+    return { maxAge: 300, sMaxAge: 300, swr: 600 };
+  }
+
+  return null;
+}
+
+export function buildCanonicalCacheKey(rawUrl: string): Request {
+  const url = new URL(rawUrl);
+  url.pathname = normalizePathname(url.pathname);
+  url.hash = '';
+
+  const sortedEntries = Array.from(url.searchParams.entries()).sort(([k1, v1], [k2, v2]) => {
+    if (k1 < k2) return -1;
+    if (k1 > k2) return 1;
+    if (v1 < v2) return -1;
+    if (v1 > v2) return 1;
+    return 0;
+  });
+
+  const sortedParams = new URLSearchParams();
+  for (const [key, value] of sortedEntries) {
+    sortedParams.append(key, value);
+  }
+  const qs = sortedParams.toString();
+  url.search = qs ? `?${qs}` : '';
+
+  return new Request(url.toString(), { method: 'GET' });
+}
+
+export function formatCacheControl(policy: EdgeCachePolicy): string {
+  return `public, max-age=${policy.maxAge}, s-maxage=${policy.sMaxAge}, stale-while-revalidate=${policy.swr}`;
+}
+
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined' || !caches) {
+    return null;
+  }
+  const cfCaches = caches as unknown as { default?: Cache };
+  return cfCaches.default ?? null;
+}
+
+export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (c.req.method !== 'GET') {
+    await next();
+    return;
+  }
+
+  // STRICT auth bypass: authenticated GET requests never read or write caches.default
+  if (hasAuthCredentials(c.req.raw)) {
+    await next();
+    c.header('Cache-Control', 'private, no-store');
+    c.header('X-Fathom-Cache', 'BYPASS');
+    return;
+  }
+
+  let pathname: string;
+  try {
+    pathname = new URL(c.req.url).pathname;
+  } catch {
+    await next();
+    return;
+  }
+
+  const policy = resolveCachePolicy(pathname);
+  if (!policy) {
+    await next();
+    return;
+  }
+
+  const edgeCache = getDefaultEdgeCache();
+  const cacheKey = buildCanonicalCacheKey(c.req.url);
+
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        const headers = new Headers(cached.headers);
+        headers.set('X-Fathom-Cache', 'HIT');
+        if (!headers.get('Vary')) {
+          headers.set('Vary', 'Authorization, Cookie');
+        }
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers,
+        });
+      }
+    } catch {
+      // Fall through to origin handler if Cache API lookup transiently fails
+    }
+  }
+
+  await next();
+
+  if (c.res.status !== 200) {
+    return;
+  }
+
+  const cacheControl = formatCacheControl(policy);
+  c.header('Cache-Control', cacheControl);
+  c.header('Vary', 'Authorization, Cookie');
+  c.header('X-Fathom-Cache', 'MISS');
+
+  if (edgeCache) {
+    // Store a clean copy without Set-Cookie or origin-specific CORS headers
+    const cloned = c.res.clone();
+    const cacheHeaders = new Headers(cloned.headers);
+    cacheHeaders.delete('Set-Cookie');
+    cacheHeaders.delete('Access-Control-Allow-Origin');
+    cacheHeaders.delete('Access-Control-Allow-Credentials');
+    cacheHeaders.delete('Access-Control-Expose-Headers');
+
+    const toStore = new Response(cloned.body, {
+      status: cloned.status,
+      statusText: cloned.statusText,
+      headers: cacheHeaders,
+    });
+
+    const putPromise = Promise.resolve(edgeCache.put(cacheKey, toStore)).catch(() => {
+      // Best-effort cache write; never fail the request
+    });
+
+    let scheduled = false;
+    try {
+      const ctx = c.executionCtx;
+      if (ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(putPromise);
+        scheduled = true;
+      }
+    } catch {
+      // executionCtx is unavailable in direct unit test invocations
+    }
+
+    if (!scheduled) {
+      await putPromise;
+    }
+  }
+};

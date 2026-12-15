@@ -66,6 +66,35 @@ const GROUP_RELEASES_STORAGE_KEY = 'fathom_group_releases';
 const FEED_DAYS_STORAGE_KEY = 'fathom_feed_days_v2';
 const GUIDE_DISMISSED_STORAGE_KEY = 'fathom_guide_dismissed_v1';
 const PAGE_SIZE = 40;
+const DESKTOP_SPLIT_MEDIA_QUERY = '(min-width: 1280px)';
+
+function useIsDesktopSplit(): boolean {
+  const [isDesktopSplit, setIsDesktopSplit] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(DESKTOP_SPLIT_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(DESKTOP_SPLIT_MEDIA_QUERY);
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsDesktopSplit(event.matches);
+    };
+    setIsDesktopSplit(mql.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    mql.addListener(handleChange);
+    return () => mql.removeListener(handleChange);
+  }, []);
+
+  return isDesktopSplit;
+}
 
 type TimeWindow = 'all' | '1' | '3' | '7' | '30';
 
@@ -178,6 +207,7 @@ export function RadarFeedPage() {
   const [expandedReleaseIds, setExpandedReleaseIds] = useState<Set<number>>(() => new Set());
   const [expandedResonanceIds, setExpandedResonanceIds] = useState<Set<number>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const isDesktopSplit = useIsDesktopSplit();
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY) === 'true';
@@ -245,7 +275,8 @@ export function RadarFeedPage() {
   const { data: trendingTags = [] } = useQuery({
     queryKey: ['stats', 'tags', 7, 10],
     queryFn: () => api.getTrendingTags({ days: 7, limit: 10 }),
-    staleTime: 60_000,
+    enabled: filtersOpen || Boolean(activeTag),
+    staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 
@@ -1391,15 +1422,18 @@ export function RadarFeedPage() {
             </div>
 
             {/* Right Instant Preview Pane (~58%, visible on >= 1280px) */}
-            <div className="hidden min-w-0 flex-1 border-l border-border xl:block">
-              <SplitPreviewPane
-                item={selectedItem}
-                onToggleBookmark={handleToggleBookmark}
-                onToggleRead={handleToggleRead}
-                activeTag={activeTag}
-                onTagClick={setTagFilter}
-              />
-            </div>
+            {isDesktopSplit && (
+              <div className="hidden min-w-0 flex-1 border-l border-border xl:block">
+                <SplitPreviewPane
+                  item={selectedItem}
+                  prefetchEnabled={viewMode === 'split' && isDesktopSplit}
+                  onToggleBookmark={handleToggleBookmark}
+                  onToggleRead={handleToggleRead}
+                  activeTag={activeTag}
+                  onTagClick={setTagFilter}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

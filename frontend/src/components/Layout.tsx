@@ -169,14 +169,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const { data: stats } = useQuery({
     queryKey: ['stats'],
     queryFn: api.getStatsSummary,
-    staleTime: 15_000,
+    staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 
   const { data: sources = [] } = useQuery({
     queryKey: ['sources', 'all'],
     queryFn: () => api.listSources('all'),
-    staleTime: 60_000,
+    staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 

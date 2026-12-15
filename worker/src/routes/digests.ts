@@ -190,7 +190,7 @@ export async function queryWeeklyTop(
       i.title,
       i.author,
       i.raw_summary,
-      i.metadata_json,
+      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,
