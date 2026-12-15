@@ -1285,7 +1285,6 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = locale;
-    document.title = DICTIONARIES[locale]['app.documentTitle'];
   }, [locale]);
 
   return (
