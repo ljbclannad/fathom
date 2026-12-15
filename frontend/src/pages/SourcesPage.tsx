@@ -23,6 +23,7 @@ import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
+import { usePageMeta } from '../lib/usePageMeta';
 import {
   formatDateTime,
   formatRelativeDate,
@@ -72,6 +73,17 @@ const SELECT_CLASS =
 export function SourcesPage() {
   const { isAdmin, requireAdmin } = useAuth();
   const { locale, t } = useI18n();
+  usePageMeta({
+    title:
+      locale === 'zh-CN'
+        ? '信源目录与精选 RSS — Fathom'
+        : 'Signal Sources & Curated RSS — Fathom',
+    description:
+      locale === 'zh-CN'
+        ? '浏览 50+ AI 实验室、GitHub、HN 与独立工程博客信源目录，一键订阅 Fathom 精选去水 RSS。'
+        : 'Explore 50+ tracked AI lab, GitHub, Hacker News, and engineering blog sources and subscribe via curated RSS.',
+    canonicalPath: '/sources',
+  });
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
   const [opmlOpen, setOpmlOpen] = useState(false);

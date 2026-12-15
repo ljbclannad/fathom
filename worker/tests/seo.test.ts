@@ -1,0 +1,525 @@
+import { XMLParser } from 'fast-xml-parser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as db from '../src/db';
+import type { SqlClient } from '../src/db';
+import { app } from '../src/index';
+import { resolveCachePolicy } from '../src/lib/edgeCache';
+import { injectItemOgTags, queryItemForOg, type ItemOgRecord } from '../src/og';
+import {
+  buildSitemapXml,
+  injectWeeklySeoHtml,
+  querySitemapItems,
+  safeJsonLd,
+} from '../src/seo';
+import type { ItemCard, WeeklyTopResponse, WorkerEnv } from '../src/types';
+
+const SAMPLE_INDEX_HTML = `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Fathom — AI 工程与开源信号雷达 · 双语验货与精选 RSS</title>
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta
+      name="description"
+      content="免费开源的 AI 工程与开发者信号雷达"
+    />
+    <link rel="canonical" href="https://radar.manbangbang.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://radar.manbangbang.com/" />
+    <meta property="og:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta property="og:description" content="默认描述" />
+    <meta name="twitter:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta name="twitter:description" content="默认描述" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Fathom","url":"https://radar.manbangbang.com/"}</script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>`;
+
+function extractJsonLdBlocks(html: string): Record<string, unknown>[] {
+  const regex = /<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const blocks: Record<string, unknown>[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    blocks.push(JSON.parse(match[1]) as Record<string, unknown>);
+  }
+  return blocks;
+}
+
+function createMockEdgeCache() {
+  const store = new Map<string, Response>();
+  const match = vi.fn(async (req: RequestInfo | URL) => {
+    const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+    const hit = store.get(key);
+    return hit ? hit.clone() : undefined;
+  });
+  const put = vi.fn(async (req: RequestInfo | URL, res: Response) => {
+    const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+    store.set(key, res.clone());
+  });
+  return { store, match, put, cache: { match, put } as unknown as Cache };
+}
+
+function makeSampleWeeklyCard(id: number, overrides: Partial<ItemCard> = {}): ItemCard {
+  return {
+    id,
+    sourceId: 1,
+    sourceName: 'GitHub Agent Radar',
+    packCode: 'ai_agent',
+    canonicalUrl: `https://github.com/acme/repo-${id}`,
+    contentType: 'repo',
+    provenance: 'github_radar',
+    title: `acme/repo-${id}: Open Source AI Engine`,
+    titleZh: `开源 AI 引擎 #${id}`,
+    titleEn: `Open Source AI Engine #${id}`,
+    summaryZh: `这是第 ${id} 条高分 AI 工程信号的大白话中文摘要。`,
+    summaryEn: `Plain-language English summary for signal #${id}.`,
+    highlightsZh: ['核心亮点一', '核心亮点二'],
+    highlightsEn: ['Highlight one', 'Highlight two'],
+    author: 'acme',
+    rawSummary: 'Raw summary',
+    metadata: {},
+    status: 'analyzed',
+    publishedAt: '2026-12-14T10:00:00.000Z',
+    fetchedAt: '2026-12-14T10:05:00.000Z',
+    analysis: {
+      oneLiner: `One liner #${id}`,
+      titleZh: `开源 AI 引擎 #${id}`,
+      titleEn: `Open Source AI Engine #${id}`,
+      summaryZh: `这是第 ${id} 条高分 AI 工程信号的大白话中文摘要。`,
+      summaryEn: `Plain-language English summary for signal #${id}.`,
+      highlightsZh: ['核心亮点一', '核心亮点二'],
+      highlightsEn: ['Highlight one', 'Highlight two'],
+      verdict: 'must_read',
+      score: 90 - id,
+      highlights: ['Highlight one'],
+      fitScenarios: 'AI engineers',
+      tags: ['agent', 'mcp'],
+      securityReport: { risk_level: 'low', has_skill_md: false, findings: [] },
+      modelName: 'deepseek-chat',
+      analyzedAt: '2026-12-14T10:10:00.000Z',
+    },
+    note: {
+      isBookmarked: false,
+      isRead: false,
+      noteMarkdown: null,
+      updatedAt: null,
+    },
+    eventKey: null,
+    resonanceCount: 1,
+    resonanceBoost: 0,
+    relatedSignals: [],
+    ...overrides,
+  };
+}
+
+describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /items/:id and /weekly', () => {
+  const originalCachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalCachesDescriptor) {
+      Object.defineProperty(globalThis, 'caches', originalCachesDescriptor);
+    } else {
+      delete (globalThis as Record<string, unknown>).caches;
+    }
+  });
+
+  describe('dynamic /sitemap.xml', () => {
+    it('builds valid standards-compliant XML with core routes, item priorities, lastmod, and XML escaping', () => {
+      const xml = buildSitemapXml(
+        [
+          { id: 736, updatedAt: '2026-12-15T08:00:00.000Z', score: 92 },
+          { id: 735, updatedAt: '2026-12-14T12:30:00.000Z', score: 74 },
+          { id: 736, updatedAt: '2026-12-13T00:00:00.000Z', score: 85 }, // duplicate ID ignored
+        ],
+        'https://radar.manbangbang.com/?a=1&b=2'
+      );
+
+      expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+      expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+      expect(xml).toContain('&amp;b=2');
+
+      const parser = new XMLParser({ parseTagValue: false });
+      const parsed = parser.parse(xml) as {
+        urlset: { url: Array<{ loc: string; lastmod?: string; changefreq: string; priority: string }> };
+      };
+      const urls = parsed.urlset.url;
+      expect(urls).toHaveLength(6); // 4 core routes + 2 unique items
+
+      expect(urls[0].changefreq).toBe('hourly');
+      expect(urls[0].priority).toBe('1.0');
+      expect(urls[0].lastmod).toBe('2026-12-15T08:00:00.000Z');
+
+      expect(urls[1].loc).toContain('/weekly');
+      expect(urls[1].changefreq).toBe('daily');
+      expect(urls[1].priority).toBe('0.9');
+      expect(urls[1].lastmod).toBe('2026-12-15T08:00:00.000Z');
+
+      expect(urls[2].loc).toContain('/digest');
+      expect(urls[2].changefreq).toBe('daily');
+      expect(urls[2].priority).toBe('0.8');
+
+      expect(urls[3].loc).toContain('/sources');
+      expect(urls[3].changefreq).toBe('weekly');
+      expect(urls[3].priority).toBe('0.6');
+      expect(urls[3].lastmod).toBeUndefined();
+
+      expect(urls[4].loc).toContain('/items/736');
+      expect(urls[4].priority).toBe('0.8');
+      expect(urls[4].changefreq).toBe('weekly');
+
+      expect(urls[5].loc).toContain('/items/735');
+      expect(urls[5].priority).toBe('0.7');
+    });
+
+    it('queries non-skip items with score >= 60 up to 500 and serves edge-cached GET /sitemap.xml', async () => {
+      expect(resolveCachePolicy('/sitemap.xml')).toEqual({
+        maxAge: 600,
+        sMaxAge: 3600,
+        swr: 7200,
+      });
+
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const query = vi.fn(async (sqlText: string, params: unknown[]) => {
+        expect(sqlText).toContain("<> 'skip'");
+        expect(sqlText).toContain('>= 60');
+        expect(params).toEqual([500]);
+        return [
+          { id: 801, updated_at: '2026-12-15T09:00:00.000Z', score: 88 },
+          { id: 800, updated_at: '2026-12-14T09:00:00.000Z', score: 65 },
+        ];
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: vi.fn() } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      const res1 = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
+      expect(res1.headers.get('Cache-Control')).toBe(
+        'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
+      );
+      expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+
+      const xml = await res1.text();
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/weekly</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/items/801</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/items/800</loc>');
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // 2nd request hits edge cache with zero additional DB queries
+      const res2 = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(res2.status).toBe(200);
+      expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // Verify helper clamps limits to 500
+      query.mockClear();
+      await querySitemapItems(mockSql, 9999);
+      expect(query).toHaveBeenCalledWith(expect.any(String), [500]);
+    });
+  });
+
+  describe('/items/:id TechArticle JSON-LD & semantic pre-render', () => {
+    it('injects valid TechArticle JSON-LD and semantic <article> inside #root', () => {
+      const item: ItemOgRecord = {
+        id: 736,
+        title: 'Production Agent Evals',
+        author: 'Jane Doe',
+        canonicalUrl: 'https://www.anthropic.com/engineering/agent-evals',
+        publishedAt: '2026-12-14T08:00:00.000Z',
+        sourceName: 'Anthropic Engineering',
+        titleZh: '生产级 Agent 评测指南',
+        titleEn: 'Production Agent Evals Guide',
+        summaryZh: '系统拆解多轮 Agent 评测体系、上下文预算与失败回放策略。',
+        summaryEn: 'A practical guide to production agent evaluations.',
+        oneLiner: 'Practical evals guide.',
+        highlightsZh: ['多轮评测基准', '失败轨迹自动回放', '上下文预算约束', '第四条应被截断'],
+        highlightsEn: ['Multi-turn evals'],
+        tags: ['agent', 'evals', 'llm'],
+        score: 92,
+      };
+
+      const html = injectItemOgTags(SAMPLE_INDEX_HTML, item, 'https://radar.manbangbang.com');
+
+      expect(html).toContain('<title>[92分] 生产级 Agent 评测指南 — Fathom</title>');
+      expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/items/736" />');
+      expect(html).toContain('<meta property="og:type" content="article" />');
+
+      const jsonLdBlocks = extractJsonLdBlocks(html);
+      const articleLd = jsonLdBlocks.find((b) => b['@type'] === 'TechArticle');
+      expect(articleLd).toBeDefined();
+      expect(articleLd).toMatchObject({
+        '@context': 'https://schema.org',
+        '@type': 'TechArticle',
+        headline: '生产级 Agent 评测指南',
+        alternativeHeadline: 'Production Agent Evals',
+        url: 'https://radar.manbangbang.com/items/736',
+        mainEntityOfPage: 'https://radar.manbangbang.com/items/736',
+        isBasedOn: 'https://www.anthropic.com/engineering/agent-evals',
+        datePublished: '2026-12-14T08:00:00.000Z',
+        author: { '@type': 'Person', name: 'Jane Doe' },
+        publisher: { '@type': 'Organization', name: 'Fathom', url: 'https://radar.manbangbang.com' },
+        keywords: ['agent', 'evals', 'llm'],
+      });
+
+      // Semantic HTML inside #root
+      expect(html).toContain('<div id="root"><article');
+      expect(html).toContain('<h1>生产级 Agent 评测指南</h1>');
+      expect(html).toContain('Anthropic Engineering · AI 评分 92/100');
+      expect(html).toContain('系统拆解多轮 Agent 评测体系、上下文预算与失败回放策略。');
+      expect(html).toContain('A practical guide to production agent evaluations.');
+      expect(html).toContain('<li>多轮评测基准</li><li>失败轨迹自动回放</li><li>上下文预算约束</li>');
+      expect(html).not.toContain('第四条应被截断');
+      expect(html).toContain(
+        '<a href="https://www.anthropic.com/engineering/agent-evals" rel="noopener noreferrer">查看原文</a>'
+      );
+      expect(html).toContain('<a href="/weekly">本周必读 Top 10</a>');
+    });
+
+    it('prevents </script> injection in JSON-LD and rejects javascript: canonical URLs', () => {
+      const dangerous: ItemOgRecord = {
+        id: 737,
+        title: 'XSS </script><script>alert(1)</script> $&',
+        author: null,
+        canonicalUrl: 'javascript:alert(1)',
+        publishedAt: null,
+        sourceName: 'HN <img onerror=alert(1)>',
+        titleZh: '安全测试 </script><script>evil()</script>',
+        summaryZh: '摘要含 </script> 标签与 $1 符号',
+        summaryEn: null,
+        oneLiner: null,
+        highlightsZh: ['要点 </script> 测试'],
+        tags: ['security</script>'],
+        score: 80,
+      };
+
+      const rawSerialized = safeJsonLd({ text: '</script>' });
+      expect(rawSerialized).not.toContain('</script>');
+      expect(rawSerialized).toContain('\\u003c/script\\u003e');
+      expect(JSON.parse(rawSerialized)).toEqual({ text: '</script>' });
+
+      const html = injectItemOgTags(SAMPLE_INDEX_HTML, dangerous, 'https://radar.manbangbang.com');
+      expect(html).not.toContain('<script>evil()</script>');
+      expect(html).not.toContain('javascript:alert(1)');
+
+      const blocks = extractJsonLdBlocks(html);
+      const articleLd = blocks.find((b) => b['@type'] === 'TechArticle');
+      expect(articleLd).toBeDefined();
+      expect(articleLd?.headline).toBe('安全测试 </script><script>evil()</script>');
+      expect(articleLd?.isBasedOn).toBeUndefined();
+    });
+
+    it('maps expanded columns in queryItemForOg cleanly', async () => {
+      const query = vi.fn(async () => [
+        {
+          id: 736,
+          title: 'Raw Title',
+          author: 'octocat',
+          canonical_url: 'https://github.com/octocat/hello',
+          published_at: '2026-12-14T10:00:00.000Z',
+          source_name: 'GitHub',
+          title_zh: '中文标题',
+          title_en: 'English Title',
+          summary_zh: '中文摘要',
+          summary_en: 'English summary',
+          one_liner: 'One liner',
+          highlights_zh_json: ['要点1', '要点2'],
+          highlights_en_json: ['Point 1'],
+          tags_json: ['ai', 'oss'],
+          score: 89,
+        },
+      ]);
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      const record = await queryItemForOg(mockSql, 736);
+      expect(record).toMatchObject({
+        id: 736,
+        author: 'octocat',
+        canonicalUrl: 'https://github.com/octocat/hello',
+        publishedAt: '2026-12-14T10:00:00.000Z',
+        titleEn: 'English Title',
+        highlightsZh: ['要点1', '要点2'],
+        highlightsEn: ['Point 1'],
+        tags: ['ai', 'oss'],
+        score: 89,
+      });
+    });
+  });
+
+  describe('/weekly ItemList JSON-LD & semantic pre-render', () => {
+    it('injects Weekly Top 10 title, canonical, ItemList JSON-LD, and semantic <ol> links', () => {
+      const weekly: WeeklyTopResponse = {
+        days: 7,
+        limit: 10,
+        pack: null,
+        weekStart: '2026-12-08T00:00:00.000Z',
+        weekEnd: '2026-12-15T00:00:00.000Z',
+        generatedAt: '2026-12-15T00:00:00.000Z',
+        totalSignals: 240,
+        mustReadCount: 18,
+        analyzedCount: 220,
+        packBreakdown: [{ packCode: 'ai_agent', count: 120 }],
+        items: [makeSampleWeeklyCard(1), makeSampleWeeklyCard(2)],
+      };
+
+      const html = injectWeeklySeoHtml(SAMPLE_INDEX_HTML, weekly, 'https://radar.manbangbang.com');
+
+      expect(html).toContain(
+        '<title>本周必读 Top 10（12.08–12.15）— Fathom AI 工程与开源信号雷达</title>'
+      );
+      expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/weekly" />');
+      expect(html).toContain('<meta property="og:url" content="https://radar.manbangbang.com/weekly" />');
+
+      const blocks = extractJsonLdBlocks(html);
+      const itemList = blocks.find((b) => b['@type'] === 'ItemList') as {
+        numberOfItems: number;
+        itemListElement: Array<{ position: number; name: string; url: string }>;
+      };
+      expect(itemList).toBeDefined();
+      expect(itemList.numberOfItems).toBe(2);
+      expect(itemList.itemListElement).toEqual([
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '开源 AI 引擎 #1',
+          url: 'https://radar.manbangbang.com/items/1',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: '开源 AI 引擎 #2',
+          url: 'https://radar.manbangbang.com/items/2',
+        },
+      ]);
+
+      expect(html).toContain('<div id="root"><main');
+      expect(html).toContain('<h1>本周 AI &amp; 开源必读 Top 10</h1>');
+      expect(html).toContain('<ol>');
+      expect(html).toContain('<a href="/items/1">开源 AI 引擎 #1</a>');
+      expect(html).toContain('<a href="/items/2">开源 AI 引擎 #2</a>');
+      expect(html).toContain('这是第 1 条高分 AI 工程信号的大白话中文摘要。');
+    });
+
+    it('serves edge-cached GET /weekly HTML and falls back gracefully on DB failure', async () => {
+      expect(resolveCachePolicy('/weekly')).toEqual({
+        maxAge: 300,
+        sMaxAge: 600,
+        swr: 600,
+      });
+
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const assetsFetch = vi.fn(async () => {
+        return new Response(SAMPLE_INDEX_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      });
+
+      const query = vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('total_signals')) {
+          return [{ total_signals: 120, analyzed_count: 100, must_read_count: 15 }];
+        }
+        if (sqlText.includes('GROUP BY')) {
+          return [{ pack_code: 'ai_agent', count: 80 }];
+        }
+        return [
+          {
+            id: 501,
+            source_id: 1,
+            canonical_url: 'https://github.com/acme/mcp-kit',
+            content_type: 'repo',
+            provenance: 'github_radar',
+            title: 'acme/mcp-kit',
+            author: 'acme',
+            raw_summary: 'MCP kit',
+            metadata_json: {},
+            status: 'analyzed',
+            published_at: '2026-12-14T10:00:00.000Z',
+            fetched_at: '2026-12-14T10:05:00.000Z',
+            source_name: 'GitHub',
+            source_pack_code: 'ai_agent',
+            analysis_id: 99,
+            one_liner: 'MCP toolkit',
+            title_zh: 'MCP 开发套件',
+            title_en: 'MCP Toolkit',
+            summary_zh: '轻量级 MCP 开发工具箱。',
+            summary_en: 'Lightweight MCP toolkit.',
+            highlights_zh_json: ['开箱即用'],
+            highlights_en_json: ['Ready to use'],
+            verdict: 'must_read',
+            score: 94,
+            highlights_json: ['Ready to use'],
+            fit_scenarios: 'Agent builders',
+            tags_json: ['mcp'],
+            security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+            model_name: 'deepseek-chat',
+            analyzed_at: '2026-12-14T10:10:00.000Z',
+            note_id: null,
+            note_is_bookmarked: false,
+            note_is_read: false,
+            note_markdown: null,
+            note_updated_at: null,
+          },
+        ];
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      const res1 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+      expect(res1.headers.get('Cache-Control')).toContain('public, max-age=300, s-maxage=600');
+      expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const html = await res1.text();
+      expect(html).toContain('MCP 开发套件');
+      expect(html).toContain('"@type":"ItemList"');
+      expect(html).toContain('<a href="/items/501">MCP 开发套件</a>');
+
+      // 2nd anonymous hit served from edge cache
+      const callCountAfterFirst = query.mock.calls.length;
+      const res2 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
+      expect(res2.status).toBe(200);
+      expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(query.mock.calls.length).toBe(callCountAfterFirst);
+
+      // DB failure on a distinct cache key falls back cleanly to plain SPA index.html
+      query.mockRejectedValue(new Error('Neon unavailable'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const fallbackRes = await app.fetch(
+          new Request('https://radar.manbangbang.com/weekly?pack=ai_engineering'),
+          env
+        );
+        expect(fallbackRes.status).toBe(200);
+        expect(await fallbackRes.text()).toBe(SAMPLE_INDEX_HTML);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
+});

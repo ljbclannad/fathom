@@ -1,0 +1,546 @@
+import { toIsoOrNull, type SqlClient } from './db';
+import type { ItemCard, WeeklyTopResponse } from './types';
+
+export const DEFAULT_PUBLIC_BASE_URL = 'https://radar.manbangbang.com';
+export const SITEMAP_MAX_ITEMS = 500;
+export const SITEMAP_MIN_SCORE = 60;
+
+const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+export interface SitemapItemRecord {
+  id: number;
+  updatedAt: string | null;
+  score: number;
+}
+
+export interface ItemSeoInput {
+  id: number;
+  title: string;
+  author?: string | null;
+  canonicalUrl?: string | null;
+  publishedAt?: string | null;
+  sourceName: string | null;
+  titleZh: string | null;
+  titleEn?: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  oneLiner: string | null;
+  highlightsZh?: string[];
+  highlightsEn?: string[];
+  tags?: string[];
+  score: number | null;
+}
+
+export interface HeadMetaTags {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  ogType: 'article' | 'website';
+}
+
+export function stripTrailingSlashes(url: string): string {
+  let result = url.trim();
+  while (result.endsWith('/') && result.length > 1) {
+    result = result.slice(0, -1);
+  }
+  return result;
+}
+
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function escapeXml(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(INVALID_XML_CHARS, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function truncateDescription(raw: string, maxLength = 150): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (!normalized) {
+    return '';
+  }
+  const chars = Array.from(normalized);
+  if (chars.length <= maxLength) {
+    return normalized;
+  }
+  const safeMax = Math.max(2, maxLength);
+  return `${chars.slice(0, safeMax - 1).join('').trimEnd()}…`;
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Serializes a JSON-LD object safely for embedding inside `<script type="application/ld+json">`.
+ * Escapes `<`, `>`, `&`, and line/paragraph separators so `</script>` can never break HTML.
+ */
+export function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function replaceHeadMetaTags(html: string, meta: HeadMetaTags): string {
+  const safeTitle = escapeHtml(meta.title);
+  const safeDescription = escapeHtml(meta.description);
+  const safeUrl = escapeHtml(meta.canonicalUrl);
+  const safeOgType = escapeHtml(meta.ogType);
+
+  let result = html;
+  result = result.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);
+  result = result.replace(
+    /<link\b[^>]*\brel=["']canonical["'][^>]*>/i,
+    () => `<link rel="canonical" href="${safeUrl}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bname=["']description["'][^>]*>/i,
+    () => `<meta name="description" content="${safeDescription}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bproperty=["']og:type["'][^>]*>/i,
+    () => `<meta property="og:type" content="${safeOgType}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bproperty=["']og:url["'][^>]*>/i,
+    () => `<meta property="og:url" content="${safeUrl}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bproperty=["']og:title["'][^>]*>/i,
+    () => `<meta property="og:title" content="${safeTitle}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bproperty=["']og:description["'][^>]*>/i,
+    () => `<meta property="og:description" content="${safeDescription}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bname=["']twitter:title["'][^>]*>/i,
+    () => `<meta name="twitter:title" content="${safeTitle}" />`
+  );
+  result = result.replace(
+    /<meta\b[^>]*\bname=["']twitter:description["'][^>]*>/i,
+    () => `<meta name="twitter:description" content="${safeDescription}" />`
+  );
+
+  return result;
+}
+
+export function injectJsonLdIntoHead(html: string, jsonLd: Record<string, unknown>): string {
+  const scriptTag = `<script type="application/ld+json">${safeJsonLd(jsonLd)}</script>`;
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, () => `    ${scriptTag}\n  </head>`);
+  }
+  return `${scriptTag}\n${html}`;
+}
+
+export function injectSemanticRootHtml(html: string, innerHtml: string): string {
+  if (!innerHtml) {
+    return html;
+  }
+  return html.replace(
+    /<div\s+id=["']root["']\s*><\/div>/i,
+    () => `<div id="root">${innerHtml}</div>`
+  );
+}
+
+// --- Dynamic Sitemap ---
+
+export async function querySitemapItems(
+  sql: SqlClient,
+  limit = SITEMAP_MAX_ITEMS
+): Promise<SitemapItemRecord[]> {
+  const safeLimit = Math.max(1, Math.min(Math.trunc(limit), SITEMAP_MAX_ITEMS));
+  const queryText = `
+    SELECT i.id, COALESCE(i.published_at, i.fetched_at) AS updated_at, COALESCE(a.score, 0) AS score
+    FROM items i
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
+      AND COALESCE(a.score, 0) >= ${SITEMAP_MIN_SCORE}
+    ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+    LIMIT $1
+  `;
+
+  const rows = (await sql.query(queryText, [safeLimit])) as Record<string, unknown>[];
+  return (rows ?? [])
+    .map((row) => ({
+      id: Number(row.id),
+      updatedAt: toIsoOrNull(row.updated_at),
+      score: row.score !== null && row.score !== undefined ? Number(row.score) : 0,
+    }))
+    .filter((entry) => Number.isSafeInteger(entry.id) && entry.id > 0);
+}
+
+function findNewestIsoDate(items: SitemapItemRecord[]): string | null {
+  let latestMs = -Infinity;
+  let latestIso: string | null = null;
+  for (const item of items) {
+    if (!item.updatedAt) continue;
+    const ms = Date.parse(item.updatedAt);
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+      latestIso = new Date(ms).toISOString();
+    }
+  }
+  return latestIso;
+}
+
+function renderUrlEntry(entry: {
+  loc: string;
+  lastmod?: string | null;
+  changefreq: string;
+  priority: string;
+}): string {
+  const lines = ['  <url>', `    <loc>${escapeXml(entry.loc)}</loc>`];
+  if (entry.lastmod) {
+    lines.push(`    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`);
+  }
+  lines.push(`    <changefreq>${escapeXml(entry.changefreq)}</changefreq>`);
+  lines.push(`    <priority>${escapeXml(entry.priority)}</priority>`);
+  lines.push('  </url>');
+  return lines.join('\n');
+}
+
+export function buildSitemapXml(
+  items: SitemapItemRecord[],
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): string {
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const newestIso = findNewestIsoDate(items);
+
+  const entries: string[] = [
+    renderUrlEntry({
+      loc: `${cleanBase}/`,
+      lastmod: newestIso,
+      changefreq: 'hourly',
+      priority: '1.0',
+    }),
+    renderUrlEntry({
+      loc: `${cleanBase}/weekly`,
+      lastmod: newestIso,
+      changefreq: 'daily',
+      priority: '0.9',
+    }),
+    renderUrlEntry({
+      loc: `${cleanBase}/digest`,
+      lastmod: newestIso,
+      changefreq: 'daily',
+      priority: '0.8',
+    }),
+    renderUrlEntry({
+      loc: `${cleanBase}/sources`,
+      changefreq: 'weekly',
+      priority: '0.6',
+    }),
+  ];
+
+  const seenIds = new Set<number>();
+  for (const item of items) {
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 || seenIds.has(item.id)) {
+      continue;
+    }
+    seenIds.add(item.id);
+    const priority = item.score >= 80 ? '0.8' : '0.7';
+    entries.push(
+      renderUrlEntry({
+        loc: `${cleanBase}/items/${item.id}`,
+        lastmod: item.updatedAt,
+        changefreq: 'weekly',
+        priority,
+      })
+    );
+  }
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...entries,
+    '</urlset>',
+    '',
+  ].join('\n');
+}
+
+// --- /items/:id JSON-LD & Semantic Pre-Render ---
+
+export function buildItemJsonLd(
+  item: ItemSeoInput,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): Record<string, unknown> {
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const itemUrl = `${cleanBase}/items/${item.id}`;
+  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开源信号';
+  const rawTitle = item.title.trim();
+  const altTitle =
+    (rawTitle && rawTitle !== headline ? rawTitle : null) ||
+    (item.titleEn?.trim() && item.titleEn.trim() !== headline ? item.titleEn.trim() : null);
+
+  const rawDescription =
+    item.summaryZh?.trim() ||
+    item.oneLiner?.trim() ||
+    item.summaryEn?.trim() ||
+    item.title.trim() ||
+    'Fathom — AI 工程与开源信号雷达';
+  const description = truncateDescription(rawDescription, 150);
+
+  const authorName = item.author?.trim() || item.sourceName?.trim() || 'Fathom';
+  const cleanTags = (item.tags ?? []).map((t) => t.trim()).filter(Boolean);
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'TechArticle',
+    headline,
+    ...(altTitle ? { alternativeHeadline: altTitle } : {}),
+    description,
+    url: itemUrl,
+    mainEntityOfPage: itemUrl,
+    ...(isSafeHttpUrl(item.canonicalUrl) ? { isBasedOn: item.canonicalUrl.trim() } : {}),
+    ...(item.publishedAt ? { datePublished: item.publishedAt } : {}),
+    author: {
+      '@type': 'Person',
+      name: authorName,
+    },
+    publisher: {
+      '@type': 'Organization',
+      name: 'Fathom',
+      url: cleanBase,
+    },
+    ...(cleanTags.length > 0 ? { keywords: cleanTags } : {}),
+  };
+
+  return jsonLd;
+}
+
+export function buildItemSemanticHtml(item: ItemSeoInput): string {
+  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开源信号';
+  const rawTitle = item.title.trim();
+  const secondaryTitle =
+    rawTitle && rawTitle !== headline
+      ? rawTitle
+      : item.titleEn?.trim() && item.titleEn.trim() !== headline
+        ? item.titleEn.trim()
+        : null;
+
+  const metaParts: string[] = ['<a href="/">Fathom AI 工程与开源信号雷达</a>'];
+  if (item.sourceName?.trim()) {
+    metaParts.push(escapeHtml(item.sourceName.trim()));
+  }
+  if (item.score !== null && Number.isFinite(item.score)) {
+    metaParts.push(`AI 评分 ${Math.round(item.score)}/100`);
+  }
+
+  const primarySummary = item.summaryZh?.trim() || item.oneLiner?.trim() || '';
+  const secondarySummary =
+    item.summaryEn?.trim() && item.summaryEn.trim() !== primarySummary
+      ? item.summaryEn.trim()
+      : '';
+
+  const highlightsSource =
+    item.highlightsZh && item.highlightsZh.length > 0
+      ? item.highlightsZh
+      : item.highlightsEn ?? [];
+  const highlights = highlightsSource
+    .map((h) => h.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const blocks: string[] = [
+    `<article style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">`,
+    `  <p>${metaParts.join(' · ')}</p>`,
+    `  <h1>${escapeHtml(headline)}</h1>`,
+  ];
+
+  if (secondaryTitle) {
+    blocks.push(`  <p>${escapeHtml(secondaryTitle)}</p>`);
+  }
+  if (primarySummary) {
+    blocks.push(`  <p>${escapeHtml(primarySummary)}</p>`);
+  }
+  if (secondarySummary) {
+    blocks.push(`  <p>${escapeHtml(secondarySummary)}</p>`);
+  }
+  if (highlights.length > 0) {
+    const listItems = highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join('');
+    blocks.push(`  <ul>${listItems}</ul>`);
+  }
+
+  const footerLinks: string[] = [];
+  if (isSafeHttpUrl(item.canonicalUrl)) {
+    footerLinks.push(
+      `<a href="${escapeHtml(item.canonicalUrl.trim())}" rel="noopener noreferrer">查看原文</a>`
+    );
+  }
+  footerLinks.push(`<a href="/weekly">本周必读 Top 10</a>`);
+  blocks.push(`  <p>${footerLinks.join(' · ')}</p>`);
+  blocks.push(`</article>`);
+
+  return blocks.join('\n');
+}
+
+// --- /weekly SEO Injection (Meta + ItemList JSON-LD + Semantic Pre-Render) ---
+
+export function formatWeeklyDateRange(weekStart: string, weekEnd: string): string {
+  const start = new Date(weekStart);
+  const end = new Date(weekEnd);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return '';
+  }
+  const fmt = (d: Date) =>
+    `${String(d.getUTCMonth() + 1).padStart(2, '0')}.${String(d.getUTCDate()).padStart(2, '0')}`;
+  return `${fmt(start)}–${fmt(end)}`;
+}
+
+function resolveCardHeadline(item: ItemCard): string {
+  return (
+    item.titleZh?.trim() ||
+    item.analysis?.titleZh?.trim() ||
+    item.title.trim() ||
+    `Signal #${item.id}`
+  );
+}
+
+function resolveCardSummary(item: ItemCard): string {
+  return (
+    item.summaryZh?.trim() ||
+    item.analysis?.summaryZh?.trim() ||
+    item.analysis?.oneLiner?.trim() ||
+    item.summaryEn?.trim() ||
+    item.analysis?.summaryEn?.trim() ||
+    item.rawSummary?.trim() ||
+    ''
+  );
+}
+
+export function buildWeeklyJsonLd(
+  weekly: WeeklyTopResponse,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL,
+  description?: string
+): Record<string, unknown> {
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const weeklyUrl = `${cleanBase}/weekly`;
+  const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
+  const listName = dateRange
+    ? `本周 AI & 开源必读 Top ${weekly.items.length || 10}（${dateRange}）`
+    : '本周 AI & 开源必读 Top 10';
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: listName,
+    ...(description ? { description } : {}),
+    url: weeklyUrl,
+    numberOfItems: weekly.items.length,
+    itemListElement: weekly.items.map((item, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: resolveCardHeadline(item),
+      url: `${cleanBase}/items/${item.id}`,
+    })),
+  };
+}
+
+export function buildWeeklySemanticHtml(
+  weekly: WeeklyTopResponse,
+  description: string
+): string {
+  const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
+  const headerParts = ['<a href="/">Fathom AI 工程与开源信号雷达</a>'];
+  if (dateRange) {
+    headerParts.push(escapeHtml(dateRange));
+  }
+  if (weekly.totalSignals > 0) {
+    headerParts.push(`共追踪 ${weekly.totalSignals} 条信号`);
+  }
+
+  const listItems = weekly.items
+    .map((item) => {
+      const title = resolveCardHeadline(item);
+      const summary = truncateDescription(resolveCardSummary(item), 180);
+      const score = item.analysis?.score;
+      const scoreText =
+        typeof score === 'number' && Number.isFinite(score)
+          ? `（AI 评分 ${Math.round(score)}/100）`
+          : '';
+      const summaryHtml = summary ? `<p>${escapeHtml(summary)}</p>` : '';
+      return `    <li><a href="/items/${item.id}">${escapeHtml(title)}</a>${escapeHtml(scoreText)}${summaryHtml}</li>`;
+    })
+    .join('\n');
+
+  const blocks = [
+    `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">`,
+    `  <p>${headerParts.join(' · ')}</p>`,
+    `  <h1>本周 AI &amp; 开源必读 Top 10</h1>`,
+    `  <p>${escapeHtml(description)}</p>`,
+    listItems ? `  <ol>\n${listItems}\n  </ol>` : '',
+    `  <p><a href="/">返回实时信号雷达</a> · <a href="/digest">每日简报</a> · <a href="/sources">信源目录</a></p>`,
+    `</main>`,
+  ].filter(Boolean);
+
+  return blocks.join('\n');
+}
+
+export function injectWeeklySeoHtml(
+  html: string,
+  weekly: WeeklyTopResponse | null,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): string {
+  if (!weekly) {
+    return html;
+  }
+
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const canonicalUrl = `${cleanBase}/weekly`;
+  const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
+  const title = dateRange
+    ? `本周必读 Top 10（${dateRange}）— Fathom AI 工程与开源信号雷达`
+    : '本周必读 Top 10 — Fathom AI 工程与开源信号雷达';
+
+  const topPreview = weekly.items
+    .slice(0, 3)
+    .map((item) => resolveCardHeadline(item))
+    .filter(Boolean)
+    .join('、');
+
+  const rawDescription = topPreview
+    ? `过去 ${weekly.days} 天从 ${weekly.totalSignals} 条 AI 与开源信号中精选 Top ${weekly.items.length}：${topPreview}。`
+    : `过去 ${weekly.days} 天精选 AI 工程、Agent、MCP 与 GitHub 开源高分必读 Top 10 信号汇总。`;
+  const description = truncateDescription(rawDescription, 150);
+
+  let result = replaceHeadMetaTags(html, {
+    title,
+    description,
+    canonicalUrl,
+    ogType: 'website',
+  });
+
+  const jsonLd = buildWeeklyJsonLd(weekly, cleanBase, description);
+  result = injectJsonLdIntoHead(result, jsonLd);
+
+  const semanticHtml = buildWeeklySemanticHtml(weekly, description);
+  result = injectSemanticRootHtml(result, semanticHtml);
+
+  return result;
+}

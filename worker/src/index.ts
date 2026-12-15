@@ -18,7 +18,12 @@ import {
   queryItemForOg,
   resolvePublicBaseUrl,
 } from './og';
-import { digestsRoutes } from './routes/digests';
+import { digestsRoutes, queryWeeklyTop } from './routes/digests';
+import {
+  buildSitemapXml,
+  injectWeeklySeoHtml,
+  querySitemapItems,
+} from './seo';
 import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
 import { itemRoutes } from './routes/items';
@@ -90,8 +95,10 @@ app.use(
   })
 );
 
-// Edge cache for anonymous public GET /api/* routes (strict auth bypass before attachUser)
+// Edge cache for anonymous public GET /api/*, /sitemap.xml, and /weekly routes (strict auth bypass before attachUser)
 app.use('/api/*', edgeCacheMiddleware);
+app.use('/sitemap.xml', edgeCacheMiddleware);
+app.use('/weekly', edgeCacheMiddleware);
 
 // Attach authenticated user context (JWT Bearer) for all /api/* routes
 app.use('/api/*', attachUser);
@@ -148,7 +155,67 @@ app.all('/api/*', (c) =>
   )
 );
 
-// Dynamic per-item Open Graph & Twitter Card injection for GET /items/:id
+// Dynamic edge-cached /sitemap.xml for search crawlers & AI search engines
+app.get('/sitemap.xml', async (c) => {
+  const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+  const sql = getSql(c.env);
+  const items = await querySitemapItems(sql);
+  const xml = buildSitemapXml(items, baseUrl);
+  return new Response(xml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200',
+    },
+  });
+});
+
+// Dynamic Weekly Top 10 SEO HTML (meta + ItemList JSON-LD + semantic pre-render)
+app.get('/weekly', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  let injectedHtml = baseHtml;
+  try {
+    const sql = getSql(c.env);
+    const weekly = await queryWeeklyTop(
+      sql,
+      {
+        days: 7,
+        limit: 10,
+        pack: c.req.query('pack'),
+      },
+      null
+    );
+    const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+    injectedHtml = injectWeeklySeoHtml(baseHtml, weekly, baseUrl);
+  } catch (err) {
+    console.warn('[fathom-worker] Dynamic Weekly SEO lookup failed for /weekly:', err);
+  }
+
+  return new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=300, s-maxage=600',
+    },
+  });
+});
+
+// Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id
 app.get('/items/:id', async (c) => {
   if (!c.env.ASSETS) {
     return c.json(

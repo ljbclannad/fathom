@@ -1,4 +1,12 @@
 User-agent: *
 Allow: /
+Allow: /items/
+Allow: /weekly
+Allow: /digest
+Allow: /sources
+Allow: /api/feed.xml
 Disallow: /api/auth/
+Disallow: /api/library
+Disallow: /library
+
 Sitemap: https://radar.manbangbang.com/sitemap.xml

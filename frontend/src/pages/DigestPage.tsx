@@ -20,6 +20,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
+import { usePageMeta } from '../lib/usePageMeta';
 import { formatDateTime, formatRelativeDate } from '../lib/packs';
 import { cn } from '../lib/utils';
 import type { DigestItem, WebhookItem, WebhookProvider, WebhookTestResult } from '../types';
@@ -55,6 +56,17 @@ const SELECT_CLASS =
 export function DigestPage() {
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  usePageMeta({
+    title:
+      locale === 'zh-CN'
+        ? '每日 AI 信号简报 — Fathom'
+        : 'Daily AI Signal Digest — Fathom',
+    description:
+      locale === 'zh-CN'
+        ? '每日汇总高分 AI 工程、开源项目与技术动态简报，支持飞书、Slack 与 Discord 推送。'
+        : 'Daily curated digest of top-scored AI engineering, open-source releases, and developer signals.',
+    canonicalPath: '/digest',
+  });
   const queryClient = useQueryClient();
 
   // Digest generation controls

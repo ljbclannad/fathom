@@ -38,6 +38,7 @@ import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
 import { useReadState } from '../lib/readState';
+import { truncateMetaDescription, usePageMeta } from '../lib/usePageMeta';
 import {
   buildTranslateUrl,
   formatShortSourceName,
@@ -139,6 +140,38 @@ export function ItemDetailPage() {
     queryKey: ['item', id],
     queryFn: () => api.getItem(id!),
     enabled: Boolean(id),
+  });
+
+  const metaTitle = item
+    ? (() => {
+        const localizedTitle = getLocalizedTitle(item, locale) || item.title;
+        const score = item.analysis?.score;
+        const scorePrefix =
+          typeof score === 'number' && Number.isFinite(score)
+            ? locale === 'zh-CN'
+              ? `[${Math.round(score)}分] `
+              : `[${Math.round(score)}/100] `
+            : '';
+        return `${scorePrefix}${localizedTitle} — Fathom`;
+      })()
+    : locale === 'zh-CN'
+      ? '信号详情 — Fathom'
+      : 'Signal Detail — Fathom';
+
+  const metaDescription = item
+    ? truncateMetaDescription(
+        getLocalizedSummary(item, locale) ||
+          item.analysis?.oneLiner ||
+          item.rawSummary ||
+          item.title,
+        150
+      )
+    : undefined;
+
+  usePageMeta({
+    title: metaTitle,
+    description: metaDescription,
+    canonicalPath: item ? `/items/${item.id}` : id ? `/items/${id}` : '/',
   });
 
   useEffect(() => {

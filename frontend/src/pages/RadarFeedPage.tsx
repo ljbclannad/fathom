@@ -30,6 +30,7 @@ import {
   formatShortDate,
 } from '../lib/packs';
 import { useReadState } from '../lib/readState';
+import { usePageMeta } from '../lib/usePageMeta';
 import {
   extractDisplayDomain,
   formatCompactNumber,
@@ -164,7 +165,18 @@ export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, loginModalOpen } = useAuth();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  usePageMeta({
+    title:
+      locale === 'zh-CN'
+        ? 'Fathom — AI 工程与开源信号雷达 · 双语验货与精选 RSS'
+        : 'Fathom — AI Engineering & Open-Source Signal Radar',
+    description:
+      locale === 'zh-CN'
+        ? '免费开源的 AI 工程与开发者信号雷达：每 30 分钟追踪 50+ GitHub、HN 与 AI 实验室信源，AI 评分去水，提供中英双语大白话摘要与精选 RSS 订阅。'
+        : 'Open-source AI engineering and developer signal radar tracking 50+ GitHub, HN, and AI lab sources with AI scoring, bilingual summaries, and curated RSS.',
+    canonicalPath: '/',
+  });
   const { localReadIds, isItemRead, markItemRead, clearLocalRead } = useReadState();
   const queryClient = useQueryClient();
   const {

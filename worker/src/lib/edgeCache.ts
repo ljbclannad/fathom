@@ -61,6 +61,12 @@ export function resolveCachePolicy(pathname: string): EdgeCachePolicy | null {
   if (path === '/api/feed.xml') {
     return { maxAge: 300, sMaxAge: 300, swr: 600 };
   }
+  if (path === '/sitemap.xml') {
+    return { maxAge: 600, sMaxAge: 3600, swr: 7200 };
+  }
+  if (path === '/weekly') {
+    return { maxAge: 300, sMaxAge: 600, swr: 600 };
+  }
 
   return null;
 }

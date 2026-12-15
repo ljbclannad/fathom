@@ -5,6 +5,7 @@ import { Download, ExternalLink, Loader2, LogIn, Search } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
+import { usePageMeta } from '../lib/usePageMeta';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
 import { getLocalizedSummary, getLocalizedTitle } from '../lib/signals';
 import { cn } from '../lib/utils';
@@ -31,6 +32,18 @@ const SELECT_CLASS =
 export function LibraryPage() {
   const { isAuthenticated, checking, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  usePageMeta({
+    title:
+      locale === 'zh-CN'
+        ? '我的收藏库 — Fathom'
+        : 'My Signal Library — Fathom',
+    description:
+      locale === 'zh-CN'
+        ? '管理个人收藏的 AI 工程信号、笔记与 Markdown 导出。'
+        : 'Manage your bookmarked AI engineering signals, personal notes, and Markdown exports.',
+    canonicalPath: '/library',
+    robots: 'noindex, nofollow',
+  });
   const [pack, setPack] = useState('all');
   const [search, setSearch] = useState('');
   const [exporting, setExporting] = useState(false);

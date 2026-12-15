@@ -1,39 +1,35 @@
-import type { SqlClient } from './db';
+import { asJson, toIsoOrNull, type SqlClient } from './db';
+import {
+  buildItemJsonLd,
+  buildItemSemanticHtml,
+  DEFAULT_PUBLIC_BASE_URL,
+  escapeHtml,
+  injectJsonLdIntoHead,
+  injectSemanticRootHtml,
+  replaceHeadMetaTags,
+  stripTrailingSlashes,
+  truncateDescription,
+} from './seo';
 import type { WorkerEnv } from './types';
+
+export { escapeHtml, truncateDescription };
 
 export interface ItemOgRecord {
   id: number;
   title: string;
+  author?: string | null;
+  canonicalUrl?: string | null;
+  publishedAt?: string | null;
   sourceName: string | null;
   titleZh: string | null;
+  titleEn?: string | null;
   summaryZh: string | null;
   summaryEn: string | null;
   oneLiner: string | null;
+  highlightsZh?: string[];
+  highlightsEn?: string[];
+  tags?: string[];
   score: number | null;
-}
-
-const DEFAULT_PUBLIC_BASE_URL = 'https://radar.manbangbang.com';
-
-export function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-export function truncateDescription(raw: string, maxLength = 150): string {
-  const normalized = raw.replace(/\s+/g, ' ').trim();
-  if (!normalized) {
-    return '';
-  }
-  const chars = Array.from(normalized);
-  if (chars.length <= maxLength) {
-    return normalized;
-  }
-  const safeMax = Math.max(2, maxLength);
-  return `${chars.slice(0, safeMax - 1).join('').trimEnd()}…`;
 }
 
 export function parsePositiveItemId(raw: string | null | undefined): number | null {
@@ -44,14 +40,6 @@ export function parsePositiveItemId(raw: string | null | undefined): number | nu
   }
   const parsed = Number(trimmed);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function stripTrailingSlashes(url: string): string {
-  let result = url.trim();
-  while (result.endsWith('/') && result.length > 1) {
-    result = result.slice(0, -1);
-  }
-  return result;
 }
 
 export function resolvePublicBaseUrl(env: WorkerEnv, reqUrl: string): string {
@@ -72,6 +60,13 @@ function normalizeNullableText(raw: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function parseStringArray(raw: unknown): string[] {
+  return asJson<unknown[]>(raw, [])
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 export async function queryItemForOg(
   sql: SqlClient,
   itemId: number
@@ -80,11 +75,18 @@ export async function queryItemForOg(
     SELECT
       i.id,
       i.title,
+      i.author,
+      i.canonical_url,
+      COALESCE(i.published_at, i.fetched_at) AS published_at,
       s.name AS source_name,
       a.title_zh,
+      a.title_en,
       a.summary_zh,
       a.summary_en,
       a.one_liner,
+      a.highlights_zh_json,
+      a.highlights_en_json,
+      a.tags_json,
       a.score
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
@@ -108,11 +110,18 @@ export async function queryItemForOg(
   return {
     id: Number(row.id),
     title: String(row.title ?? ''),
+    author: normalizeNullableText(row.author),
+    canonicalUrl: normalizeNullableText(row.canonical_url),
+    publishedAt: toIsoOrNull(row.published_at),
     sourceName: normalizeNullableText(row.source_name),
     titleZh: normalizeNullableText(row.title_zh),
+    titleEn: normalizeNullableText(row.title_en),
     summaryZh: normalizeNullableText(row.summary_zh),
     summaryEn: normalizeNullableText(row.summary_en),
     oneLiner: normalizeNullableText(row.one_liner),
+    highlightsZh: parseStringArray(row.highlights_zh_json),
+    highlightsEn: parseStringArray(row.highlights_en_json),
+    tags: parseStringArray(row.tags_json),
     score: parsedScore,
   };
 }
@@ -142,44 +151,18 @@ export function injectItemOgTags(
   const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
   const ogUrl = `${cleanBase}/items/${item.id}`;
 
-  const safeTitle = escapeHtml(ogTitle);
-  const safeDescription = escapeHtml(ogDescription);
-  const safeUrl = escapeHtml(ogUrl);
+  let result = replaceHeadMetaTags(html, {
+    title: ogTitle,
+    description: ogDescription,
+    canonicalUrl: ogUrl,
+    ogType: 'article',
+  });
 
-  let result = html;
-  result = result.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);
-  result = result.replace(
-    /<link\b[^>]*\brel=["']canonical["'][^>]*>/i,
-    () => `<link rel="canonical" href="${safeUrl}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bname=["']description["'][^>]*>/i,
-    () => `<meta name="description" content="${safeDescription}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bproperty=["']og:type["'][^>]*>/i,
-    () => `<meta property="og:type" content="article" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bproperty=["']og:url["'][^>]*>/i,
-    () => `<meta property="og:url" content="${safeUrl}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bproperty=["']og:title["'][^>]*>/i,
-    () => `<meta property="og:title" content="${safeTitle}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bproperty=["']og:description["'][^>]*>/i,
-    () => `<meta property="og:description" content="${safeDescription}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bname=["']twitter:title["'][^>]*>/i,
-    () => `<meta name="twitter:title" content="${safeTitle}" />`
-  );
-  result = result.replace(
-    /<meta\b[^>]*\bname=["']twitter:description["'][^>]*>/i,
-    () => `<meta name="twitter:description" content="${safeDescription}" />`
-  );
+  const jsonLd = buildItemJsonLd(item, cleanBase);
+  result = injectJsonLdIntoHead(result, jsonLd);
+
+  const semanticHtml = buildItemSemanticHtml(item);
+  result = injectSemanticRootHtml(result, semanticHtml);
 
   return result;
 }
