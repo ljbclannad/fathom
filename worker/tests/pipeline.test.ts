@@ -9,6 +9,7 @@ import {
   parseFeedXml,
   parseOpml,
   probeRssFeed,
+  stripHtmlTags,
   validateSafeHttpUrl,
 } from '../src/collectors/rss';
 import { parseDailyPapersResponse } from '../src/collectors/hfPapers';
@@ -26,11 +27,15 @@ import {
   analyzeItemHeuristically,
   applyNicheDomainCap,
   buildSystemPrompt,
+  computeCalibratedScore,
+  computeTractionBonus,
   extractInformativeSnippet,
+  extractSubscores,
   isFrontierModelLaunch,
   isHandsOnBenchmarkReview,
   isNicheRegionalDomainRepo,
   normalizeAnalysisLanguage,
+  parseLlmVerificationPayload,
 } from '../src/analyzer/verifier';
 import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
 
@@ -785,6 +790,34 @@ describe('Short-RSS enrichment & frontier model / benchmark scoring safeguards',
     expect(extractArticleTextFromHtml('{"error":"forbidden"}')).toBe('');
     expect(extractArticleTextFromHtml('Plain text without any markup')).toBe('');
 
+    // Quote-aware HTML stripping handles Tailwind arbitrary selectors ([&>a]:hidden, [&>*:last-child]:mb-0) & JSON data-props containing <code>
+    const tailwindHtml = `<!doctype html>
+      <html>
+        <body>
+          <main class="[&>a]:hidden">
+            <div class="prose [&>*:last-child]:mb-0" data-props='{"toc":[{"label":"1. SIMD (<code>bitcannon</code>)","children":[]}]}'>
+              <p>Back to Articles</p>
+              <h1>tokenizers v1.0.0: Faster. Correct. Everywhere.</h1>
+              <p>Up to 50&times; faster &amp; &quot;drop-in&quot; compatible &nbsp; today&#39;s release.</p>
+            </div>
+          </main>
+        </body>
+      </html>`;
+    const stripped = stripHtmlTags(tailwindHtml);
+    expect(stripped).toContain('tokenizers v1.0.0: Faster. Correct. Everywhere.');
+    expect(stripped).not.toContain('a]:hidden');
+    expect(stripped).not.toContain(':last-child]:mb-0');
+    expect(stripped).not.toContain('bitcannon');
+    expect(stripped).not.toContain('">');
+    expect(stripped).toContain('"drop-in"');
+    expect(stripped).toContain("today's release.");
+
+    const extractedTailwind = extractArticleTextFromHtml(tailwindHtml);
+    expect(extractedTailwind).toContain('tokenizers v1.0.0');
+    expect(extractedTailwind).not.toContain('a]:hidden');
+    expect(extractedTailwind).not.toContain(':last-child]:mb-0');
+    expect(extractedTailwind).not.toContain('bitcannon');
+
     // Verify enrichShortSignals caps at MAX_ENRICHMENTS_PER_FEED and fails silently on errors
     let fetchCalls = 0;
     const shortSignals = Array.from({ length: 7 }, (_, i) => ({
@@ -1143,5 +1176,249 @@ describe('Short-RSS enrichment & frontier model / benchmark scoring safeguards',
       score: 88,
       verdict: 'must_read',
     });
+  });
+
+  it('synthesizes 4-subscore weighted score + objective traction with Java parity and preserves all guardrails', () => {
+    const prompt = buildSystemPrompt();
+    expect(prompt).toContain('subscores');
+    expect(prompt).toContain('technical_depth');
+    expect(prompt).toContain('practical_utility');
+    expect(prompt).toContain('audience_breadth');
+    expect(prompt).toContain('source_authority');
+    expect(prompt).toContain('8/8/8/8');
+    expect(prompt).not.toContain('84');
+    expect(prompt).not.toContain('68');
+
+    const massiveRepo = {
+      id: 1001,
+      canonicalUrl: 'https://github.com/open-design/open-design',
+      contentType: 'repo',
+      provenance: 'github_radar',
+      title: 'open-design/open-design',
+      author: 'open-design',
+      rawSummary: 'Open design engine',
+      rawContent: 'Open design engine',
+      metadata: { stars: 112_000 },
+    };
+    const tinyRepo = {
+      id: 1002,
+      canonicalUrl: 'https://github.com/indie/gmc',
+      contentType: 'repo',
+      provenance: 'github_radar',
+      title: 'indie/gmc',
+      author: 'indie',
+      rawSummary: 'Small git script',
+      rawContent: 'Small git script',
+      metadata: { stars: 27 },
+    };
+
+    const identicalSubscores = {
+      technicalDepth: 9,
+      practicalUtility: 8,
+      audienceBreadth: 9,
+      sourceAuthority: 8,
+    };
+
+    const massiveCal = computeCalibratedScore(massiveRepo, identicalSubscores, 84, 'must_read');
+    const tinyCal = computeCalibratedScore(tinyRepo, identicalSubscores, 84, 'must_read');
+
+    expect(massiveCal).toEqual({
+      score: 88,
+      verdict: 'must_read',
+      tractionBonus: 10,
+      usedSubscores: true,
+    });
+    expect(tinyCal).toEqual({
+      score: 81,
+      verdict: 'must_read',
+      tractionBonus: 3,
+      usedSubscores: true,
+    });
+    expect(massiveCal.score - tinyCal.score).toBe(7);
+
+    // Star & HN point traction curves
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { stars: 300 } })).toBe(5);
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { stars: 1200 } })).toBe(6);
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { stars: 10_000 } })).toBe(8);
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { stars: 50_000 } })).toBe(9);
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { hn_points: 20 } })).toBe(5);
+    expect(computeTractionBonus({ ...tinyRepo, metadata: { points: 100 } })).toBe(7);
+
+    // Provenance baselines when stars === 0 && points === 0
+    const labBlog = {
+      id: 1003,
+      canonicalUrl: 'https://www.anthropic.com/engineering/effective-context-engineering',
+      contentType: 'article',
+      provenance: 'lab_blog',
+      title: 'Effective Context Engineering for AI Agents',
+      author: 'Anthropic',
+      rawSummary: 'Production context engineering patterns.',
+      rawContent: 'Production context engineering patterns.',
+      metadata: {},
+    };
+    expect(computeTractionBonus(labBlog)).toBe(7);
+    const labCal = computeCalibratedScore(
+      labBlog,
+      { technicalDepth: 9, practicalUtility: 9, audienceBreadth: 9, sourceAuthority: 10 },
+      84,
+      'must_read'
+    );
+    expect(labCal.score).toBe(89);
+    expect(labCal.verdict).toBe('must_read');
+
+    expect(
+      computeTractionBonus({
+        ...labBlog,
+        canonicalUrl: 'https://simonwillison.net/2026/Dec/15/context-notes/',
+        provenance: 'engineering_blog',
+        author: 'Simon Willison',
+      })
+    ).toBe(5);
+    expect(
+      computeTractionBonus({
+        ...labBlog,
+        canonicalUrl: 'https://random-notes.example/post',
+        provenance: 'community',
+        author: 'Jane',
+      })
+    ).toBe(3);
+
+    // Skip verdict never rises above 54
+    const skipCal = computeCalibratedScore(
+      massiveRepo,
+      { technicalDepth: 8, practicalUtility: 8, audienceBreadth: 8, sourceAuthority: 8 },
+      84,
+      'skip'
+    );
+    expect(skipCal.score).toBeLessThanOrEqual(54);
+    expect(skipCal.verdict).toBe('skip');
+
+    // Supports both nested subscores and flat keys
+    expect(
+      extractSubscores({
+        subscores: {
+          technical_depth: 9,
+          practical_utility: 8,
+          audience_breadth: 9,
+          source_authority: 8,
+        },
+      })
+    ).toEqual(identicalSubscores);
+    expect(
+      extractSubscores({
+        technical_depth: 8,
+        practical_utility: 8,
+        audience_breadth: 8,
+        source_authority: 7,
+      })
+    ).toEqual({
+      technicalDepth: 8,
+      practicalUtility: 8,
+      audienceBreadth: 8,
+      sourceAuthority: 7,
+    });
+
+    const cleanSec = scanSkillSecurity(null, '', false);
+
+    // Nested payload on 112k-star repo -> 88 / must_read
+    const nestedRes = parseLlmVerificationPayload(
+      massiveRepo,
+      cleanSec,
+      {
+        title_zh: '开源设计引擎 open-design',
+        summary_zh: '高热度开源设计引擎。',
+        verdict: 'must_read',
+        score: 84,
+        subscores: {
+          technical_depth: 9,
+          practical_utility: 8,
+          audience_breadth: 9,
+          source_authority: 8,
+        },
+        tags: ['design', 'oss'],
+      },
+      'deepseek-chat'
+    );
+    expect(nestedRes.score).toBe(88);
+    expect(nestedRes.verdict).toBe('must_read');
+
+    // Flat payload on 27-star repo -> 74 / skim
+    const flatRes = parseLlmVerificationPayload(
+      tinyRepo,
+      cleanSec,
+      {
+        title_zh: '轻量脚本 gmc',
+        summary_zh: '早期个人脚本工具。',
+        verdict: 'must_read',
+        score: 84,
+        technical_depth: 8,
+        practical_utility: 8,
+        audience_breadth: 8,
+        source_authority: 7,
+        tags: ['cli'],
+      },
+      'deepseek-chat'
+    );
+    expect(flatRes.score).toBe(74);
+    expect(flatRes.verdict).toBe('skim');
+
+    // Frontier launch floor (>= 86 & must_read) & niche regional cap (<= 72 & skim) preserved after synthesis
+    const frontierRes = parseLlmVerificationPayload(
+      {
+        id: 1004,
+        canonicalUrl: 'https://openai.com/index/introducing-gpt-6-5/',
+        contentType: 'article',
+        provenance: 'official',
+        title: 'Introducing GPT-6.5',
+        author: 'OpenAI',
+        rawSummary: 'Flagship model launch.',
+        rawContent: 'Flagship model launch.',
+        metadata: {},
+      },
+      cleanSec,
+      {
+        title_zh: 'OpenAI 发布 GPT-6.5',
+        summary_zh: '旗舰模型发布。',
+        verdict: 'skim',
+        subscores: {
+          technical_depth: 5,
+          practical_utility: 5,
+          audience_breadth: 5,
+          source_authority: 8,
+        },
+      },
+      'deepseek-chat'
+    );
+    expect(frontierRes.score).toBeGreaterThanOrEqual(86);
+    expect(frontierRes.verdict).toBe('must_read');
+
+    const nicheRes = parseLlmVerificationPayload(
+      {
+        id: 1005,
+        canonicalUrl: 'https://github.com/CoyStan/lean-mexican-law',
+        contentType: 'skill',
+        provenance: 'github_radar',
+        title: 'CoyStan/lean-mexican-law — Machine-checked Mexican federal & state law in Lean 4',
+        author: 'CoyStan',
+        rawSummary: '824 Mexican statutes in Lean 4.',
+        rawContent: '824 Mexican statutes in Lean 4.',
+        metadata: { stars: 1500, topics: ['mexican-law', 'legal-tech'] },
+      },
+      cleanSec,
+      {
+        title_zh: 'Lean 4 墨西哥法律库',
+        summary_zh: '验证墨西哥法律。',
+        verdict: 'must_read',
+        subscores: {
+          technical_depth: 9,
+          practical_utility: 8,
+          audience_breadth: 9,
+          source_authority: 8,
+        },
+      },
+      'deepseek-chat'
+    );
+    expect(nicheRes.score).toBe(70);
+    expect(nicheRes.verdict).toBe('skim');
   });
 });

@@ -762,6 +762,75 @@ class FathomQueryServiceAndAuthTest {
         assertThat(detail.analysis().highlightsZh()).containsExactly("支持自动证明策略", "集成 CI 回归校验");
     }
 
+    @Test
+    void breaksEqualScoreTiesByResonanceThenTractionRankThenPublishedAt() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity src = new SourceEntity();
+        src.setId(1L);
+        src.setPackCode("ai_agent");
+        src.setName("GitHub Radar");
+
+        OffsetDateTime base = OffsetDateTime.parse("2026-12-16T12:00:00Z");
+
+        // All 4 items have identical score 84, but tiny 27-star script is the NEWEST!
+        // Traction tie-breaker MUST order: 112k stars > 60k stars > 400 HN pts (8000 rank) > 27 stars
+        ItemEntity tinyNew = new ItemEntity();
+        tinyNew.setId(601L);
+        tinyNew.setSourceId(1L);
+        tinyNew.setTitle("gmc (27 stars, newest)");
+        tinyNew.setCanonicalUrl("https://github.com/indie/gmc");
+        tinyNew.setMetadataJson(java.util.Map.of("stars", 27));
+        tinyNew.setPublishedAt(base);
+        tinyNew.setFetchedAt(base);
+
+        ItemEntity massiveOlder = new ItemEntity();
+        massiveOlder.setId(602L);
+        massiveOlder.setSourceId(1L);
+        massiveOlder.setTitle("open-design (112k stars, older)");
+        massiveOlder.setCanonicalUrl("https://github.com/open-design/open-design");
+        massiveOlder.setMetadataJson(java.util.Map.of("stars", 112_000));
+        massiveOlder.setPublishedAt(base.minusHours(8));
+        massiveOlder.setFetchedAt(base.minusHours(8));
+
+        ItemEntity bigOlder = new ItemEntity();
+        bigOlder.setId(603L);
+        bigOlder.setSourceId(1L);
+        bigOlder.setTitle("Multica (60k stars, older)");
+        bigOlder.setCanonicalUrl("https://github.com/multica/multica");
+        bigOlder.setMetadataJson(java.util.Map.of("stars", 60_000));
+        bigOlder.setPublishedAt(base.minusHours(4));
+        bigOlder.setFetchedAt(base.minusHours(4));
+
+        ItemEntity hnMid = new ItemEntity();
+        hnMid.setId(604L);
+        hnMid.setSourceId(1L);
+        hnMid.setTitle("HN Story (400 pts -> tractionRank 8000)");
+        hnMid.setCanonicalUrl("https://example.dev/hn-story");
+        hnMid.setMetadataJson(java.util.Map.of("hn_points", 400));
+        hnMid.setPublishedAt(base.minusHours(6));
+        hnMid.setFetchedAt(base.minusHours(6));
+
+        List<ItemAnalysisEntity> analyses = List.of(601L, 602L, 603L, 604L).stream().map(itemId -> {
+            ItemAnalysisEntity a = new ItemAnalysisEntity();
+            a.setItemId(itemId);
+            a.setVerdict("must_read");
+            a.setScore(84);
+            return a;
+        }).toList();
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(src));
+        when(itemMapper.selectList(any())).thenReturn(List.of(tinyNew, bigOlder, hnMid, massiveOlder));
+        when(analysisMapper.selectList(any())).thenReturn(analyses);
+
+        List<ItemCardDto> feed = service.listFeed(null, null, null, null, null, null, null, null, 20, null, "score");
+        assertThat(feed).extracting(ItemCardDto::id).containsExactly(602L, 603L, 604L, 601L);
+
+        // Weekly top uses the exact same tie-breaker
+        var weekly = service.getWeeklyTop(7, 10, null, null);
+        assertThat(weekly.items()).extracting(ItemCardDto::id).containsExactly(602L, 603L, 604L, 601L);
+    }
+
     private MockHttpServletResponse runFilter(AdminAuthFilter filter, String method, String path, String bearerToken) throws Exception {
         MockHttpServletRequest req = new MockHttpServletRequest(method, path);
         if (bearerToken != null) {

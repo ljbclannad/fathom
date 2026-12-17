@@ -14,7 +14,7 @@ import type {
   WeeklyPackCount,
   WeeklyTopResponse,
 } from '../types';
-import { mapItemCard } from './items';
+import { mapItemCard, TRACTION_RANK_SQL } from './items';
 
 export const DEFAULT_WEEKLY_DAYS = 7;
 export const MIN_WEEKLY_DAYS = 1;
@@ -220,7 +220,7 @@ export async function queryWeeklyTop(
     WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
       AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
       ${candidatePackClause}
-    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+    ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
     LIMIT ${candidateLimitParam}
   `;
 

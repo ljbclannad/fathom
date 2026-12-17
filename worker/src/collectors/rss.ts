@@ -50,7 +50,66 @@ export const MAX_ENRICHMENTS_PER_FEED = 5;
 export const MAX_ENRICHED_CONTENT_CHARS = 6_000;
 const ENRICH_TIMEOUT_MS = 5_500;
 const MAX_ENRICH_HTML_BYTES = 512 * 1024;
-const HTML_TAG_DETECT_REGEX = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?\/?>/;
+const HTML_TAG_DETECT_REGEX = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?\/?>/;
+
+function findHtmlTagEnd(html: string, startIdx: number, maxLen = 16_384): number {
+  const limit = Math.min(html.length, startIdx + maxLen);
+  let quote: '"' | "'" | null = null;
+  for (let i = startIdx + 1; i < limit; i++) {
+    const ch = html[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function removeHtmlTagsQuoteAware(input: string, replacement = ' '): string {
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const lt = input.indexOf('<', i);
+    if (lt === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, lt);
+    if (input.startsWith('<!--', lt)) {
+      const commentEnd = input.indexOf('-->', lt + 4);
+      if (commentEnd !== -1) {
+        out += replacement;
+        i = commentEnd + 3;
+        continue;
+      }
+    }
+    const next = lt + 1 < len ? input[lt + 1] : '';
+    const isTagStart =
+      (next >= 'a' && next <= 'z') ||
+      (next >= 'A' && next <= 'Z') ||
+      next === '/' ||
+      next === '!';
+    if (isTagStart) {
+      const end = findHtmlTagEnd(input, lt);
+      if (end !== -1) {
+        out += replacement;
+        i = end + 1;
+        continue;
+      }
+    }
+    out += '<';
+    i = lt + 1;
+  }
+  return out;
+}
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -130,11 +189,10 @@ function decodeHtmlEntities(input: string): string {
 export function stripHtmlTags(html: string | null | undefined): string {
   if (!html) return '';
   const withoutScripts = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
-  const withoutTags = withoutScripts
-    .replace(/<\/?(?:p|div|br|li|h[1-6]|blockquote|tr|td|th|pre|hr)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style>/gi, ' ');
+  const withoutTags = removeHtmlTagsQuoteAware(withoutScripts, ' ');
   return decodeHtmlEntities(withoutTags).replace(/\s+/g, ' ').trim();
 }
 
@@ -461,7 +519,7 @@ function extractMetaDescriptionsFromHtml(html: string): string {
 function stripNoisyHtmlBlocks(html: string): string {
   let cleaned = html.replace(/<!--[\s\S]*?-->/g, ' ');
   const noisyBlockRegex =
-    /<(script|style|noscript|nav|header|footer|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi;
+    /<(script|style|noscript|nav|header|footer|svg|template)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1>/gi;
   for (let pass = 0; pass < 3; pass++) {
     const next = cleaned.replace(noisyBlockRegex, ' ');
     if (next === cleaned) break;
@@ -471,7 +529,10 @@ function stripNoisyHtmlBlocks(html: string): string {
 }
 
 function longestTagBlockText(html: string, tagName: 'article' | 'main'): string {
-  const regex = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'gi');
+  const regex = new RegExp(
+    `<${tagName}\\b(?:[^>"']|"[^"]*"|'[^']*')*>([\\s\\S]*?)<\\/${tagName}>`,
+    'gi'
+  );
   let best = '';
   let match: RegExpExecArray | null;
   while ((match = regex.exec(html)) !== null) {
@@ -484,7 +545,7 @@ function longestTagBlockText(html: string, tagName: 'article' | 'main'): string 
 }
 
 function extractParagraphsText(html: string): string {
-  const regex = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+  const regex = /<p\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/p>/gi;
   const parts: string[] = [];
   let match: RegExpExecArray | null;
   while ((match = regex.exec(html)) !== null) {

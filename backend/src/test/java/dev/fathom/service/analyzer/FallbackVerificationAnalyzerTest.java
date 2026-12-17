@@ -647,4 +647,201 @@ class FallbackVerificationAnalyzerTest {
         assertThat(VerificationAnalyzer.applyNicheDomainCap(frontierLaunch, 88, "must_read", List.of("model-launch")))
                 .isEqualTo(new VerificationAnalyzer.ScoreVerdict(88, "must_read"));
     }
+
+    @Test
+    void synthesizes4SubscoresWithObjectiveTractionDifferentiatingStarTiersAndLabProvenance() throws Exception {
+        VerificationAnalyzer analyzer = createFallbackAnalyzer();
+        String prompt = analyzer.buildSystemPrompt();
+        assertThat(prompt)
+                .contains("subscores")
+                .contains("technical_depth")
+                .contains("practical_utility")
+                .contains("audience_breadth")
+                .contains("source_authority")
+                .contains("8/8/8/8")
+                .doesNotContain("84")
+                .doesNotContain("68");
+
+        // 1) Identical strong subscores (9, 8, 9, 8) -> aiBase = 27 + 20 + 22.5 + 8 = 77.5
+        //    - 112k-star broad tool: tractionBonus = 10 -> round(87.5) = 88 (must_read)
+        //    - 60k-star tool: tractionBonus = 10 -> 88
+        //    - 50k-star tool: tractionBonus = 9 -> round(86.5) = 87
+        //    - 1,200-star tool: tractionBonus = 6 -> round(83.5) = 84
+        //    - 300-star tool: tractionBonus = 5 -> round(82.5) = 83
+        //    - 27-star indie script: tractionBonus = 3 -> round(80.5) = 81 (7 pts lower than 112k-star tool!)
+        ItemEntity massiveRepo = new ItemEntity();
+        massiveRepo.setId(1001L);
+        massiveRepo.setCanonicalUrl("https://github.com/open-design/open-design");
+        massiveRepo.setContentType("repo");
+        massiveRepo.setProvenance("github_radar");
+        massiveRepo.setTitle("open-design/open-design");
+        massiveRepo.setMetadataJson(Map.of("stars", 112_000));
+
+        ItemEntity tinyRepo = new ItemEntity();
+        tinyRepo.setId(1002L);
+        tinyRepo.setCanonicalUrl("https://github.com/indie/gmc");
+        tinyRepo.setContentType("repo");
+        tinyRepo.setProvenance("github_radar");
+        tinyRepo.setTitle("indie/gmc");
+        tinyRepo.setMetadataJson(Map.of("stars", 27));
+
+        VerificationAnalyzer.ScoreSubscores identicalSubscores =
+                new VerificationAnalyzer.ScoreSubscores(9, 8, 9, 8);
+        var massiveCal = VerificationAnalyzer.computeCalibratedScore(massiveRepo, identicalSubscores, 84, "must_read");
+        var tinyCal = VerificationAnalyzer.computeCalibratedScore(tinyRepo, identicalSubscores, 84, "must_read");
+
+        assertThat(massiveCal.usedSubscores()).isTrue();
+        assertThat(massiveCal.tractionBonus()).isEqualTo(10);
+        assertThat(massiveCal.score()).isBetween(88, 94).isEqualTo(88);
+        assertThat(massiveCal.verdict()).isEqualTo("must_read");
+
+        assertThat(tinyCal.usedSubscores()).isTrue();
+        assertThat(tinyCal.tractionBonus()).isEqualTo(3);
+        assertThat(tinyCal.score()).isBetween(76, 82).isEqualTo(81);
+        assertThat(massiveCal.score() - tinyCal.score()).isEqualTo(7);
+
+        // 2) Star curve & HN points curve spot checks
+        ItemEntity repo300 = new ItemEntity();
+        repo300.setMetadataJson(Map.of("stars", 300));
+        ItemEntity repo1200 = new ItemEntity();
+        repo1200.setMetadataJson(Map.of("stars", 1200));
+        ItemEntity repo10k = new ItemEntity();
+        repo10k.setMetadataJson(Map.of("stars", 10_000));
+        ItemEntity repo50k = new ItemEntity();
+        repo50k.setMetadataJson(Map.of("stars", 50_000));
+        assertThat(VerificationAnalyzer.computeTractionBonus(repo300)).isEqualTo(5);
+        assertThat(VerificationAnalyzer.computeTractionBonus(repo1200)).isEqualTo(6);
+        assertThat(VerificationAnalyzer.computeTractionBonus(repo10k)).isEqualTo(8);
+        assertThat(VerificationAnalyzer.computeTractionBonus(repo50k)).isEqualTo(9);
+
+        ItemEntity hn20 = new ItemEntity();
+        hn20.setMetadataJson(Map.of("hn_points", 20));
+        ItemEntity hn100 = new ItemEntity();
+        hn100.setMetadataJson(Map.of("points", 100));
+        assertThat(VerificationAnalyzer.computeTractionBonus(hn20)).isEqualTo(5);
+        assertThat(VerificationAnalyzer.computeTractionBonus(hn100)).isEqualTo(7);
+
+        // 3) First-party AI lab blog with 0 GitHub stars gets provenance baseline 7 and scores 85-94
+        ItemEntity labBlog = new ItemEntity();
+        labBlog.setId(1003L);
+        labBlog.setCanonicalUrl("https://www.anthropic.com/engineering/effective-context-engineering");
+        labBlog.setContentType("article");
+        labBlog.setProvenance("lab_blog");
+        labBlog.setTitle("Effective Context Engineering for AI Agents");
+        labBlog.setAuthor("Anthropic");
+        labBlog.setMetadataJson(Map.of());
+
+        assertThat(VerificationAnalyzer.computeTractionBonus(labBlog)).isEqualTo(7);
+        var labCal = VerificationAnalyzer.computeCalibratedScore(
+                labBlog, new VerificationAnalyzer.ScoreSubscores(9, 9, 9, 10), 84, "must_read"
+        );
+        assertThat(labCal.score()).isBetween(85, 94).isEqualTo(89);
+        assertThat(labCal.verdict()).isEqualTo("must_read");
+
+        // Technical essay / HF paper with 0 stars/points gets baseline 5; unknown community link gets 3
+        ItemEntity essay = new ItemEntity();
+        essay.setCanonicalUrl("https://simonwillison.net/2026/Dec/15/context-notes/");
+        essay.setProvenance("engineering_blog");
+        essay.setAuthor("Simon Willison");
+        essay.setMetadataJson(Map.of());
+        assertThat(VerificationAnalyzer.computeTractionBonus(essay)).isEqualTo(5);
+
+        ItemEntity indieUnknown = new ItemEntity();
+        indieUnknown.setCanonicalUrl("https://random-notes.example/post");
+        indieUnknown.setProvenance("community");
+        indieUnknown.setMetadataJson(Map.of());
+        assertThat(VerificationAnalyzer.computeTractionBonus(indieUnknown)).isEqualTo(3);
+
+        // 4) Explicit skip verdict caps score <= 54 even if subscores were inflated
+        var skipCal = VerificationAnalyzer.computeCalibratedScore(
+                massiveRepo, new VerificationAnalyzer.ScoreSubscores(8, 8, 8, 8), 84, "skip"
+        );
+        assertThat(skipCal.score()).isLessThanOrEqualTo(54);
+        assertThat(skipCal.verdict()).isEqualTo("skip");
+
+        // 5) End-to-end LLM JSON parsing: supports BOTH nested subscores and flat keys + preserves all guardrails
+        ObjectMapper mapper = new ObjectMapper();
+        var cleanSec = new SkillSecurityScanner().scan(null, "", false);
+
+        // 5a) Nested subscores on 112k-star repo -> 88 / must_read
+        var nestedNode = mapper.readTree("""
+                {
+                  "title_zh": "开源设计引擎 open-design",
+                  "title_en": "open-design: Open Design Engine",
+                  "summary_zh": "高热度开源设计系统引擎。",
+                  "summary_en": "High-traction open design engine.",
+                  "highlights_zh": ["架构完整"],
+                  "highlights_en": ["Clean architecture"],
+                  "verdict": "must_read",
+                  "score": 84,
+                  "subscores": {
+                    "technical_depth": 9,
+                    "practical_utility": 8,
+                    "audience_breadth": 9,
+                    "source_authority": 8
+                  },
+                  "fit_scenarios": "前端与工具开发者",
+                  "tags": ["design", "oss"]
+                }
+                """);
+        ItemAnalysisEntity nestedResult = analyzer.parseLlmResponse(massiveRepo, cleanSec, nestedNode, "deepseek-chat");
+        assertThat(nestedResult.getScore()).isEqualTo(88);
+        assertThat(nestedResult.getVerdict()).isEqualTo("must_read");
+
+        // 5b) Flat subscore keys on 27-star repo -> 74 / skim
+        var flatNode = mapper.readTree("""
+                {
+                  "title_zh": "轻量脚本 gmc",
+                  "title_en": "gmc: Small Git Helper Script",
+                  "summary_zh": "早期个人脚本工具。",
+                  "summary_en": "Early indie git helper script.",
+                  "verdict": "must_read",
+                  "score": 84,
+                  "technical_depth": 8,
+                  "practical_utility": 8,
+                  "audience_breadth": 8,
+                  "source_authority": 7,
+                  "fit_scenarios": "个人开发者",
+                  "tags": ["cli"]
+                }
+                """);
+        ItemAnalysisEntity flatResult = analyzer.parseLlmResponse(tinyRepo, cleanSec, flatNode, "deepseek-chat");
+        assertThat(flatResult.getScore()).isEqualTo(74);
+        assertThat(flatResult.getVerdict()).isEqualTo("skim");
+
+        // 5c) Frontier model launch floor (>= 86 & must_read) still enforced after synthesis
+        ItemEntity frontierLaunch = new ItemEntity();
+        frontierLaunch.setId(1004L);
+        frontierLaunch.setCanonicalUrl("https://openai.com/index/introducing-gpt-6-5/");
+        frontierLaunch.setContentType("article");
+        frontierLaunch.setProvenance("official");
+        frontierLaunch.setTitle("Introducing GPT-6.5");
+        frontierLaunch.setRawSummary("Flagship model release.");
+        frontierLaunch.setRawContent("Flagship model release.");
+        frontierLaunch.setMetadataJson(Map.of());
+        var lowSubscoreNode = mapper.readTree("""
+                {
+                  "title_zh": "OpenAI 发布 GPT-6.5",
+                  "summary_zh": "旗舰模型发布。",
+                  "verdict": "skim",
+                  "subscores": { "technical_depth": 5, "practical_utility": 5, "audience_breadth": 5, "source_authority": 8 }
+                }
+                """);
+        ItemAnalysisEntity launchRes = analyzer.parseLlmResponse(frontierLaunch, cleanSec, lowSubscoreNode, "deepseek-chat");
+        assertThat(launchRes.getScore()).isGreaterThanOrEqualTo(86);
+        assertThat(launchRes.getVerdict()).isEqualTo("must_read");
+
+        // 5d) Niche regional/legal repo cap (<= 72 & skim) still enforced after synthesis
+        ItemEntity mexicanLaw = new ItemEntity();
+        mexicanLaw.setId(1005L);
+        mexicanLaw.setCanonicalUrl("https://github.com/CoyStan/lean-mexican-law");
+        mexicanLaw.setContentType("skill");
+        mexicanLaw.setProvenance("github_radar");
+        mexicanLaw.setTitle("CoyStan/lean-mexican-law — Machine-checked Mexican federal & state law in Lean 4");
+        mexicanLaw.setRawSummary("824 Mexican statutes in Lean 4 with MCP server.");
+        mexicanLaw.setMetadataJson(Map.of("stars", 1500, "topics", List.of("mexican-law", "legal-tech")));
+        ItemAnalysisEntity nicheRes = analyzer.parseLlmResponse(mexicanLaw, cleanSec, nestedNode, "deepseek-chat");
+        assertThat(nicheRes.getScore()).isLessThanOrEqualTo(72).isEqualTo(70);
+        assertThat(nicheRes.getVerdict()).isEqualTo("skim");
+    }
 }

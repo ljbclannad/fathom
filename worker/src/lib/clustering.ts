@@ -301,9 +301,7 @@ function hasBilingual(card: Pick<ItemCard, 'titleZh' | 'summaryZh'>): boolean {
   return Boolean(card.titleZh && card.titleZh.trim() && card.summaryZh && card.summaryZh.trim());
 }
 
-function extractStars(metadata: Record<string, unknown> | null | undefined): number {
-  if (!metadata) return 0;
-  const raw = 'stars' in metadata ? metadata.stars : metadata.stargazers_count;
+function extractNonNegativeInt(raw: unknown): number {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return Math.max(0, Math.trunc(raw));
   }
@@ -314,6 +312,27 @@ function extractStars(metadata: Record<string, unknown> | null | undefined): num
     }
   }
   return 0;
+}
+
+function extractStars(metadata: Record<string, unknown> | null | undefined): number {
+  if (!metadata) return 0;
+  return Math.max(
+    extractNonNegativeInt(metadata.stars),
+    extractNonNegativeInt(metadata.stargazers_count)
+  );
+}
+
+export function computeTractionRank(
+  metadata: Record<string, unknown> | null | undefined
+): number {
+  if (!metadata) return 0;
+  const stars = extractStars(metadata);
+  const points = Math.max(
+    extractNonNegativeInt(metadata.points),
+    extractNonNegativeInt(metadata.hn_points),
+    extractNonNegativeInt(metadata.upvotes)
+  );
+  return Math.max(stars, points * 20);
 }
 
 function provenanceRank(card: Pick<ItemCard, 'provenance' | 'metadata'>): number {
@@ -669,7 +688,17 @@ export function sortItemCards(cards: ItemCard[], sortMode: 'score' | 'latest'): 
     if (sortMode === 'latest') {
       return tsB - tsA || scoreB - scoreA || b.id - a.id;
     }
-    return scoreB - scoreA || tsB - tsA || b.id - a.id;
+    const resA = typeof a.resonanceCount === 'number' ? a.resonanceCount : 1;
+    const resB = typeof b.resonanceCount === 'number' ? b.resonanceCount : 1;
+    const tractionA = computeTractionRank(a.metadata);
+    const tractionB = computeTractionRank(b.metadata);
+    return (
+      scoreB - scoreA ||
+      resB - resA ||
+      tractionB - tractionA ||
+      tsB - tsA ||
+      b.id - a.id
+    );
   });
   return copy;
 }

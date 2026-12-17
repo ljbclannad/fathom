@@ -202,6 +202,295 @@ function decodeBasicHtmlEntities(text: string): string {
     .replace(/&#39;|&apos;/gi, "'");
 }
 
+const FENCED_CODE_BLOCK_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
+const INLINE_CODE_SPAN_RE = /(`[^`\n]+`)/g;
+const HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?\/?>/g;
+const GITHUB_REPO_FROM_URL_RE = /github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#]|$)/i;
+const VALID_REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const BADGE_IMAGE_URL_RE =
+  /(?:img\.shields\.io|shields\.io\/(?:badge|github)|badge\.svg(?:[?#]|$)|codecov\.io|gstatic\.com\/[^)\s]*boq-sdlc-agents-ui|codewiki\.google|static\.pepy\.tech\/badge|pepy\.tech\/badge|trendshift\.io\/api\/badge|badgen\.net|badge\.fury\.io|coveralls\.io\/repos|sonarcloud\.io\/api\/project_badges|github\.com\/[^/\s]+\/[^/\s]+\/(?:actions\/)?workflows\/[^)\s]+\/badge\.svg)/i;
+const TAILWIND_DEBRIS_RE =
+  /(?:^|\s)[a-zA-Z0-9:*_.\-[\]/#!&@()]*\]:[a-zA-Z0-9_\-[\]/.:#%!]+(?:\s+[a-zA-Z0-9:_\-[\]/.:#%!]+)*["']?\s*>/g;
+const LEAKED_JSON_ATTR_DEBRIS_RE =
+  /(?:[a-zA-Z0-9:*_.\-[\]/#!&@()]*\]:[a-zA-Z0-9_\-[\]/.:#%!]+["']?\s*>\s*)?[a-zA-Z0-9_\s./-]{0,80}<\/[a-zA-Z]+>[^\n]{0,140}","(?:children|isValid)":[\s\S]{0,8000}?\}["']\s*>/g;
+
+export interface MarkdownExcerptContext {
+  repoFullName?: string | null;
+  defaultBranch?: string | null;
+  canonicalUrl?: string | null;
+}
+
+function resolveGitHubRepoContext(
+  context?: MarkdownExcerptContext
+): { repoFullName: string; defaultBranch: string } | null {
+  if (!context) return null;
+  let repo = (context.repoFullName ?? '').trim().replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  if (!VALID_REPO_FULL_NAME_RE.test(repo)) {
+    const urlMatch = context.canonicalUrl ? GITHUB_REPO_FROM_URL_RE.exec(context.canonicalUrl) : null;
+    repo = urlMatch ? urlMatch[1] : '';
+  }
+  if (!repo || !VALID_REPO_FULL_NAME_RE.test(repo)) {
+    return null;
+  }
+  const branch = (context.defaultBranch ?? '').trim() || 'main';
+  return { repoFullName: repo, defaultBranch: branch };
+}
+
+function isRelativeTarget(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('#') || trimmed.startsWith('//')) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  return true;
+}
+
+function splitMarkdownLinkTarget(rawTarget: string): { path: string; titleSuffix: string } {
+  const trimmed = rawTarget.trim();
+  if (trimmed.startsWith('<')) {
+    const closeIdx = trimmed.indexOf('>');
+    if (closeIdx > 1) {
+      return {
+        path: trimmed.slice(1, closeIdx).trim(),
+        titleSuffix: trimmed.slice(closeIdx + 1),
+      };
+    }
+  }
+  const spaceIdx = trimmed.search(/\s/);
+  if (spaceIdx > 0) {
+    return {
+      path: trimmed.slice(0, spaceIdx),
+      titleSuffix: trimmed.slice(spaceIdx),
+    };
+  }
+  return { path: trimmed, titleSuffix: '' };
+}
+
+function normalizeRelativeRepoPath(rawPath: string): string {
+  return rawPath.trim().replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+}
+
+function rewriteRelativeGitHubUrl(
+  rawUrl: string,
+  kind: 'blob' | 'raw',
+  repoCtx: { repoFullName: string; defaultBranch: string }
+): string {
+  const cleanPath = normalizeRelativeRepoPath(rawUrl);
+  if (!cleanPath) return rawUrl;
+  if (kind === 'raw') {
+    return `https://raw.githubusercontent.com/${repoCtx.repoFullName}/${repoCtx.defaultBranch}/${cleanPath}`;
+  }
+  return `https://github.com/${repoCtx.repoFullName}/blob/${repoCtx.defaultBranch}/${cleanPath}`;
+}
+
+function findHtmlTagEnd(html: string, startIdx: number, maxLen = 16_384): number {
+  const limit = Math.min(html.length, startIdx + maxLen);
+  let quote: '"' | "'" | null = null;
+  for (let i = startIdx + 1; i < limit; i++) {
+    const ch = html[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function removeHtmlTagsQuoteAware(input: string, replacement = ''): string {
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const lt = input.indexOf('<', i);
+    if (lt === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, lt);
+    const next = lt + 1 < len ? input[lt + 1] : '';
+    const isTagStart =
+      (next >= 'a' && next <= 'z') ||
+      (next >= 'A' && next <= 'Z') ||
+      next === '/' ||
+      next === '!';
+    if (isTagStart) {
+      const end = findHtmlTagEnd(input, lt);
+      if (end !== -1) {
+        out += replacement;
+        i = end + 1;
+        continue;
+      }
+    }
+    out += '<';
+    i = lt + 1;
+  }
+  return out;
+}
+
+function cleanHtmlChunkOutsideCode(
+  chunk: string,
+  repoCtx: { repoFullName: string; defaultBranch: string } | null
+): string {
+  let text = chunk;
+
+  // Avoid turning indented HTML lines (e.g. inside <div align="center">) into Markdown code blocks
+  text = text.replace(/^[ \t]+(?=<[a-zA-Z!/])/gm, '');
+
+  // 0. Strip already-persisted Tailwind arbitrary-selector / Svelte JSON attribute debris (e.g. HF Blog)
+  text = text.replace(LEAKED_JSON_ATTR_DEBRIS_RE, ' ');
+  text = text.replace(TAILWIND_DEBRIS_RE, ' ');
+
+  // 1. Strip HTML comments and non-prose blocks (style, script, svg, picture)
+  text = text.replace(/<!--[\s\S]*?-->/g, '');
+  text = text.replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style>/gi, '');
+  text = text.replace(/<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script>/gi, '');
+  text = text.replace(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/svg>/gi, '');
+  text = text.replace(/<picture\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/picture>/gi, '');
+
+  // Strip standalone <source> / <img> tags (e.g. relative GitHub assets, badges, or truncated <picture>)
+  text = text.replace(/<(?:source|img)\b(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi, '');
+
+  // 2. Convert simple semantic HTML links BEFORE headings so links inside <h1..h6> stay clickable
+  text = text.replace(
+    /<a\s+(?:[^>"']|"[^"]*"|'[^']*')*?\bhref=["']([^"']+)["'](?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/a>/gi,
+    (_m, rawHref: string, inner: string) => {
+      const label = removeHtmlTagsQuoteAware(inner, '').replace(/\s+/g, ' ').trim();
+      if (!label) return '';
+      const href = rawHref.trim();
+      if (/^https?:\/\//i.test(href)) {
+        return `[${label}](${href})`;
+      }
+      if (repoCtx && isRelativeTarget(href)) {
+        return `[${label}](${rewriteRelativeGitHubUrl(href, 'blob', repoCtx)})`;
+      }
+      return label;
+    }
+  );
+
+  text = text.replace(
+    /<h([1-6])\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/h\1>/gi,
+    (_m, level: string, inner: string) => {
+      const clean = removeHtmlTagsQuoteAware(inner, '').replace(/\s+/g, ' ').trim();
+      return clean ? `\n\n${'#'.repeat(Number(level))} ${clean}\n\n` : '\n';
+    }
+  );
+
+  text = text.replace(
+    /<(?:strong|b)\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/(?:strong|b)>/gi,
+    (_m, inner: string) => {
+      const clean = removeHtmlTagsQuoteAware(inner, '').trim();
+      return clean ? `**${clean}**` : '';
+    }
+  );
+
+  text = text.replace(
+    /<(?:em|i)\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/(?:em|i)>/gi,
+    (_m, inner: string) => {
+      const clean = removeHtmlTagsQuoteAware(inner, '').trim();
+      return clean ? `*${clean}*` : '';
+    }
+  );
+
+  text = text.replace(
+    /<code\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/code>/gi,
+    (_m, inner: string) => {
+      const clean = removeHtmlTagsQuoteAware(inner, '').trim();
+      return clean ? `\`${clean}\`` : '';
+    }
+  );
+
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<hr\s*\/?>/gi, '\n\n---\n\n');
+  text = text.replace(
+    /<\/(?:p|div|li|tr|summary|blockquote|section|header|footer|figure|figcaption|details|h[1-6])>/gi,
+    '\n'
+  );
+
+  // 3. Strip remaining quote-aware HTML tags, decode entities, and clean stray leading attribute fragments
+  text = removeHtmlTagsQuoteAware(text, '');
+  text = text.replace(HTML_TAG_RE, '');
+  text = decodeBasicHtmlEntities(text);
+  // Second pass for entity-decoded Tailwind/HTML attribute debris (e.g. "&quot;>" -> "\">")
+  text = text.replace(TAILWIND_DEBRIS_RE, ' ');
+  // Remove stray broken HTML attribute quote+bracket fragments at line starts (e.g. '"> ')
+  text = text.replace(/(?:^|\n)[ \t]*["']\s*>[ \t]*/g, '\n');
+
+  // 4. Strip pure shields/badge-image walls (both linked [![...](badge)](...) and standalone ![...](badge))
+  text = text.replace(/\[!\[[^\]]*\]\(([^)]+)\)\]\([^)]*\)/g, (match, imgTarget: string) => {
+    const { path } = splitMarkdownLinkTarget(imgTarget);
+    return BADGE_IMAGE_URL_RE.test(path) ? '' : match;
+  });
+  text = text.replace(/!\[[^\]]*\]\(([^)]+)\)/g, (match, imgTarget: string) => {
+    const { path } = splitMarkdownLinkTarget(imgTarget);
+    return BADGE_IMAGE_URL_RE.test(path) ? '' : match;
+  });
+
+  // 5. Rewrite relative Markdown images & links when GitHub repo context is available
+  if (repoCtx) {
+    // 5a. Relative Markdown images: ![alt](assets/demo.jpg) -> raw.githubusercontent.com
+    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt: string, rawTarget: string) => {
+      const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
+      if (!isRelativeTarget(path)) return match;
+      const rewritten = rewriteRelativeGitHubUrl(path, 'raw', repoCtx);
+      return `![${alt}](${rewritten}${titleSuffix})`;
+    });
+
+    // 5b. Relative Markdown links (not preceded by '!'): [LICENSE](LICENSE) -> github.com/.../blob/...
+    text = text.replace(
+      /(^|[^!])\[([^\]]+)\]\(([^)]+)\)/g,
+      (match, prefix: string, label: string, rawTarget: string) => {
+        const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
+        if (!isRelativeTarget(path)) return match;
+        const rewritten = rewriteRelativeGitHubUrl(path, 'blob', repoCtx);
+        return `${prefix}[${label}](${rewritten}${titleSuffix})`;
+      }
+    );
+  }
+
+  // Clean up lines left with only punctuation/separators after stripping badge walls
+  text = text.replace(/^[ \t]*(?:[|•·\-–—]+[ \t]*)+$/gm, '');
+  text = text.replace(/[ \t]+\n/g, '\n');
+  text = text.replace(/\n[ \t]+\n/g, '\n\n');
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text;
+}
+
+/**
+ * Sanitizes raw GitHub README / RSS HTML tags (e.g. <div align="center">, <picture>, <source>,
+ * <img>, <sub>), strips badge walls and Tailwind attribute debris, and rewrites relative GitHub
+ * Markdown links/images to canonical GitHub blob/raw URLs while preserving fenced & inline code.
+ * XSS-safe: output is rendered by ReactMarkdown without raw HTML passthrough.
+ */
+export function cleanMarkdownExcerpt(
+  raw?: string | null,
+  context?: MarkdownExcerptContext
+): string {
+  if (!raw) return '';
+  const repoCtx = resolveGitHubRepoContext(context);
+  const fencedParts = raw.split(FENCED_CODE_BLOCK_RE);
+  const cleaned = fencedParts
+    .map((segment, idx) => {
+      // Odd indices are captured fenced code blocks — preserve verbatim
+      if (idx % 2 === 1) return segment;
+      // Also preserve inline backtick code spans outside fenced blocks
+      const inlineParts = segment.split(INLINE_CODE_SPAN_RE);
+      return inlineParts
+        .map((part, inlineIdx) =>
+          inlineIdx % 2 === 1 ? part : cleanHtmlChunkOutsideCode(part, repoCtx)
+        )
+        .join('');
+    })
+    .join('');
+
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /**
  * Strips raw Markdown & light HTML formatting into clean, readable plain text
  * suitable for card summaries and compact triage previews.

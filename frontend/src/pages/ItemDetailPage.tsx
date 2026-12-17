@@ -41,6 +41,7 @@ import { useReadState } from '../lib/readState';
 import { truncateMetaDescription, usePageMeta } from '../lib/usePageMeta';
 import {
   buildTranslateUrl,
+  cleanMarkdownExcerpt,
   formatShortSourceName,
   getExplicitHighlightsForLang,
   getExplicitSummaryForLang,
@@ -443,7 +444,17 @@ export function ItemDetailPage() {
       ? enHighlights
       : [];
 
-  const rawBodyText = (item.rawContent || item.rawSummary || '').trim();
+  const excerptContext = {
+    repoFullName:
+      typeof item.metadata?.repo_full_name === 'string' ? item.metadata.repo_full_name : null,
+    defaultBranch:
+      typeof item.metadata?.default_branch === 'string' ? item.metadata.default_branch : null,
+    canonicalUrl: item.canonicalUrl,
+  };
+  const rawBodyText = cleanMarkdownExcerpt(
+    item.rawContent || item.rawSummary || '',
+    excerptContext
+  );
   const hasChineseAiSummary = Boolean(
     zhSummary || hasCjkText(item.analysis?.summaryZh || item.analysis?.oneLiner),
   );
@@ -788,11 +799,18 @@ export function ItemDetailPage() {
                             </div>
                           ),
                           img: ({ ...props }) => (
-                            <img className="h-auto max-w-full rounded-lg" loading="lazy" {...props} />
+                            <img
+                              className="h-auto max-w-full rounded-lg"
+                              loading="lazy"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              {...props}
+                            />
                           ),
                         }}
                       >
-                        {item.rawContent || item.rawSummary || t('detail.noContentSnapshot')}
+                        {rawBodyText || t('detail.noContentSnapshot')}
                       </ReactMarkdown>
                     </div>
                   )}

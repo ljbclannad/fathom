@@ -519,6 +519,8 @@ public class FathomQueryService {
 
     private static Comparator<ItemCardDto> feedComparator(String sort) {
         Comparator<ItemCardDto> byScoreDesc = Comparator.comparingInt(FathomQueryService::effectiveScore).reversed();
+        Comparator<ItemCardDto> byResonanceDesc = Comparator.comparingInt(FathomQueryService::effectiveResonanceCount).reversed();
+        Comparator<ItemCardDto> byTractionDesc = Comparator.<ItemCardDto>comparingLong(FathomQueryService::computeTractionRank).reversed();
         Comparator<ItemCardDto> byPublishedAtDesc = Comparator.comparing(
                 FathomQueryService::effectivePublishedAt,
                 Comparator.nullsLast(Comparator.reverseOrder())
@@ -532,11 +534,55 @@ public class FathomQueryService {
         if (latest) {
             return byPublishedAtDesc.thenComparing(byScoreDesc).thenComparing(byIdDesc);
         }
-        return byScoreDesc.thenComparing(byPublishedAtDesc).thenComparing(byIdDesc);
+        return byScoreDesc
+                .thenComparing(byResonanceDesc)
+                .thenComparing(byTractionDesc)
+                .thenComparing(byPublishedAtDesc)
+                .thenComparing(byIdDesc);
     }
 
     private static int effectiveScore(ItemCardDto card) {
         return card.analysis() != null && card.analysis().score() != null ? card.analysis().score() : 0;
+    }
+
+    private static int effectiveResonanceCount(ItemCardDto card) {
+        return Math.max(1, card.resonanceCount());
+    }
+
+    public static long computeTractionRank(ItemCardDto card) {
+        return card != null ? computeTractionRank(card.metadata()) : 0L;
+    }
+
+    public static long computeTractionRank(Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return 0L;
+        }
+        long stars = Math.max(
+                extractNonNegativeLong(metadata.get("stars")),
+                extractNonNegativeLong(metadata.get("stargazers_count"))
+        );
+        long points = Math.max(
+                extractNonNegativeLong(metadata.get("points")),
+                Math.max(
+                        extractNonNegativeLong(metadata.get("hn_points")),
+                        extractNonNegativeLong(metadata.get("upvotes"))
+                )
+        );
+        return Math.max(stars, points * 20L);
+    }
+
+    private static long extractNonNegativeLong(Object raw) {
+        if (raw instanceof Number n) {
+            return Math.max(0L, n.longValue());
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Math.max(0L, Long.parseLong(s.trim()));
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        return 0L;
     }
 
     private static OffsetDateTime effectivePublishedAt(ItemCardDto card) {

@@ -32,14 +32,34 @@ export interface VerificationResult {
   analyzedAt: string;
 }
 
+export interface ScoreSubscores {
+  technicalDepth: number;
+  practicalUtility: number;
+  audienceBreadth: number;
+  sourceAuthority: number;
+}
+
+export interface CalibratedScoreResult {
+  score: number;
+  verdict: 'must_read' | 'skim' | 'skip';
+  tractionBonus: number;
+  usedSubscores: boolean;
+}
+
 const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
-const FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
-const BENCHMARK_REVIEW_MIN_SCORE = 78;
+const FRONTIER_MODEL_LAUNCH_MIN_SCORE = 86;
+const BENCHMARK_REVIEW_MIN_SCORE = 80;
 const NICHE_DOMAIN_SCORE_THRESHOLD = 72;
 const NICHE_DOMAIN_SCORE_CAP = 70;
+const SKIP_MAX_SCORE = 54;
 const MAX_BILINGUAL_HIGHLIGHTS = 3;
 const CJK_REGEX = /[\u4e00-\u9fff]/;
+
+const OFFICIAL_LAB_NAME_REGEX =
+  /\b(?:openai|anthropic|deepmind|gemini|deepseek|qwen|hugging\s*face)\b/i;
+const TECHNICAL_ESSAY_NAME_REGEX =
+  /\b(?:simon\s*willison|lil'log|lilian\s*weng|chip\s*huyen|latent\s*space)\b/i;
 
 function containsChineseText(text: string | null | undefined): boolean {
   return Boolean(text && CJK_REGEX.test(text));
@@ -288,6 +308,177 @@ function toInt(value: unknown): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function readOptionalNumericInt(
+  obj: Record<string, unknown> | null | undefined,
+  ...keys: string[]
+): number | null {
+  if (!obj) return null;
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.round(val);
+    }
+    if (typeof val === 'string' && /^-?\d+(?:\.\d+)?$/.test(val.trim())) {
+      const parsed = Number(val.trim());
+      if (Number.isFinite(parsed)) {
+        return Math.round(parsed);
+      }
+    }
+  }
+  return null;
+}
+
+export function extractSubscores(parsed: Record<string, unknown>): ScoreSubscores | null {
+  const nested =
+    parsed.subscores && typeof parsed.subscores === 'object' && !Array.isArray(parsed.subscores)
+      ? (parsed.subscores as Record<string, unknown>)
+      : null;
+
+  const td =
+    readOptionalNumericInt(nested, 'technical_depth', 'technicalDepth') ??
+    readOptionalNumericInt(parsed, 'technical_depth', 'technicalDepth');
+  const pu =
+    readOptionalNumericInt(nested, 'practical_utility', 'practicalUtility') ??
+    readOptionalNumericInt(parsed, 'practical_utility', 'practicalUtility');
+  const ab =
+    readOptionalNumericInt(nested, 'audience_breadth', 'audienceBreadth') ??
+    readOptionalNumericInt(parsed, 'audience_breadth', 'audienceBreadth');
+  const sa =
+    readOptionalNumericInt(nested, 'source_authority', 'sourceAuthority') ??
+    readOptionalNumericInt(parsed, 'source_authority', 'sourceAuthority');
+
+  if (td === null || pu === null || ab === null || sa === null) {
+    return null;
+  }
+  return {
+    technicalDepth: clampInt(td, 1, 10),
+    practicalUtility: clampInt(pu, 1, 10),
+    audienceBreadth: clampInt(ab, 1, 10),
+    sourceAuthority: clampInt(sa, 1, 10),
+  };
+}
+
+function extractTractionMetrics(metadata: Record<string, unknown> | null | undefined): {
+  stars: number;
+  points: number;
+} {
+  const meta = metadata ?? {};
+  const stars = Math.max(0, toInt(meta.stars), toInt(meta.stargazers_count));
+  const points = Math.max(0, toInt(meta.points), toInt(meta.hn_points), toInt(meta.upvotes));
+  return { stars, points };
+}
+
+export function computeTractionBonus(item: VerifiableItem): number {
+  const meta = item.metadata ?? {};
+  const { stars, points } = extractTractionMetrics(meta);
+
+  if (stars > 0 || points > 0) {
+    const starScore = stars > 0 ? Math.min(10, Math.round(Math.log10(stars + 1) * 2.0)) : 0;
+    const pointScore =
+      points > 0 ? Math.min(10, Math.round(Math.log10(points * 5 + 1) * 2.5)) : 0;
+    return Math.max(starScore, pointScore);
+  }
+
+  const prov = (item.provenance ?? '').trim().toLowerCase();
+  const sourceType =
+    typeof meta.source_type === 'string' ? meta.source_type.trim().toLowerCase() : '';
+  const urlLower = (item.canonicalUrl ?? '').trim().toLowerCase();
+  const sourceName = typeof meta.source_name === 'string' ? meta.source_name.trim() : '';
+  const organization = typeof meta.organization === 'string' ? meta.organization.trim() : '';
+  const sourceText = `${item.author ?? ''} ${sourceName} ${organization}`;
+
+  const isPaper =
+    prov === 'hf_papers' ||
+    sourceType === 'hf_papers' ||
+    'arxivId' in meta ||
+    'arxiv_id' in meta ||
+    urlLower.includes('huggingface.co/papers') ||
+    urlLower.includes('arxiv.org/');
+
+  const isOfficialLab =
+    !isPaper &&
+    (prov === 'lab_blog' ||
+      prov === 'official' ||
+      isFrontierLabUrl(item.canonicalUrl) ||
+      urlLower.includes('huggingface.co/blog') ||
+      OFFICIAL_LAB_NAME_REGEX.test(sourceText));
+
+  if (isOfficialLab) {
+    return 7;
+  }
+
+  const isTechnicalEssay =
+    isPaper ||
+    prov === 'rss_blog' ||
+    prov === 'engineering_blog' ||
+    sourceType === 'rss' ||
+    urlLower.includes('simonwillison.net') ||
+    urlLower.includes('lilianweng.github.io') ||
+    urlLower.includes('huyenchip.com') ||
+    urlLower.includes('latent.space') ||
+    TECHNICAL_ESSAY_NAME_REGEX.test(sourceText);
+
+  if (isTechnicalEssay) {
+    return 5;
+  }
+
+  return 3;
+}
+
+export function computeCalibratedScore(
+  item: VerifiableItem,
+  subscores: ScoreSubscores | null,
+  legacyScore: number | null,
+  rawVerdict: 'must_read' | 'skim' | 'skip'
+): CalibratedScoreResult {
+  const tractionBonus = computeTractionBonus(item);
+  let score: number;
+  let usedSubscores = false;
+
+  if (subscores !== null) {
+    usedSubscores = true;
+    const td = clampInt(subscores.technicalDepth, 1, 10);
+    const pu = clampInt(subscores.practicalUtility, 1, 10);
+    const ab = clampInt(subscores.audienceBreadth, 1, 10);
+    const sa = clampInt(subscores.sourceAuthority, 1, 10);
+    const aiBase = td * 3.0 + pu * 2.5 + ab * 2.5 + sa * 1.0;
+    score = clampInt(Math.round(aiBase + tractionBonus), 5, 96);
+    if (rawVerdict === 'skip') {
+      score = Math.min(score, SKIP_MAX_SCORE);
+    }
+  } else {
+    const baseLegacy = clampInt(legacyScore ?? 65, 0, 100);
+    if (rawVerdict === 'skip') {
+      score = Math.min(baseLegacy, SKIP_MAX_SCORE);
+    } else {
+      const { stars, points } = extractTractionMetrics(item.metadata);
+      if (stars > 0 || points > 0) {
+        const delta = clampInt(tractionBonus - 6, -3, 4);
+        score = clampInt(baseLegacy + delta, 5, 96);
+      } else {
+        score = clampInt(baseLegacy, 5, 96);
+      }
+    }
+  }
+
+  let verdict: 'must_read' | 'skim' | 'skip';
+  if (rawVerdict === 'skip') {
+    verdict = 'skip';
+  } else if (score >= 80) {
+    verdict = 'must_read';
+  } else if (score >= 58) {
+    verdict = 'skim';
+  } else {
+    verdict = 'skip';
+  }
+
+  return { score, verdict, tractionBonus, usedSubscores };
 }
 
 function toStringList(value: unknown): string[] {
@@ -993,11 +1184,19 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
     'local tax/municipal/electoral data, narrow legal/medical/academic corpora where MCP or SKILL.md is only a secondary query interface) ' +
     "MUST NOT receive 'must_read' (>= 80), even if the README is highly rigorous, has zero marketing fluff, or passes SKILL.md security checks; " +
     "cap them at score 60-72 with verdict 'skim'. " +
+    '6) 4-Dimension Subscore Rubric & Anti-Anchoring Calibration: ' +
+    'Always populate `subscores` with 4 independent integer ratings (1-10): ' +
+    '- `technical_depth` (1-10): engineering originality, architectural depth, benchmarks, or concrete proof (1-3 shallow/wrapper, 4-6 incremental, 7-8 strong engineering, 9-10 breakthrough). ' +
+    '- `practical_utility` (1-10): how directly useful/adoptable this is for developers today (1-3 abstract/hype, 4-6 situational, 7-8 immediately useful tool/pattern, 9-10 daily-driver must-have). ' +
+    '- `audience_breadth` (1-10): generality across AI & software engineers (1-3 ultra-niche regional/single-jurisdiction/hobby dataset, 4-6 narrow sub-domain, 7-8 broad AI/dev engineering, 9-10 industry-wide impact). ' +
+    '- `source_authority` (1-10): first-party primary signal vs secondary recap (1-4 aggregator/hearsay/fluff, 5-7 indie release or community discussion, 8-10 official lab release, foundational paper, or deeply verified primary engineering writeup). ' +
+    'Score each of the 4 dimensions independently using the full 1-10 range — do NOT default every good item to identical numbers (like 8/8/8/8) or anchor monolithic scores to fixed bucket integers; differentiate sharply between flagship releases, high-leverage tools, incremental updates, and niche scripts. ' +
     bilingualGuidance +
     'Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), ' +
     'highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), ' +
-    "oneLiner (string), verdict ('must_read'|'skim'|'skip'), score (int 0-100), " +
-    'highlights (array of up to 3 concise strings), fitScenarios (string), ' +
+    "oneLiner (string), verdict ('must_read'|'skim'|'skip'), " +
+    'subscores (object with integer 1-10 keys: technical_depth, practical_utility, audience_breadth, source_authority), ' +
+    'score (int 0-100), highlights (array of up to 3 concise strings), fitScenarios (string), ' +
     'tags (array of 3-5 lowercase tags), securitySummary (string).'
   );
 }
@@ -1120,17 +1319,18 @@ export function parseLlmVerificationPayload(
 
   const oneLiner = summaryZh || rawOneLiner || summaryEn || cleanedItemTitle || item.title;
 
-  const rawVerdict = String(parsed.verdict ?? 'skim').toLowerCase();
-  let verdict: 'must_read' | 'skim' | 'skip' =
-    rawVerdict === 'must_read' || rawVerdict === 'skim' || rawVerdict === 'skip'
-      ? rawVerdict
+  const rawVerdictStr = String(parsed.verdict ?? 'skim').toLowerCase();
+  const rawVerdict: 'must_read' | 'skim' | 'skip' =
+    rawVerdictStr === 'must_read' || rawVerdictStr === 'skim' || rawVerdictStr === 'skip'
+      ? rawVerdictStr
       : 'skim';
 
-  const rawScore =
-    parsed.score !== undefined && parsed.score !== null
-      ? toInt(parsed.score)
-      : toInt(parsed.relevance_score);
-  let score = Math.max(0, Math.min(100, rawScore || 65));
+  const legacyScore =
+    readOptionalNumericInt(parsed, 'score', 'relevance_score') ?? 65;
+  const subscores = extractSubscores(parsed);
+  const synthesized = computeCalibratedScore(item, subscores, legacyScore, rawVerdict);
+  let score = synthesized.score;
+  let verdict: 'must_read' | 'skim' | 'skip' = synthesized.verdict;
 
   const highRisk = securityReport.risk_level === 'high';
   if (!highRisk && isFrontierModelLaunch(item.title, item.canonicalUrl, item.provenance)) {

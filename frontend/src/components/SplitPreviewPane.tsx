@@ -36,6 +36,7 @@ import { formatDateTime } from '../lib/packs';
 import { useReadState } from '../lib/readState';
 import {
   buildTranslateUrl,
+  cleanMarkdownExcerpt,
   formatCompactNumber,
   formatShortSourceName,
   getExplicitHighlightsForLang,
@@ -303,7 +304,21 @@ export function SplitPreviewPane({
       ? bothPrimaryHighlights.length > 0 || bothSecondaryHighlights.length > 0
       : singleHighlights.length > 0;
 
-  const rawBodyText = (detail?.rawContent || detail?.rawSummary || active.rawSummary || '').trim();
+  const excerptContext = {
+    repoFullName:
+      typeof active.metadata?.repo_full_name === 'string'
+        ? active.metadata.repo_full_name
+        : null,
+    defaultBranch:
+      typeof active.metadata?.default_branch === 'string'
+        ? active.metadata.default_branch
+        : null,
+    canonicalUrl: active.canonicalUrl,
+  };
+  const rawBodyText = cleanMarkdownExcerpt(
+    detail?.rawContent || detail?.rawSummary || active.rawSummary || '',
+    excerptContext
+  );
   const isShortOrSimpleExcerpt =
     rawBodyText.length > 0 &&
     rawBodyText.length < 320 &&
@@ -894,12 +909,15 @@ export function SplitPreviewPane({
                             <img
                               className="h-auto max-w-full rounded-lg"
                               loading="lazy"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
                               {...props}
                             />
                           ),
                         }}
                       >
-                        {detail.rawContent || detail.rawSummary || t('detail.noContentSnapshot')}
+                        {rawBodyText || t('detail.noContentSnapshot')}
                       </ReactMarkdown>
                     </div>
                   )
@@ -907,7 +925,7 @@ export function SplitPreviewPane({
                   <div className="space-y-3">
                     {active.rawSummary && (
                       <p className="text-sm leading-7 text-muted-foreground">
-                        {active.rawSummary}
+                        {cleanMarkdownExcerpt(active.rawSummary, excerptContext)}
                       </p>
                     )}
                     {detailLoading && (

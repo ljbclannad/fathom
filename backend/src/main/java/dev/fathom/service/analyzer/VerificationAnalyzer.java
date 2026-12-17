@@ -32,10 +32,37 @@ public class VerificationAnalyzer {
 
     private static final Logger log = LoggerFactory.getLogger(VerificationAnalyzer.class);
 
-    private static final int FRONTIER_MODEL_LAUNCH_MIN_SCORE = 84;
-    private static final int BENCHMARK_REVIEW_MIN_SCORE = 78;
+    private static final int FRONTIER_MODEL_LAUNCH_MIN_SCORE = 86;
+    private static final int BENCHMARK_REVIEW_MIN_SCORE = 80;
     private static final int NICHE_DOMAIN_SCORE_THRESHOLD = 72;
     private static final int NICHE_DOMAIN_SCORE_CAP = 70;
+    private static final int SKIP_MAX_SCORE = 54;
+
+    private static final Pattern OFFICIAL_LAB_NAME_PATTERN = Pattern.compile(
+            "\\b(?:openai|anthropic|deepmind|gemini|deepseek|qwen|hugging\\s*face)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern TECHNICAL_ESSAY_NAME_PATTERN = Pattern.compile(
+            "\\b(?:simon\\s*willison|lil'log|lilian\\s*weng|chip\\s*huyen|latent\\s*space)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern NUMERIC_STRING_PATTERN = Pattern.compile("^-?\\d+(?:\\.\\d+)?$");
+
+    public record ScoreSubscores(
+            int technicalDepth,
+            int practicalUtility,
+            int audienceBreadth,
+            int sourceAuthority
+    ) {
+    }
+
+    public record CalibratedScoreResult(
+            int score,
+            String verdict,
+            int tractionBonus,
+            boolean usedSubscores
+    ) {
+    }
 
     private static final List<String> TECHNICAL_SIGNAL_MARKERS = List.of(
             "technical report", "system card", "model card", "architecture", "benchmark",
@@ -420,14 +447,17 @@ public class VerificationAnalyzer {
         if (!Set.of("must_read", "skim", "skip").contains(rawVerdict)) {
             rawVerdict = "skim";
         }
-        int score = parsed.has("score") && !parsed.path("score").isNull()
-                ? parsed.path("score").asInt(65)
-                : parsed.path("relevance_score").asInt(65);
-        score = Math.max(0, Math.min(100, score));
+        Integer legacyScore = readOptionalNumericInt(parsed, "score", "relevance_score");
+        ScoreSubscores subscores = extractSubscores(parsed);
+        CalibratedScoreResult synthesized = computeCalibratedScore(
+                item, subscores, legacyScore != null ? legacyScore : 65, rawVerdict
+        );
+        int score = synthesized.score();
+        String verdict = synthesized.verdict();
         boolean highRisk = "high".equalsIgnoreCase(securityReport.getRiskLevel());
         if (!highRisk && isFrontierModelLaunch(item.getTitle(), item.getCanonicalUrl(), item.getProvenance())) {
             score = Math.max(score, FRONTIER_MODEL_LAUNCH_MIN_SCORE);
-            rawVerdict = "must_read";
+            verdict = "must_read";
         } else if (!highRisk && isHandsOnBenchmarkReview(
                 item.getTitle(),
                 item.getRawSummary(),
@@ -435,7 +465,7 @@ public class VerificationAnalyzer {
                 item.getCanonicalUrl(),
                 item.getProvenance())) {
             score = Math.max(score, BENCHMARK_REVIEW_MIN_SCORE);
-            rawVerdict = "must_read";
+            verdict = "must_read";
         }
         List<String> legacyHighlights = readStringArrayField(parsed, Integer.MAX_VALUE, "highlights");
         List<String> highlightsZh = readStringArrayField(parsed, MAX_BILINGUAL_HIGHLIGHTS, "highlights_zh", "highlightsZh");
@@ -479,7 +509,7 @@ public class VerificationAnalyzer {
             }
         }
 
-        ScoreVerdict calibrated = applyNicheDomainCap(item, score, rawVerdict, tags, summaryEn, summaryZh, resolvedOneLiner);
+        ScoreVerdict calibrated = applyNicheDomainCap(item, score, verdict, tags, summaryEn, summaryZh, resolvedOneLiner);
         analysis.setVerdict(calibrated.verdict());
         analysis.setScore(calibrated.score());
         analysis.setTagsJson(tags);
@@ -550,11 +580,19 @@ public class VerificationAnalyzer {
                 "local tax/municipal/electoral data, narrow legal/medical/academic corpora where MCP or SKILL.md is only a secondary query interface) " +
                 "MUST NOT receive 'must_read' (>= 80), even if the README is highly rigorous, has zero marketing fluff, or passes SKILL.md security checks; " +
                 "cap them at score 60-72 with verdict 'skim'. " +
+                "6) 4-Dimension Subscore Rubric & Anti-Anchoring Calibration: " +
+                "Always populate `subscores` with 4 independent integer ratings (1-10): " +
+                "- `technical_depth` (1-10): engineering originality, architectural depth, benchmarks, or concrete proof (1-3 shallow/wrapper, 4-6 incremental, 7-8 strong engineering, 9-10 breakthrough). " +
+                "- `practical_utility` (1-10): how directly useful/adoptable this is for developers today (1-3 abstract/hype, 4-6 situational, 7-8 immediately useful tool/pattern, 9-10 daily-driver must-have). " +
+                "- `audience_breadth` (1-10): generality across AI & software engineers (1-3 ultra-niche regional/single-jurisdiction/hobby dataset, 4-6 narrow sub-domain, 7-8 broad AI/dev engineering, 9-10 industry-wide impact). " +
+                "- `source_authority` (1-10): first-party primary signal vs secondary recap (1-4 aggregator/hearsay/fluff, 5-7 indie release or community discussion, 8-10 official lab release, foundational paper, or deeply verified primary engineering writeup). " +
+                "Score each of the 4 dimensions independently using the full 1-10 range — do NOT default every good item to identical numbers (like 8/8/8/8) or anchor monolithic scores to fixed bucket integers; differentiate sharply between flagship releases, high-leverage tools, incremental updates, and niche scripts. " +
                 bilingualGuidance +
                 "Return ONLY valid JSON with keys: title_zh (string), title_en (string), summary_zh (string), summary_en (string), " +
                 "highlights_zh (array of up to 3 concise strings), highlights_en (array of up to 3 concise strings), " +
-                "one_liner (string), verdict ('must_read'|'skim'|'skip'), score (int 0-100), " +
-                "highlights (array of up to 3 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
+                "one_liner (string), verdict ('must_read'|'skim'|'skip'), " +
+                "subscores (object with integer 1-10 keys: technical_depth, practical_utility, audience_breadth, source_authority), " +
+                "score (int 0-100), highlights (array of up to 3 concise strings), fit_scenarios (string), tags (array of 3-5 lowercase tags).";
     }
 
     public static boolean isCorporatePrOrCustomerTitle(String title) {
@@ -671,6 +709,196 @@ public class VerificationAnalyzer {
     }
 
     record ScoreVerdict(int score, String verdict) {
+    }
+
+    private static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static int toIntStatic(Object value) {
+        if (value instanceof Number n) return n.intValue();
+        try {
+            return value == null ? 0 : Integer.parseInt(String.valueOf(value).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static Integer readOptionalNumericInt(JsonNode node, String... fieldNames) {
+        if (node == null || node.isNull() || !node.isObject()) {
+            return null;
+        }
+        for (String name : fieldNames) {
+            if (!node.hasNonNull(name)) {
+                continue;
+            }
+            JsonNode child = node.path(name);
+            if (child.isNumber()) {
+                double d = child.asDouble();
+                if (Double.isFinite(d)) {
+                    return (int) Math.round(d);
+                }
+            } else if (child.isTextual()) {
+                String trimmed = child.asText("").trim();
+                if (NUMERIC_STRING_PATTERN.matcher(trimmed).matches()) {
+                    double d = Double.parseDouble(trimmed);
+                    if (Double.isFinite(d)) {
+                        return (int) Math.round(d);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    public static ScoreSubscores extractSubscores(JsonNode parsed) {
+        if (parsed == null || parsed.isNull() || !parsed.isObject()) {
+            return null;
+        }
+        JsonNode nested = parsed.path("subscores").isObject() ? parsed.path("subscores") : null;
+
+        Integer td = readOptionalNumericInt(nested, "technical_depth", "technicalDepth");
+        if (td == null) td = readOptionalNumericInt(parsed, "technical_depth", "technicalDepth");
+
+        Integer pu = readOptionalNumericInt(nested, "practical_utility", "practicalUtility");
+        if (pu == null) pu = readOptionalNumericInt(parsed, "practical_utility", "practicalUtility");
+
+        Integer ab = readOptionalNumericInt(nested, "audience_breadth", "audienceBreadth");
+        if (ab == null) ab = readOptionalNumericInt(parsed, "audience_breadth", "audienceBreadth");
+
+        Integer sa = readOptionalNumericInt(nested, "source_authority", "sourceAuthority");
+        if (sa == null) sa = readOptionalNumericInt(parsed, "source_authority", "sourceAuthority");
+
+        if (td == null || pu == null || ab == null || sa == null) {
+            return null;
+        }
+        return new ScoreSubscores(
+                clampInt(td, 1, 10),
+                clampInt(pu, 1, 10),
+                clampInt(ab, 1, 10),
+                clampInt(sa, 1, 10)
+        );
+    }
+
+    private static int extractStars(Map<String, Object> meta) {
+        if (meta == null || meta.isEmpty()) return 0;
+        return Math.max(0, Math.max(toIntStatic(meta.get("stars")), toIntStatic(meta.get("stargazers_count"))));
+    }
+
+    private static int extractPoints(Map<String, Object> meta) {
+        if (meta == null || meta.isEmpty()) return 0;
+        return Math.max(0, Math.max(
+                toIntStatic(meta.get("points")),
+                Math.max(toIntStatic(meta.get("hn_points")), toIntStatic(meta.get("upvotes")))
+        ));
+    }
+
+    public static int computeTractionBonus(ItemEntity item) {
+        Map<String, Object> meta = item != null && item.getMetadataJson() != null ? item.getMetadataJson() : Map.of();
+        int stars = extractStars(meta);
+        int points = extractPoints(meta);
+
+        if (stars > 0 || points > 0) {
+            int starScore = stars > 0 ? Math.min(10, (int) Math.round(Math.log10(stars + 1.0) * 2.0)) : 0;
+            int pointScore = points > 0 ? Math.min(10, (int) Math.round(Math.log10(points * 5.0 + 1.0) * 2.5)) : 0;
+            return Math.max(starScore, pointScore);
+        }
+
+        String prov = item != null && item.getProvenance() != null
+                ? item.getProvenance().trim().toLowerCase(Locale.ROOT)
+                : "";
+        Object rawSourceType = meta.get("source_type");
+        String sourceType = rawSourceType != null ? String.valueOf(rawSourceType).trim().toLowerCase(Locale.ROOT) : "";
+        String url = item != null && item.getCanonicalUrl() != null ? item.getCanonicalUrl().trim() : "";
+        String urlLower = url.toLowerCase(Locale.ROOT);
+        String author = item != null && item.getAuthor() != null ? item.getAuthor() : "";
+        String sourceName = meta.get("source_name") != null ? String.valueOf(meta.get("source_name")).trim() : "";
+        String organization = meta.get("organization") != null ? String.valueOf(meta.get("organization")).trim() : "";
+        String sourceText = author + " " + sourceName + " " + organization;
+
+        boolean isPaper = "hf_papers".equals(prov)
+                || "hf_papers".equals(sourceType)
+                || meta.containsKey("arxivId")
+                || meta.containsKey("arxiv_id")
+                || urlLower.contains("huggingface.co/papers")
+                || urlLower.contains("arxiv.org/");
+
+        boolean isOfficialLab = !isPaper && (
+                "lab_blog".equals(prov)
+                        || "official".equals(prov)
+                        || isFrontierLabUrl(url)
+                        || urlLower.contains("huggingface.co/blog")
+                        || OFFICIAL_LAB_NAME_PATTERN.matcher(sourceText).find()
+        );
+        if (isOfficialLab) {
+            return 7;
+        }
+
+        boolean isTechnicalEssay = isPaper
+                || "rss_blog".equals(prov)
+                || "engineering_blog".equals(prov)
+                || "rss".equals(sourceType)
+                || urlLower.contains("simonwillison.net")
+                || urlLower.contains("lilianweng.github.io")
+                || urlLower.contains("huyenchip.com")
+                || urlLower.contains("latent.space")
+                || TECHNICAL_ESSAY_NAME_PATTERN.matcher(sourceText).find();
+        if (isTechnicalEssay) {
+            return 5;
+        }
+
+        return 3;
+    }
+
+    public static CalibratedScoreResult computeCalibratedScore(ItemEntity item,
+                                                               ScoreSubscores subscores,
+                                                               Integer legacyScore,
+                                                               String rawVerdict) {
+        int tractionBonus = computeTractionBonus(item);
+        boolean isSkip = "skip".equalsIgnoreCase(rawVerdict);
+        int score;
+        boolean usedSubscores = false;
+
+        if (subscores != null) {
+            usedSubscores = true;
+            int td = clampInt(subscores.technicalDepth(), 1, 10);
+            int pu = clampInt(subscores.practicalUtility(), 1, 10);
+            int ab = clampInt(subscores.audienceBreadth(), 1, 10);
+            int sa = clampInt(subscores.sourceAuthority(), 1, 10);
+            double aiBase = td * 3.0 + pu * 2.5 + ab * 2.5 + sa * 1.0;
+            score = clampInt((int) Math.round(aiBase + tractionBonus), 5, 96);
+            if (isSkip) {
+                score = Math.min(score, SKIP_MAX_SCORE);
+            }
+        } else {
+            int baseLegacy = clampInt(legacyScore != null ? legacyScore : 65, 0, 100);
+            if (isSkip) {
+                score = Math.min(baseLegacy, SKIP_MAX_SCORE);
+            } else {
+                Map<String, Object> meta = item != null && item.getMetadataJson() != null ? item.getMetadataJson() : Map.of();
+                int stars = extractStars(meta);
+                int points = extractPoints(meta);
+                if (stars > 0 || points > 0) {
+                    int delta = clampInt(tractionBonus - 6, -3, 4);
+                    score = clampInt(baseLegacy + delta, 5, 96);
+                } else {
+                    score = clampInt(baseLegacy, 5, 96);
+                }
+            }
+        }
+
+        String verdict;
+        if (isSkip) {
+            verdict = "skip";
+        } else if (score >= 80) {
+            verdict = "must_read";
+        } else if (score >= 58) {
+            verdict = "skim";
+        } else {
+            verdict = "skip";
+        }
+
+        return new CalibratedScoreResult(score, verdict, tractionBonus, usedSubscores);
     }
 
     private static boolean isGitHubRepoUrl(String canonicalUrl) {

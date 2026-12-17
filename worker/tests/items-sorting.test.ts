@@ -8,7 +8,9 @@ import {
   normalizeItemSort,
   parsePositiveInt,
   queryItemCards,
+  TRACTION_RANK_SQL,
 } from '../src/routes/items';
+import { computeTractionRank } from '../src/lib/clustering';
 
 interface MockRow extends Record<string, unknown> {
   id: number;
@@ -98,6 +100,7 @@ function createSortingMockSql(dataset: MockRow[]): {
       new Date(row.published_at ?? row.fetched_at).getTime();
     const effectiveScore = (row: MockRow) =>
       row.analysis_id === null || row.score === null ? 0 : row.score;
+    const effectiveTraction = (row: MockRow) => computeTractionRank(row.metadata_json);
 
     if (queryText.includes("LOWER(a.verdict) <> 'skip'")) {
       rows = rows.filter(
@@ -142,12 +145,13 @@ function createSortingMockSql(dataset: MockRow[]): {
       );
     } else if (
       queryText.includes(
-        'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC'
+        `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
       )
     ) {
       rows.sort(
         (a, b) =>
           effectiveScore(b) - effectiveScore(a) ||
+          effectiveTraction(b) - effectiveTraction(a) ||
           effectiveTs(b) - effectiveTs(a) ||
           b.id - a.id
       );
@@ -181,10 +185,10 @@ describe('worker feed sorting (score default vs latest)', () => {
     expect(normalizeItemSort('  LATEST  ')).toBe('latest');
 
     expect(buildItemOrderByClause(undefined)).toBe(
-      'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC'
+      `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
     );
     expect(buildItemOrderByClause('score')).toBe(
-      'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC'
+      `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
     );
     expect(buildItemOrderByClause('latest')).toBe(
       'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
@@ -233,11 +237,58 @@ describe('worker feed sorting (score default vs latest)', () => {
     expect(defaultCards.map((c) => c.id)).toEqual([4, 5, 2, 1, 3]);
     expect(defaultCards.map((c) => c.analysis?.score ?? 0)).toEqual([90, 80, 80, 20, 0]);
     expect(capturedQueries[0]).toContain(
-      'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC'
+      `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
     );
 
     const explicitScoreCards = await queryItemCards(sql, { sort: 'score' }, null);
     expect(explicitScoreCards.map((c) => c.id)).toEqual([4, 5, 2, 1, 3]);
+  });
+
+  it('breaks tied scores cleanly by resonanceCount DESC then tractionRank DESC (stars & points*20) before publishedAt', async () => {
+    const dataset: MockRow[] = [
+      makeRow({
+        id: 701,
+        title: 'gmc (27 stars, newest)',
+        canonical_url: 'https://github.com/indie/gmc',
+        score: 84,
+        metadata_json: { stars: 27 },
+        published_at: '2026-12-16T12:00:00.000Z',
+      }),
+      makeRow({
+        id: 702,
+        title: 'open-design (112k stars, older)',
+        canonical_url: 'https://github.com/open-design/open-design',
+        score: 84,
+        metadata_json: { stars: 112_000 },
+        published_at: '2026-12-16T04:00:00.000Z',
+      }),
+      makeRow({
+        id: 703,
+        title: 'Multica (60k stars, older)',
+        canonical_url: 'https://github.com/multica/multica',
+        score: 84,
+        metadata_json: { stars: 60_000 },
+        published_at: '2026-12-16T08:00:00.000Z',
+      }),
+      makeRow({
+        id: 704,
+        title: 'HN Hot Thread (400 pts -> tractionRank 8000)',
+        canonical_url: 'https://example.dev/hn-hot',
+        score: 84,
+        metadata_json: { hn_points: 400 },
+        published_at: '2026-12-16T06:00:00.000Z',
+      }),
+    ];
+
+    const { sql } = createSortingMockSql(dataset);
+
+    // Clustered mode
+    const clustered = await queryItemCards(sql, { sort: 'score' }, null);
+    expect(clustered.map((c) => c.id)).toEqual([702, 703, 704, 701]);
+
+    // Unclustered mode (pure SQL ORDER BY)
+    const unclustered = await queryItemCards(sql, { sort: 'score', cluster: false }, null);
+    expect(unclustered.map((c) => c.id)).toEqual([702, 703, 704, 701]);
   });
 
   it('orders sort=latest chronologically with score and id tie-breakers', async () => {

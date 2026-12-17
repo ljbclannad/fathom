@@ -134,12 +134,21 @@ export function normalizeItemSort(raw: string | null | undefined): ItemSortMode 
   return raw?.trim().toLowerCase() === 'latest' ? 'latest' : 'score';
 }
 
+export const TRACTION_RANK_SQL =
+  "GREATEST(" +
+  "CASE WHEN COALESCE(i.metadata_json->>'stars', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'stars')::bigint ELSE 0 END, " +
+  "CASE WHEN COALESCE(i.metadata_json->>'stargazers_count', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'stargazers_count')::bigint ELSE 0 END, " +
+  "CASE WHEN COALESCE(i.metadata_json->>'points', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'points')::bigint * 20 ELSE 0 END, " +
+  "CASE WHEN COALESCE(i.metadata_json->>'hn_points', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'hn_points')::bigint * 20 ELSE 0 END, " +
+  "CASE WHEN COALESCE(i.metadata_json->>'upvotes', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'upvotes')::bigint * 20 ELSE 0 END" +
+  ")";
+
 export function buildItemOrderByClause(sort?: string | null): string {
   const mode = normalizeItemSort(sort);
   if (mode === 'latest') {
     return 'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC';
   }
-  return 'ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC';
+  return `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`;
 }
 
 function normalizeSecurityReport(raw: unknown): SecurityReport {
