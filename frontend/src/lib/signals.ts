@@ -431,33 +431,59 @@ function cleanHtmlChunkOutsideCode(
     return BADGE_IMAGE_URL_RE.test(path) ? '' : match;
   });
 
-  // 5. Rewrite relative Markdown images & links when GitHub repo context is available
-  if (repoCtx) {
-    // 5a. Relative Markdown images: ![alt](assets/demo.jpg) -> raw.githubusercontent.com
-    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt: string, rawTarget: string) => {
-      const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
-      if (!isRelativeTarget(path)) return match;
-      const rewritten = rewriteRelativeGitHubUrl(path, 'raw', repoCtx);
-      return `![${alt}](${rewritten}${titleSuffix})`;
-    });
-
-    // 5b. Relative Markdown links (not preceded by '!'): [LICENSE](LICENSE) -> github.com/.../blob/...
-    text = text.replace(
-      /(^|[^!])\[([^\]]+)\]\(([^)]+)\)/g,
-      (match, prefix: string, label: string, rawTarget: string) => {
-        const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
-        if (!isRelativeTarget(path)) return match;
-        const rewritten = rewriteRelativeGitHubUrl(path, 'blob', repoCtx);
-        return `${prefix}[${label}](${rewritten}${titleSuffix})`;
-      }
-    );
-  }
-
   // Clean up lines left with only punctuation/separators after stripping badge walls
   text = text.replace(/^[ \t]*(?:[|•·\-–—]+[ \t]*)+$/gm, '');
   text = text.replace(/[ \t]+\n/g, '\n');
   text = text.replace(/\n[ \t]+\n/g, '\n\n');
   text = text.replace(/\n{3,}/g, '\n\n');
+  return text;
+}
+
+function rewriteRelativeMarkdownLinksOutsideInlineCode(
+  segment: string,
+  repoCtx: { repoFullName: string; defaultBranch: string }
+): string {
+  // 1. Relative Markdown images (preserve inline `code` spans untouched)
+  let text = segment.replace(
+    /(`[^`\n]+`)|!\[([^\]]*)\]\(([^)]+)\)/g,
+    (match, inlineCode: string | undefined, alt: string, rawTarget: string) => {
+      if (inlineCode) return inlineCode;
+      const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
+      if (!isRelativeTarget(path)) return match;
+      const rewritten = rewriteRelativeGitHubUrl(path, 'raw', repoCtx);
+      return `![${alt}](${rewritten}${titleSuffix})`;
+    }
+  );
+
+  // 2. Relative Markdown links including code-formatted labels like [`AGENTS.md`](AGENTS.md)
+  //    while preserving pure inline code spans like `[foo](bar.md)` untouched
+  text = text.replace(
+    /(`[^`\n]+`)|(^|[^!])\[([^\]]+)\]\(([^)]+)\)/g,
+    (
+      match,
+      inlineCode: string | undefined,
+      prefix: string,
+      label: string,
+      rawTarget: string
+    ) => {
+      if (inlineCode) return inlineCode;
+      const { path, titleSuffix } = splitMarkdownLinkTarget(rawTarget);
+      if (!isRelativeTarget(path)) return match;
+      const rewritten = rewriteRelativeGitHubUrl(path, 'blob', repoCtx);
+      return `${prefix}[${label}](${rewritten}${titleSuffix})`;
+    }
+  );
+
+  // 3. Reference-style relative link definitions: [id]: ./docs/guide.md
+  text = text.replace(
+    /^([ \t]*\[[^\]]+\]:[ \t]*)(\S+)(.*)$/gm,
+    (match, defPrefix: string, rawUrl: string, rest: string) => {
+      const unwrapped = rawUrl.startsWith('<') && rawUrl.endsWith('>') ? rawUrl.slice(1, -1) : rawUrl;
+      if (!isRelativeTarget(unwrapped)) return match;
+      return `${defPrefix}${rewriteRelativeGitHubUrl(unwrapped, 'blob', repoCtx)}${rest}`;
+    }
+  );
+
   return text;
 }
 
@@ -478,13 +504,16 @@ export function cleanMarkdownExcerpt(
     .map((segment, idx) => {
       // Odd indices are captured fenced code blocks — preserve verbatim
       if (idx % 2 === 1) return segment;
-      // Also preserve inline backtick code spans outside fenced blocks
+      // Preserve inline backtick code spans while stripping HTML / badge walls
       const inlineParts = segment.split(INLINE_CODE_SPAN_RE);
-      return inlineParts
+      const htmlCleaned = inlineParts
         .map((part, inlineIdx) =>
           inlineIdx % 2 === 1 ? part : cleanHtmlChunkOutsideCode(part, repoCtx)
         )
         .join('');
+      return repoCtx
+        ? rewriteRelativeMarkdownLinksOutsideInlineCode(htmlCleaned, repoCtx)
+        : htmlCleaned;
     })
     .join('');
 
