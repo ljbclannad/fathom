@@ -235,10 +235,11 @@ describe('Edge cache middleware & resilience protections', () => {
     const items1 = (await res1.json()) as ItemCard[];
     expect(items1).toHaveLength(1);
     expect(items1[0].id).toBe(101);
-    expect(query).toHaveBeenCalledTimes(1);
+    // 1 primary feed query + 1 lean 14-day resonance sibling lookback query on MISS
+    expect(query).toHaveBeenCalledTimes(2);
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
-    // 2nd request with reordered query params -> HIT, zero DB calls!
+    // 2nd request with reordered query params -> HIT, zero additional DB calls!
     const res2 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?days=1&limit=40'),
       env
@@ -251,7 +252,7 @@ describe('Edge cache middleware & resilience protections', () => {
     const items2 = (await res2.json()) as ItemCard[];
     expect(items2).toHaveLength(1);
     expect(items2[0].id).toBe(101);
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it('strictly bypasses cache for Authorization Bearer and auth Cookie requests without polluting public cache', async () => {

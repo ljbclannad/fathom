@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { ensureDailyDigest } from './analyzer/qaAndDigest';
@@ -79,6 +79,14 @@ export const HTML_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
+export const TEXT_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+};
+
+export const HTML_EDGE_CACHE_CONTROL =
+  'public, max-age=300, s-maxage=600, stale-while-revalidate=1200';
+
 function applyHtmlSecurityHeaders(headers: Headers): Headers {
   for (const [key, value] of Object.entries(HTML_SECURITY_HEADERS)) {
     if (!headers.has(key)) {
@@ -86,6 +94,78 @@ function applyHtmlSecurityHeaders(headers: Headers): Headers {
     }
   }
   return headers;
+}
+
+function buildAssetVersionedCacheKey(
+  reqUrl: string,
+  baseHtmlRes: Response,
+  baseHtml: string
+): Request {
+  const assetFingerprint =
+    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
+    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
+    'default';
+
+  const canonicalReq = buildCanonicalCacheKey(reqUrl);
+  const versionedUrl = new URL(canonicalReq.url);
+  versionedUrl.searchParams.set('__asset', assetFingerprint);
+  return new Request(versionedUrl.toString(), { method: 'GET' });
+}
+
+async function matchHtmlEdgeCache(
+  edgeCache: Cache | null,
+  cacheKey: Request
+): Promise<Response | null> {
+  if (!edgeCache) {
+    return null;
+  }
+  try {
+    const cached = await edgeCache.match(cacheKey);
+    if (!cached) {
+      return null;
+    }
+    const headers = applyHtmlSecurityHeaders(new Headers(cached.headers));
+    headers.set('X-Fathom-Cache', 'HIT');
+    if (!headers.get('Vary')) {
+      headers.set('Vary', 'Authorization, Cookie');
+    }
+    return new Response(cached.body, {
+      status: cached.status,
+      statusText: cached.statusText,
+      headers,
+    });
+  } catch {
+    // Fall through to origin on transient Cache API error
+    return null;
+  }
+}
+
+async function storeHtmlEdgeCache(
+  c: Context<AppEnv>,
+  edgeCache: Cache | null,
+  cacheKey: Request,
+  response: Response
+): Promise<void> {
+  if (!edgeCache) {
+    return;
+  }
+  const toStore = response.clone();
+  const putPromise = Promise.resolve(edgeCache.put(cacheKey, toStore)).catch(() => {
+    // Best-effort cache write
+  });
+  let scheduled = false;
+  try {
+    const ctx = c.executionCtx;
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+      scheduled = true;
+    }
+  } catch {
+    // executionCtx unavailable in unit tests
+  }
+  if (!scheduled) {
+    await putPromise;
+  }
 }
 
 export const app = new Hono<AppEnv>();
@@ -194,6 +274,7 @@ app.get('/sitemap.xml', async (c) => {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
       'Cache-Control': 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200',
+      ...TEXT_SECURITY_HEADERS,
     },
   });
 });
@@ -232,6 +313,7 @@ app.get('/llms.txt', async (c) => {
     'Cache-Control': dbSucceeded
       ? 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
       : 'public, max-age=30',
+    ...TEXT_SECURITY_HEADERS,
   };
   if (!dbSucceeded) {
     headers['X-Fathom-Skip-Cache'] = '1';
@@ -264,35 +346,11 @@ app.get('/weekly', async (c) => {
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
   const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
 
-  const assetFingerprint =
-    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
-    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
-    'default';
-
-  const canonicalReq = buildCanonicalCacheKey(c.req.url);
-  const versionedUrl = new URL(canonicalReq.url);
-  versionedUrl.searchParams.set('__asset', assetFingerprint);
-  const cacheKey = new Request(versionedUrl.toString(), { method: 'GET' });
-
-  if (edgeCache) {
-    try {
-      const cached = await edgeCache.match(cacheKey);
-      if (cached) {
-        const headers = applyHtmlSecurityHeaders(new Headers(cached.headers));
-        headers.set('X-Fathom-Cache', 'HIT');
-        if (!headers.get('Vary')) {
-          headers.set('Vary', 'Authorization, Cookie');
-        }
-        return new Response(cached.body, {
-          status: cached.status,
-          statusText: cached.statusText,
-          headers,
-        });
-      }
-    } catch {
-      // Fall through to origin on transient Cache API error
-    }
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
   }
 
   let injectedHtml = baseHtml;
@@ -318,7 +376,7 @@ app.get('/weekly', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? 'public, max-age=300, s-maxage=600'
+      ? HTML_EDGE_CACHE_CONTROL
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -327,35 +385,20 @@ app.get('/weekly', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && seoSucceeded) {
-    const toStore = response.clone();
-    const putPromise = Promise.resolve(edgeCache.put(cacheKey, toStore)).catch(() => {
-      // Best-effort cache write
-    });
-    let scheduled = false;
-    try {
-      const ctx = c.executionCtx;
-      if (ctx && typeof ctx.waitUntil === 'function') {
-        ctx.waitUntil(putPromise);
-        scheduled = true;
-      }
-    } catch {
-      // executionCtx unavailable in unit tests
-    }
-    if (!scheduled) {
-      await putPromise;
-    }
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
   }
 
   return response;
 });
 
 // Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
 app.get('/items/:id', async (c) => {
   if (!c.env.ASSETS) {
     return c.json(
@@ -378,26 +421,51 @@ app.get('/items/:id', async (c) => {
   }
 
   const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
   let injectedHtml = baseHtml;
+  let itemFound = false;
   try {
     const sql = getSql(c.env);
     const item = await queryItemForOg(sql, itemId);
     if (item) {
       const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
       injectedHtml = injectItemOgTags(baseHtml, item, baseUrl);
+      itemFound = true;
     }
   } catch (err) {
     console.warn(`[fathom-worker] Dynamic OG lookup failed for /items/${itemId}:`, err);
   }
 
-  return new Response(injectedHtml, {
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : itemFound
+      ? HTML_EDGE_CACHE_CONTROL
+      : 'public, max-age=30';
+
+  const response = new Response(injectedHtml, {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq || !itemFound ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
+
+  if (edgeCache && itemFound) {
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+  }
+
+  return response;
 });
 
 // Serve static SPA assets & /mascot/* from Workers Static Assets binding

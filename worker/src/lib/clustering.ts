@@ -284,6 +284,45 @@ export function extractSearchToken(eventKey: string | null | undefined): string 
   return null;
 }
 
+export function extractBatchSearchToken(eventKey: string | null | undefined): string | null {
+  if (!eventKey || !eventKey.trim()) return null;
+  // Preserve query ID for HN discussion-only URLs so batch LIKE matching stays selective
+  if (eventKey.startsWith('url:news.ycombinator.com/item?')) {
+    return eventKey.slice('url:'.length) || null;
+  }
+  return extractSearchToken(eventKey);
+}
+
+export function collectSiblingLikePatterns(
+  cards: Array<Pick<ItemCard, 'canonicalUrl' | 'metadata' | 'title' | 'rawSummary' | 'eventKey'>>,
+  maxKeys = 60
+): string[] {
+  if (!cards || cards.length === 0 || maxKeys <= 0) {
+    return [];
+  }
+  const seenKeys = new Set<string>();
+  const seenPatterns = new Set<string>();
+  const patterns: string[] = [];
+
+  for (const card of cards) {
+    if (seenKeys.size >= maxKeys) {
+      break;
+    }
+    const eventKey = card.eventKey ?? extractEventKeyFromCard(card);
+    if (!eventKey || seenKeys.has(eventKey)) {
+      continue;
+    }
+    seenKeys.add(eventKey);
+    const token = extractBatchSearchToken(eventKey);
+    const pattern = toSqlLikePattern(token);
+    if (pattern && !seenPatterns.has(pattern)) {
+      seenPatterns.add(pattern);
+      patterns.push(pattern);
+    }
+  }
+  return patterns;
+}
+
 export function toSqlLikePattern(token: string | null | undefined): string | null {
   if (!token || !token.trim()) return null;
   const escaped = token
@@ -562,6 +601,14 @@ export function clusterItems(
   candidates: ItemCard[],
   proximityDays = DEFAULT_PROXIMITY_DAYS
 ): ItemCard[] {
+  return clusterItemsWithSiblings(candidates, [], proximityDays);
+}
+
+export function clusterItemsWithSiblings(
+  candidates: ItemCard[],
+  externalSiblings: ItemCard[] = [],
+  proximityDays = DEFAULT_PROXIMITY_DAYS
+): ItemCard[] {
   if (!candidates || candidates.length === 0) return [];
   const proximityMs = proximityDays > 0 ? proximityDays * MS_PER_DAY : Number.POSITIVE_INFINITY;
 
@@ -588,16 +635,35 @@ export function clusterItems(
     }
   }
 
+  const siblingsByKey = new Map<string, ItemCard[]>();
+  if (externalSiblings && externalSiblings.length > 0 && groupedByKey.size > 0) {
+    for (const sibling of externalSiblings) {
+      if (!sibling) continue;
+      const sibKey = extractEventKeyFromCard(sibling);
+      if (!sibKey || !groupedByKey.has(sibKey)) {
+        continue;
+      }
+      const bucket = siblingsByKey.get(sibKey);
+      if (bucket) {
+        bucket.push(sibling);
+      } else {
+        siblingsByKey.set(sibKey, [sibling]);
+      }
+    }
+  }
+
   const result: ItemCard[] = [...unkeyed];
 
   for (const [eventKey, bucket] of groupedByKey.entries()) {
     const sorted = [...bucket].sort(comparePrimaryCandidate);
+    const keySiblings = siblingsByKey.get(eventKey) ?? [];
     let remaining = sorted;
 
     while (remaining.length > 0) {
       const primary = remaining[0];
       const anchorMs = effectiveTimestampMs(primary.publishedAt, primary.fetchedAt);
       const members: ItemCard[] = [primary];
+      const seenIds = new Set<number>([primary.id]);
       const nextRemaining: ItemCard[] = [];
 
       for (let i = 1; i < remaining.length; i++) {
@@ -605,9 +671,23 @@ export function clusterItems(
         const otherMs = effectiveTimestampMs(other.publishedAt, other.fetchedAt);
         if (withinProximity(anchorMs, otherMs, proximityMs)) {
           members.push(other);
+          seenIds.add(other.id);
         } else {
           nextRemaining.push(other);
         }
+      }
+
+      // Enrich primary cluster with eligible 14-day cross-source siblings without resurrecting them as primaries
+      for (const sibling of keySiblings) {
+        if (seenIds.has(sibling.id)) {
+          continue;
+        }
+        const sibMs = effectiveTimestampMs(sibling.publishedAt, sibling.fetchedAt);
+        if (!withinProximity(anchorMs, sibMs, proximityMs)) {
+          continue;
+        }
+        members.push(sibling);
+        seenIds.add(sibling.id);
       }
 
       result.push(buildClusteredCard(primary, members, eventKey));

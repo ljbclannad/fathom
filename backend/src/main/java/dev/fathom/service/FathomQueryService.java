@@ -54,6 +54,7 @@ public class FathomQueryService {
     public static final int MIN_WEEKLY_LIMIT = 1;
     public static final int MAX_WEEKLY_LIMIT = 20;
     public static final int MAX_WEEKLY_CANDIDATE_WINDOW = 80;
+    public static final int MAX_SIBLING_LOOKBACK_LIMIT = 600;
     public static final Set<String> GENERIC_FILLER_TAGS = Set.of("article", "repo", "release", "github", "news");
 
     private final SourceMapper sourceMapper;
@@ -349,7 +350,11 @@ public class FathomQueryService {
                 ? candidates.subList(0, candidateWindow)
                 : candidates;
         int proximityDays = Math.max(EventClustering.DEFAULT_PROXIMITY_DAYS, effectiveDays);
-        List<ItemCardDto> topItems = clusterWeeklyItems(candidateSlice, effectiveLimit, proximityDays);
+        OffsetDateTime lookbackStart = now.minusDays(proximityDays);
+        List<ItemCardDto> siblingPool = collectRecentResonanceSiblings(
+                items, sourcesById, analysesByItemId, candidateSlice, lookbackStart, 60
+        );
+        List<ItemCardDto> topItems = clusterWeeklyItems(candidateSlice, siblingPool, effectiveLimit, proximityDays);
 
         return new WeeklyTopDto(
                 effectiveDays,
@@ -371,15 +376,82 @@ public class FathomQueryService {
     }
 
     public static List<ItemCardDto> clusterWeeklyItems(List<ItemCardDto> orderedCandidates, int limit, int proximityDays) {
+        return clusterWeeklyItems(orderedCandidates, List.of(), limit, proximityDays);
+    }
+
+    public static List<ItemCardDto> clusterWeeklyItems(List<ItemCardDto> orderedCandidates,
+                                                       List<ItemCardDto> externalSiblings,
+                                                       int limit,
+                                                       int proximityDays) {
         if (orderedCandidates == null || orderedCandidates.isEmpty() || limit <= 0) {
             return List.of();
         }
-        List<ItemCardDto> clustered = new ArrayList<>(EventClustering.clusterItems(orderedCandidates, proximityDays));
+        List<ItemCardDto> clustered = new ArrayList<>(
+                EventClustering.clusterItemsWithSiblings(orderedCandidates, externalSiblings, proximityDays)
+        );
         clustered.sort(feedComparator("score"));
         if (clustered.size() <= limit) {
             return clustered;
         }
         return new ArrayList<>(clustered.subList(0, limit));
+    }
+
+    private List<ItemCardDto> collectRecentResonanceSiblings(List<ItemEntity> allItems,
+                                                             Map<Long, SourceEntity> sourcesById,
+                                                             Map<Long, ItemAnalysisEntity> analysesByItemId,
+                                                             List<ItemCardDto> primaryCandidates,
+                                                             OffsetDateTime lookbackStart,
+                                                             int maxKeys) {
+        if (allItems == null || allItems.isEmpty() || primaryCandidates == null || primaryCandidates.isEmpty() || maxKeys <= 0) {
+            return List.of();
+        }
+        Set<String> targetEventKeys = new LinkedHashSet<>();
+        for (ItemCardDto card : primaryCandidates) {
+            if (targetEventKeys.size() >= maxKeys) {
+                break;
+            }
+            if (card == null) {
+                continue;
+            }
+            String eventKey = card.eventKey() != null ? card.eventKey() : EventClustering.extractEventKey(card);
+            if (eventKey != null && !eventKey.isBlank()) {
+                targetEventKeys.add(eventKey);
+            }
+        }
+        if (targetEventKeys.isEmpty()) {
+            return List.of();
+        }
+
+        List<ItemCardDto> siblings = new ArrayList<>();
+        for (ItemEntity item : allItems) {
+            if (item == null) {
+                continue;
+            }
+            OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
+            if (effectiveTime == null || effectiveTime.isBefore(lookbackStart)) {
+                continue;
+            }
+            String eventKey = EventClustering.extractEventKey(
+                    item.getCanonicalUrl(),
+                    item.getMetadataJson(),
+                    item.getTitle(),
+                    item.getRawSummary()
+            );
+            if (eventKey == null || !targetEventKeys.contains(eventKey)) {
+                continue;
+            }
+            SourceEntity source = item.getSourceId() != null ? sourcesById.get(item.getSourceId()) : null;
+            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+            siblings.add(ApiDtos.toCard(item, source, analysis, null));
+        }
+
+        if (siblings.size() > MAX_SIBLING_LOOKBACK_LIMIT) {
+            siblings.sort(Comparator.comparingInt(FathomQueryService::effectiveScore).reversed()
+                    .thenComparing(FathomQueryService::effectivePublishedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                    .thenComparing(ItemCardDto::id, Comparator.nullsLast(Comparator.reverseOrder())));
+            return new ArrayList<>(siblings.subList(0, MAX_SIBLING_LOOKBACK_LIMIT));
+        }
+        return siblings;
     }
 
     public static String resolveWeeklyDedupKey(ItemCardDto card) {
@@ -506,7 +578,17 @@ public class FathomQueryService {
             List<ItemCardDto> window = result.size() > candidateWindow
                     ? result.subList(0, candidateWindow)
                     : result;
-            result = new ArrayList<>(EventClustering.clusterItems(window, EventClustering.DEFAULT_PROXIMITY_DAYS));
+            int lookbackDays = (days != null && days > EventClustering.DEFAULT_PROXIMITY_DAYS)
+                    ? Math.min(days, 30)
+                    : EventClustering.DEFAULT_PROXIMITY_DAYS;
+            OffsetDateTime lookbackStart = OffsetDateTime.now(ZoneOffset.UTC).minusDays(lookbackDays);
+            int maxKeys = Math.min(80, Math.max(60, safeOffset + max + 20));
+            List<ItemCardDto> siblingPool = collectRecentResonanceSiblings(
+                    items, sourcesById, analysesByItemId, window, lookbackStart, maxKeys
+            );
+            result = new ArrayList<>(
+                    EventClustering.clusterItemsWithSiblings(window, siblingPool, EventClustering.DEFAULT_PROXIMITY_DAYS)
+            );
             result.sort(feedComparator(sort));
         }
 

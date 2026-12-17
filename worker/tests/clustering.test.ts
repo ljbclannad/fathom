@@ -528,4 +528,189 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       sqlSpy.mockRestore();
     }
   });
+
+  it('enriches /api/digests/weekly with lower-scored 14-day sibling outside top-N slice and /api/items?days=1 with 3-day-old sibling without resurrecting old/skip items', async () => {
+    const env = createTestEnv();
+    const now = Date.now();
+    const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
+    const daysAgo = (d: number) => new Date(now - d * 24 * 3_600_000).toISOString();
+
+    // Primary high-score Claude Code release (score 88) inside weekly & 24h windows
+    const claudePrimary = makeDbRow({
+      id: 3,
+      source_id: 5,
+      source_name: 'Releases: anthropics/claude-code',
+      source_pack_code: 'ai_agent',
+      canonical_url: 'https://github.com/anthropics/claude-code/releases/tag/v1.0.42',
+      provenance: 'official',
+      title: 'anthropics/claude-code v1.0.42',
+      title_zh: 'Claude Code v1.0.42 发布',
+      summary_zh: '沙箱与子 Agent 预算',
+      metadata_json: { repo_full_name: 'anthropics/claude-code', stars: 42000 },
+      score: 88,
+      verdict: 'must_read',
+      published_at: hoursAgo(4),
+      fetched_at: hoursAgo(4),
+    });
+
+    // Competing solo item (score 90) inside weekly & 24h windows -> #3 boosted 88+3=91 outranks it!
+    const soloHigh = makeDbRow({
+      id: 736,
+      source_id: 10,
+      source_name: 'GitHub Agent Radar',
+      source_pack_code: 'ai_agent',
+      canonical_url: 'https://github.com/bytedance/deer-flow',
+      provenance: 'github_radar',
+      title: 'bytedance/deer-flow',
+      metadata_json: { repo_full_name: 'bytedance/deer-flow', stars: 30000 },
+      score: 90,
+      verdict: 'must_read',
+      published_at: hoursAgo(6),
+      fetched_at: hoursAgo(6),
+    });
+
+    // Lower-scored sibling #324 (score 62, 3 days old) from a second source ->
+    // NOT returned in weekly top-N slice AND NOT returned in days=1 query, ONLY in 14-day sibling batch query!
+    const claudeSibling = {
+      id: 324,
+      source_id: 32,
+      source_name: 'Anthropic Official Repos & Cookbooks',
+      provenance: 'official',
+      title: 'anthropics/claude-code',
+      canonical_url: 'https://github.com/anthropics/claude-code',
+      published_at: daysAgo(3),
+      fetched_at: daysAgo(3),
+      metadata_json: { repo_full_name: 'anthropics/claude-code' },
+      analysis_id: 3240,
+      title_zh: null,
+      title_en: null,
+      score: 62,
+      verdict: 'skim',
+    };
+
+    // Fresh 24h skip item + 2-day-old sibling from second source -> skip MUST NEVER be boosted
+    const freshSkip = makeDbRow({
+      id: 801,
+      source_id: 50,
+      source_name: 'Community Feed A',
+      canonical_url: 'https://example.com/pr-launch',
+      provenance: 'community',
+      title: 'PR Launch',
+      score: 25,
+      verdict: 'skip',
+      published_at: hoursAgo(2),
+      fetched_at: hoursAgo(2),
+    });
+    const skipSibling = {
+      id: 802,
+      source_id: 51,
+      source_name: 'Community Feed B',
+      provenance: 'community',
+      title: 'PR Launch Discussion',
+      canonical_url: 'https://www.example.com/pr-launch?utm_source=hn',
+      published_at: daysAgo(2),
+      fetched_at: daysAgo(2),
+      metadata_json: {},
+      analysis_id: 8020,
+      title_zh: null,
+      title_en: null,
+      score: 70,
+      verdict: 'skim',
+    };
+
+    const capturedSiblingSqls: Array<{ sqlText: string; params: unknown[] }> = [];
+
+    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
+      if (sqlText.includes('total_signals')) {
+        return [{ total_signals: 120, analyzed_count: 110, must_read_count: 15 }];
+      }
+      if (sqlText.includes('GROUP BY')) {
+        return [{ pack_code: 'ai_agent', count: 100 }];
+      }
+      if (sqlText.includes('ILIKE ANY($2::text[])')) {
+        capturedSiblingSqls.push({ sqlText, params });
+        // Lean 14-day sibling lookback returns lower-scored & older siblings
+        return [claudeSibling, skipSibling];
+      }
+      if (sqlText.includes('i.source_id = $1')) {
+        return [claudePrimary];
+      }
+      if (sqlText.includes("LOWER(a.verdict) <> 'skip'")) {
+        // Primary query excludes skip and drops score-62 / 3-day-old sibling
+        return [soloHigh, claudePrimary];
+      }
+      // Primary query without excludeSkip
+      return [soloHigh, claudePrimary, freshSkip];
+    });
+
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+    try {
+      // 1. GET /api/digests/weekly picks up score-62 sibling #324 -> #3 boosts 88+3=91 & outranks #736 (90)
+      const weeklyRes = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
+        env
+      );
+      expect(weeklyRes.status).toBe(200);
+      const weekly = (await weeklyRes.json()) as WeeklyTopResponse;
+      expect(weekly.items.map((c) => c.id)).toEqual([3, 736]);
+      expect(weekly.items[0].resonanceCount).toBe(2);
+      expect(weekly.items[0].resonanceBoost).toBe(3);
+      expect(weekly.items[0].analysis?.score).toBe(91);
+      expect(weekly.items[0].relatedSignals.map((s) => s.id)).toEqual([324]);
+      // Sibling SQL is lean: strips skill_md_content, never selects raw_content, bounded LIMIT 600
+      expect(capturedSiblingSqls).toHaveLength(1);
+      expect(capturedSiblingSqls[0].sqlText).toContain("- 'skill_md_content'");
+      expect(capturedSiblingSqls[0].sqlText).not.toContain('raw_content');
+      expect(capturedSiblingSqls[0].sqlText).toContain('LIMIT 600');
+      expect(capturedSiblingSqls[0].params[1]).toContain('%anthropics/claude-code%');
+
+      // 2. GET /api/items?days=1&excludeSkip=true -> ONLY 24h items returned (#324 NOT resurrected), #3 enriched
+      capturedSiblingSqls.length = 0;
+      const day1Res = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/items?days=1&excludeSkip=true&limit=20'),
+        env
+      );
+      expect(day1Res.status).toBe(200);
+      const day1 = (await day1Res.json()) as ItemCard[];
+      expect(day1.map((c) => c.id)).toEqual([3, 736]);
+      expect(day1[0].resonanceCount).toBe(2);
+      expect(day1[0].resonanceBoost).toBe(3);
+      expect(day1[0].analysis?.score).toBe(91);
+      expect(day1[0].relatedSignals.map((s) => s.id)).toEqual([324]);
+      expect(capturedSiblingSqls).toHaveLength(1);
+
+      // 3. GET /api/items?days=1 (with skip included) -> skip item #801 is NEVER resonance-boosted
+      const day1WithSkipRes = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/items?days=1&limit=20'),
+        env
+      );
+      expect(day1WithSkipRes.status).toBe(200);
+      const day1WithSkip = (await day1WithSkipRes.json()) as ItemCard[];
+      expect(day1WithSkip.map((c) => c.id)).toEqual([3, 736, 801]);
+      const skipCard = day1WithSkip[2];
+      expect(skipCard.resonanceCount).toBe(2);
+      expect(skipCard.resonanceBoost).toBe(0);
+      expect(skipCard.analysis?.score).toBe(25);
+      expect(skipCard.analysis?.verdict).toBe('skip');
+
+      // 4. GET /api/items?sourceId=5 -> bypasses clustering & runs ZERO sibling lookback queries
+      capturedSiblingSqls.length = 0;
+      const srcRes = await app.fetch(
+        new Request('https://fathom.example.workers.dev/api/items?sourceId=5&days=1'),
+        env
+      );
+      expect(srcRes.status).toBe(200);
+      const srcItems = (await srcRes.json()) as ItemCard[];
+      expect(srcItems.map((c) => c.id)).toEqual([3]);
+      expect(srcItems[0].resonanceCount).toBe(1);
+      expect(srcItems[0].resonanceBoost).toBe(0);
+      expect(srcItems[0].analysis?.score).toBe(88);
+      expect(srcItems[0].relatedSignals).toEqual([]);
+      expect(capturedSiblingSqls).toHaveLength(0);
+    } finally {
+      sqlSpy.mockRestore();
+    }
+  });
 });

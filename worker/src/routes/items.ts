@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { requireAuth } from '../auth';
 import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
 import {
-  clusterItems,
+  clusterItemsWithSiblings,
+  collectSiblingLikePatterns,
   DEFAULT_PROXIMITY_DAYS,
   enrichItemDetail,
   extractEventKey,
@@ -28,10 +29,13 @@ export type ItemSortMode = 'score' | 'latest';
 export const DEFAULT_FEED_LIMIT = 40;
 export const MAX_FEED_LIMIT = 100;
 export const MAX_EXTENDED_LIMIT = 300;
+export const MAX_SIBLING_LOOKBACK_LIMIT = 600;
 export const MAX_DETAIL_RAW_CONTENT_CHARS = 24_000;
 export const MAX_DETAIL_SKILL_MD_CHARS = 16_000;
 export const DETAIL_TRUNCATION_SUFFIX =
   '\n\n… (content truncated for performance; open original link for full text)';
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const ITEM_CARD_METADATA_KEYS = [
   'stars',
@@ -278,6 +282,93 @@ export function mapItemCard(row: Record<string, unknown>, authenticated: boolean
   };
 }
 
+export interface ResonanceSiblingLookupOptions {
+  lookbackDays?: number;
+  maxKeys?: number;
+  nowMs?: number;
+}
+
+function mapSiblingCard(row: Record<string, unknown>): ItemCard {
+  const normalizedRow =
+    row.analysis_id === undefined && row.score !== undefined && row.score !== null
+      ? { ...row, analysis_id: Number(row.id) }
+      : row;
+  return mapItemCard(normalizedRow, false);
+}
+
+/**
+ * Executes at most ONE lean batch SQL query over the past 14 days (bounded to 600 rows)
+ * selecting only lightweight columns needed to compute eventKey and RelatedSignal metadata
+ * (never raw_content or skill_md_content).
+ */
+export async function queryRecentResonanceSiblings(
+  sql: SqlClient,
+  candidateCards: ItemCard[],
+  options: ResonanceSiblingLookupOptions = {}
+): Promise<ItemCard[]> {
+  if (!candidateCards || candidateCards.length === 0) {
+    return [];
+  }
+  const maxKeys = options.maxKeys ?? 60;
+  const likePatterns = collectSiblingLikePatterns(candidateCards, maxKeys);
+  if (likePatterns.length === 0) {
+    return [];
+  }
+
+  const lookbackDays = Math.max(
+    DEFAULT_PROXIMITY_DAYS,
+    Math.min(Math.trunc(options.lookbackDays ?? DEFAULT_PROXIMITY_DAYS), 30)
+  );
+  const nowMs =
+    typeof options.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const lookbackStart = new Date(nowMs - lookbackDays * MS_PER_DAY).toISOString();
+
+  const siblingSql = `
+    SELECT
+      i.id,
+      i.source_id,
+      s.name AS source_name,
+      i.provenance,
+      i.title,
+      i.canonical_url,
+      i.published_at,
+      i.fetched_at,
+      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      a.id AS analysis_id,
+      a.title_zh,
+      a.title_en,
+      a.score,
+      a.verdict
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
+      AND (
+        i.canonical_url ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'repo_full_name', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'external_url', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'story_url', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'arxiv_url', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'arxivUrl', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'arxiv_id', '') ILIKE ANY($2::text[])
+        OR COALESCE(i.metadata_json->>'arxivId', '') ILIKE ANY($2::text[])
+      )
+    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+    LIMIT ${MAX_SIBLING_LOOKBACK_LIMIT}
+  `;
+
+  try {
+    const rawRows = await sql.query(siblingSql, [lookbackStart, likePatterns]);
+    const rows = Array.isArray(rawRows) ? (rawRows as Record<string, unknown>[]) : [];
+    return rows.map((row) => mapSiblingCard(row));
+  } catch (err) {
+    console.warn('[fathom-worker] 14-day resonance sibling lookback failed (best-effort):', err);
+    return [];
+  }
+}
+
 export async function queryItemCards(
   sql: SqlClient,
   filter: ItemListFilter,
@@ -467,7 +558,17 @@ export async function queryItemCards(
     return cards;
   }
 
-  const clustered = clusterItems(cards, DEFAULT_PROXIMITY_DAYS);
+  const lookbackDays =
+    typeof filter.days === 'number' && Number.isSafeInteger(filter.days) && filter.days > DEFAULT_PROXIMITY_DAYS
+      ? Math.min(filter.days, 30)
+      : DEFAULT_PROXIMITY_DAYS;
+  const maxKeys = Math.min(80, Math.max(60, safeOffset + max + 20));
+  const siblingCards =
+    cards.length > 0
+      ? await queryRecentResonanceSiblings(sql, cards, { lookbackDays, maxKeys })
+      : [];
+
+  const clustered = clusterItemsWithSiblings(cards, siblingCards, DEFAULT_PROXIMITY_DAYS);
   const sorted = sortItemCards(clustered, normalizeItemSort(filter.sort));
   return sorted.slice(safeOffset, safeOffset + max);
 }

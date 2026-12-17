@@ -146,6 +146,12 @@ public final class EventClustering {
     }
 
     public static List<ItemCardDto> clusterItems(List<ItemCardDto> candidates, int proximityDays) {
+        return clusterItemsWithSiblings(candidates, List.of(), proximityDays);
+    }
+
+    public static List<ItemCardDto> clusterItemsWithSiblings(List<ItemCardDto> candidates,
+                                                             List<ItemCardDto> externalSiblings,
+                                                             int proximityDays) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
@@ -166,6 +172,20 @@ public final class EventClustering {
             }
         }
 
+        Map<String, List<ItemCardDto>> siblingsByKey = new HashMap<>();
+        if (externalSiblings != null && !externalSiblings.isEmpty() && !groupedByKey.isEmpty()) {
+            for (ItemCardDto sibling : externalSiblings) {
+                if (sibling == null) {
+                    continue;
+                }
+                String sibKey = extractEventKey(sibling);
+                if (sibKey == null || !groupedByKey.containsKey(sibKey)) {
+                    continue;
+                }
+                siblingsByKey.computeIfAbsent(sibKey, k -> new ArrayList<>()).add(sibling);
+            }
+        }
+
         List<ItemCardDto> result = new ArrayList<>(unkeyed.size() + groupedByKey.size());
         result.addAll(unkeyed);
 
@@ -173,21 +193,43 @@ public final class EventClustering {
             String eventKey = entry.getKey();
             List<ItemCardDto> bucket = new ArrayList<>(entry.getValue());
             bucket.sort(PRIMARY_CANDIDATE_COMPARATOR);
+            List<ItemCardDto> keySiblings = siblingsByKey.getOrDefault(eventKey, List.of());
 
             List<ItemCardDto> remaining = bucket;
             while (!remaining.isEmpty()) {
                 ItemCardDto primary = remaining.get(0);
                 Long anchorMs = effectiveTimestampMs(primary);
                 List<ItemCardDto> clusterMembers = new ArrayList<>();
+                Set<Long> seenIds = new HashSet<>();
                 List<ItemCardDto> nextRemaining = new ArrayList<>();
                 clusterMembers.add(primary);
+                if (primary.id() != null) {
+                    seenIds.add(primary.id());
+                }
 
                 for (int i = 1; i < remaining.size(); i++) {
                     ItemCardDto other = remaining.get(i);
                     if (withinProximity(anchorMs, effectiveTimestampMs(other), proximityMs)) {
                         clusterMembers.add(other);
+                        if (other.id() != null) {
+                            seenIds.add(other.id());
+                        }
                     } else {
                         nextRemaining.add(other);
+                    }
+                }
+
+                // Enrich primary cluster with eligible 14-day cross-source siblings without resurrecting them as primaries
+                for (ItemCardDto sibling : keySiblings) {
+                    if (sibling.id() != null && seenIds.contains(sibling.id())) {
+                        continue;
+                    }
+                    if (!withinProximity(anchorMs, effectiveTimestampMs(sibling), proximityMs)) {
+                        continue;
+                    }
+                    clusterMembers.add(sibling);
+                    if (sibling.id() != null) {
+                        seenIds.add(sibling.id());
                     }
                 }
 

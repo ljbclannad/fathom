@@ -214,6 +214,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
       );
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
 
       const xml = await res1.text();
       expect(xml).toContain('<loc>https://radar.manbangbang.com/</loc>');
@@ -222,10 +224,12 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(xml).toContain('<loc>https://radar.manbangbang.com/items/800</loc>');
       expect(query).toHaveBeenCalledTimes(1);
 
-      // 2nd request hits edge cache with zero additional DB queries
+      // 2nd request hits edge cache with zero additional DB queries and preserves security headers
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(res2.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res2.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       expect(query).toHaveBeenCalledTimes(1);
 
       // Verify helper clamps limits to 500
@@ -358,6 +362,133 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         tags: ['ai', 'oss'],
         score: 89,
       });
+    });
+
+    it('caches GET /items/:id HTML with asset-hash versioning (MISS -> HIT), preserves 4 security headers, busts on asset change, and bypasses missing items or auth', async () => {
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const v1Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-BUNDLEV1.js');
+      const v2Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-BUNDLEV2.js');
+
+      const assetsFetch = vi.fn(async () => {
+        return new Response(v1Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"deploy-v1"' },
+        });
+      });
+
+      const query = vi.fn(async (_sqlText: string, params: unknown[]) => {
+        if (params[0] === 999999) {
+          return [];
+        }
+        return [
+          {
+            id: 736,
+            title: 'Production Agent Evals',
+            author: 'Anthropic',
+            canonical_url: 'https://www.anthropic.com/engineering/agent-evals',
+            published_at: '2026-12-14T08:00:00.000Z',
+            source_name: 'Anthropic Engineering',
+            title_zh: '生产级 Agent 评测指南',
+            title_en: 'Production Agent Evals',
+            summary_zh: '系统拆解多轮 Agent 评测体系。',
+            summary_en: 'Practical production agent evals.',
+            one_liner: 'Practical evals.',
+            highlights_zh_json: ['多轮评测'],
+            highlights_en_json: ['Multi-turn evals'],
+            tags_json: ['agent', 'evals'],
+            score: 92,
+          },
+        ];
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      const assertAllSecurityHeaders = (res: Response) => {
+        expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+        expect(res.headers.get('X-Frame-Options')).toBe('DENY');
+        expect(res.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+        expect(res.headers.get('Permissions-Policy')).toBe(
+          'camera=(), microphone=(), geolocation=()'
+        );
+      };
+
+      // 1. First anonymous GET /items/736 -> MISS, s-maxage=600, all 4 security headers, writes edge cache
+      const res1 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(res1.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+      );
+      expect(res1.headers.get('Vary')).toBe('Authorization, Cookie');
+      assertAllSecurityHeaders(res1);
+      const html1 = await res1.text();
+      expect(html1).toContain('[92分] 生产级 Agent 评测指南 — Fathom');
+      expect(html1).toContain('/assets/index-BUNDLEV1.js');
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(mockCache.put).toHaveBeenCalledTimes(1);
+
+      // 2. Second anonymous GET /items/736 -> HIT, zero additional DB calls, preserves all 4 security headers
+      const res2 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
+      expect(res2.status).toBe(200);
+      expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(res2.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+      );
+      assertAllSecurityHeaders(res2);
+      expect(await res2.text()).toBe(html1);
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // 3. Redeploy with new SPA index.html asset hash -> automatically invalidates cache (MISS) & serves v2 bundle
+      assetsFetch.mockImplementationOnce(async () => {
+        return new Response(v2Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"deploy-v2"' },
+        });
+      });
+      const res3 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
+      expect(res3.status).toBe(200);
+      expect(res3.headers.get('X-Fathom-Cache')).toBe('MISS');
+      assertAllSecurityHeaders(res3);
+      const html3 = await res3.text();
+      expect(html3).toContain('/assets/index-BUNDLEV2.js');
+      expect(query).toHaveBeenCalledTimes(2);
+
+      // 4. Non-existent item ID -> returns fallback SPA shell with BYPASS & short TTL, never poisons edge cache
+      const putCountBeforeMissing = mockCache.put.mock.calls.length;
+      const missingRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/999999'),
+        env
+      );
+      expect(missingRes.status).toBe(200);
+      expect(missingRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(missingRes.headers.get('Cache-Control')).toBe('public, max-age=30');
+      assertAllSecurityHeaders(missingRes);
+      expect(await missingRes.text()).toBe(v1Html);
+      expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeMissing);
+
+      // 5. Authenticated request bypasses edge cache cleanly
+      const authRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/736', {
+          headers: { Cookie: 'fathom_session=secret-token' },
+        }),
+        env
+      );
+      expect(authRes.status).toBe(200);
+      expect(authRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(authRes.headers.get('Cache-Control')).toBe('private, no-store');
+      assertAllSecurityHeaders(authRes);
+      expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeMissing);
     });
   });
 
@@ -701,6 +832,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
       );
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
 
       const body1 = await res1.text();
       expect(body1).toContain('# Fathom — AI 工程与开发者信号雷达');
@@ -711,11 +844,13 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       );
       const callsAfterMiss = query.mock.calls.length;
 
-      // 2nd request hits edge cache with zero additional DB queries
+      // 2nd request hits edge cache with zero additional DB queries and preserves security headers
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/llms.txt'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(res2.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res2.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       expect(await res2.text()).toBe(body1);
       expect(query.mock.calls.length).toBe(callsAfterMiss);
 

@@ -3,7 +3,7 @@ import { generateDigest, listDigests } from '../analyzer/qaAndDigest';
 import { requireAdmin } from '../auth';
 import { getSql, type SqlClient } from '../db';
 import {
-  clusterItems,
+  clusterItemsWithSiblings,
   DEFAULT_PROXIMITY_DAYS,
   extractEventKeyFromCard,
   sortItemCards,
@@ -14,7 +14,7 @@ import type {
   WeeklyPackCount,
   WeeklyTopResponse,
 } from '../types';
-import { mapItemCard, TRACTION_RANK_SQL } from './items';
+import { mapItemCard, queryRecentResonanceSiblings, TRACTION_RANK_SQL } from './items';
 
 export const DEFAULT_WEEKLY_DAYS = 7;
 export const MIN_WEEKLY_DAYS = 1;
@@ -79,12 +79,13 @@ export function resolveWeeklyDedupKey(card: ItemCard): string {
 export function deduplicateWeeklyItems(
   orderedCandidates: ItemCard[],
   limit: number,
-  proximityDays = DEFAULT_PROXIMITY_DAYS
+  proximityDays = DEFAULT_PROXIMITY_DAYS,
+  externalSiblings: ItemCard[] = []
 ): ItemCard[] {
   if (!orderedCandidates.length || limit <= 0) {
     return [];
   }
-  const clustered = clusterItems(orderedCandidates, proximityDays);
+  const clustered = clusterItemsWithSiblings(orderedCandidates, externalSiblings, proximityDays);
   const sorted = sortItemCards(clustered, 'score');
   return sorted.slice(0, limit);
 }
@@ -245,7 +246,16 @@ export async function queryWeeklyTop(
 
   const authenticated = userId !== null;
   const candidateCards = candidateRows.map((row) => mapItemCard(row, authenticated));
-  const items = deduplicateWeeklyItems(candidateCards, limit, Math.max(DEFAULT_PROXIMITY_DAYS, days));
+  const proximityDays = Math.max(DEFAULT_PROXIMITY_DAYS, days);
+  const siblingCards =
+    candidateCards.length > 0
+      ? await queryRecentResonanceSiblings(sql, candidateCards, {
+          lookbackDays: proximityDays,
+          maxKeys: 60,
+          nowMs,
+        })
+      : [];
+  const items = deduplicateWeeklyItems(candidateCards, limit, proximityDays, siblingCards);
 
   return {
     days,

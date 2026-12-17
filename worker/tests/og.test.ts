@@ -186,7 +186,10 @@ describe('og helpers & dynamic /items/:id injection', () => {
       const res = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
       expect(res.status).toBe(200);
       expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-      expect(res.headers.get('Cache-Control')).toBe('public, max-age=300');
+      expect(res.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+      );
+      expect(res.headers.get('X-Fathom-Cache')).toBe('MISS');
       const html = await res.text();
       expect(html).toContain('[91分] 动态 OG 测试标题 — Fathom');
       expect(html).toContain('property="og:type" content="article"');

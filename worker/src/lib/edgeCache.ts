@@ -146,6 +146,15 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
         }
+        const normalizedPath = normalizePathname(pathname);
+        if (normalizedPath === '/sitemap.xml' || normalizedPath === '/llms.txt') {
+          if (!headers.has('X-Content-Type-Options')) {
+            headers.set('X-Content-Type-Options', 'nosniff');
+          }
+          if (!headers.has('Referrer-Policy')) {
+            headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+          }
+        }
         return new Response(cached.body, {
           status: cached.status,
           statusText: cached.statusText,

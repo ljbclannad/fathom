@@ -401,6 +401,143 @@ class EventClusteringTest {
         assertThat(authedFeed.get(0).note().isBookmarked()).isTrue();
     }
 
+    @Test
+    void weeklyTopEnrichesHighScorePrimaryWithLowerScoredSiblingOutsideTopNSlice() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+
+        SourceEntity relSrc = source(5L, "ai_agent", "Releases: anthropics/claude-code");
+        SourceEntity repoSrc = source(32L, "ai_agent", "Anthropic Official Repos & Cookbooks");
+        SourceEntity fillerSrc = source(40L, "ai_engineering", "Engineering Radar");
+
+        List<ItemEntity> allEntities = new ArrayList<>();
+        List<ItemAnalysisEntity> allAnalyses = new ArrayList<>();
+
+        // Primary item #3 (score 88)
+        allEntities.add(entity(
+                3L, 5L, "anthropics/claude-code v1.0.42",
+                "https://github.com/anthropics/claude-code/releases/tag/v1.0.42",
+                "official", Map.of("repo_full_name", "anthropics/claude-code", "stars", 42000),
+                now.minusDays(5)
+        ));
+        allAnalyses.add(analysis(3L, "must_read", 88, "Claude Code v1.0.42", "沙箱与子 Agent 预算"));
+
+        // 45 distinct filler items with scores 80..87 -> pushes score-62 sibling outside top-40 candidate slice!
+        for (int i = 0; i < 45; i++) {
+            long id = 1000L + i;
+            allEntities.add(entity(
+                    id, 40L, "Filler Signal " + i,
+                    "https://example.dev/filler-" + i,
+                    "engineering_blog", Map.of(),
+                    now.minusDays(1).minusMinutes(i)
+            ));
+            allAnalyses.add(analysis(id, "must_read", 80 + (i % 8), "信号 " + i, "摘要 " + i));
+        }
+
+        // Lower-scored sibling #324 (score 62) from a second source outside the top-40 slice
+        allEntities.add(entity(
+                324L, 32L, "anthropics/claude-code",
+                "https://github.com/anthropics/claude-code",
+                "official", Map.of("repo_full_name", "anthropics/claude-code"),
+                now.minusDays(5).plusHours(6)
+        ));
+        allAnalyses.add(analysis(324L, "skim", 62, null, null));
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(relSrc, repoSrc, fillerSrc));
+        when(itemMapper.selectList(any())).thenReturn(allEntities);
+        when(analysisMapper.selectList(any())).thenReturn(allAnalyses);
+
+        WeeklyTopDto weekly = service.getWeeklyTop(7, 10, null, null);
+        assertThat(weekly.items()).hasSize(10);
+        // #3 gets +3 boost (88 -> 91) and ranks #1, with #324 in relatedSignals and NOT resurrected as standalone
+        ItemCardDto top = weekly.items().get(0);
+        assertThat(top.id()).isEqualTo(3L);
+        assertThat(top.resonanceCount()).isEqualTo(2);
+        assertThat(top.resonanceBoost()).isEqualTo(3);
+        assertThat(top.analysis().score()).isEqualTo(91);
+        assertThat(top.relatedSignals()).extracting(RelatedSignalDto::id).containsExactly(324L);
+        assertThat(weekly.items()).extracting(ItemCardDto::id).doesNotContain(324L);
+    }
+
+    @Test
+    void listFeedDays1EnrichesRecentItemWith3DayOldSiblingWithoutResurrectingOldOrBoostingSkip() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+
+        SourceEntity relSrc = source(5L, "ai_agent", "Releases: anthropics/claude-code");
+        SourceEntity repoSrc = source(32L, "ai_agent", "Anthropic Official Repos & Cookbooks");
+        SourceEntity skipSrc1 = source(50L, "oss_design", "Community Feed A");
+        SourceEntity skipSrc2 = source(51L, "oss_design", "Community Feed B");
+
+        // Fresh 24h release (eligible primary for days=1)
+        ItemEntity freshRelease = entity(
+                901L, 5L, "anthropics/claude-code v2.1.350",
+                "https://github.com/anthropics/claude-code/releases/tag/v2.1.350",
+                "official", Map.of("repo_full_name", "anthropics/claude-code"),
+                now.minusHours(4)
+        );
+        // 3-day-old sibling from second source (outside days=1 window, inside 14-day lookback)
+        ItemEntity oldSibling = entity(
+                324L, 32L, "anthropics/claude-code",
+                "https://github.com/anthropics/claude-code",
+                "official", Map.of("repo_full_name", "anthropics/claude-code"),
+                now.minusDays(3)
+        );
+        // 24h skip item whose 2-day-old sibling is from a second source -> MUST NEVER be boosted
+        ItemEntity freshSkip = entity(
+                902L, 50L, "Marketing Fluff",
+                "https://example.com/fluff-launch",
+                "community", Map.of(),
+                now.minusHours(3)
+        );
+        ItemEntity skipSibling = entity(
+                903L, 51L, "Marketing Fluff Discussion",
+                "https://www.example.com/fluff-launch?utm_source=hn",
+                "community", Map.of(),
+                now.minusDays(2)
+        );
+
+        ItemAnalysisEntity aFresh = analysis(901L, "must_read", 84, "Claude Code v2.1.350", "新版发布");
+        ItemAnalysisEntity aOld = analysis(324L, "skim", 62, null, null);
+        ItemAnalysisEntity aSkip = analysis(902L, "skip", 25, null, null);
+        ItemAnalysisEntity aSkipSib = analysis(903L, "skim", 70, null, null);
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(relSrc, repoSrc, skipSrc1, skipSrc2));
+        when(itemMapper.selectList(any())).thenReturn(List.of(freshRelease, oldSibling, freshSkip, skipSibling));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(aFresh, aOld, aSkip, aSkipSib));
+
+        // 1. days=1, excludeSkip=true -> ONLY fresh 24h item #901 returned, enriched by 3-day-old #324!
+        List<ItemCardDto> day1 = service.listFeed(
+                null, null, null, null, null, null, null, null, 20, null, "score", 1, true, null, 0, true
+        );
+        assertThat(day1).extracting(ItemCardDto::id).containsExactly(901L);
+        assertThat(day1.get(0).resonanceCount()).isEqualTo(2);
+        assertThat(day1.get(0).resonanceBoost()).isEqualTo(3);
+        assertThat(day1.get(0).analysis().score()).isEqualTo(87);
+        assertThat(day1.get(0).relatedSignals()).extracting(RelatedSignalDto::id).containsExactly(324L);
+
+        // 2. days=1, excludeSkip=false -> skip item #902 is NEVER resonance-boosted
+        List<ItemCardDto> day1WithSkip = service.listFeed(
+                null, null, null, null, null, null, null, null, 20, null, "score", 1, false, null, 0, true
+        );
+        assertThat(day1WithSkip).extracting(ItemCardDto::id).containsExactly(901L, 902L);
+        ItemCardDto skipCard = day1WithSkip.get(1);
+        assertThat(skipCard.resonanceCount()).isEqualTo(2);
+        assertThat(skipCard.resonanceBoost()).isEqualTo(0);
+        assertThat(skipCard.analysis().score()).isEqualTo(25);
+        assertThat(skipCard.analysis().verdict()).isEqualTo("skip");
+
+        // 3. sourceId filter bypasses clustering & cross-source sibling lookback cleanly
+        List<ItemCardDto> bySource = service.listFeed(
+                null, 5L, null, null, null, null, null, null, 20, null, "score", 1, true, null, 0, true
+        );
+        assertThat(bySource).extracting(ItemCardDto::id).containsExactly(901L);
+        assertThat(bySource.get(0).resonanceCount()).isEqualTo(1);
+        assertThat(bySource.get(0).resonanceBoost()).isEqualTo(0);
+        assertThat(bySource.get(0).analysis().score()).isEqualTo(84);
+        assertThat(bySource.get(0).relatedSignals()).isEmpty();
+    }
+
     private static ItemCardDto card(Long id,
                                     Long sourceId,
                                     String sourceName,

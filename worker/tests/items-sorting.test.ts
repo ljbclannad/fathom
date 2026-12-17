@@ -92,6 +92,32 @@ function createSortingMockSql(dataset: MockRow[]): {
   const capturedParams: unknown[][] = [];
 
   const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
+    // Handle lean 14-day resonance sibling lookback batch query separately
+    if (queryText.includes('ILIKE ANY($2::text[])')) {
+      const lookbackMs = Date.parse(String(params[0] ?? ''));
+      const patterns = Array.isArray(params[1]) ? (params[1] as string[]) : [];
+      const tokens = patterns.map((p) =>
+        p.replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase()
+      );
+      return dataset.filter((row) => {
+        const ts = new Date(row.published_at ?? row.fetched_at).getTime();
+        if (!Number.isNaN(lookbackMs) && ts < lookbackMs) {
+          return false;
+        }
+        const haystacks = [
+          row.canonical_url,
+          String(row.metadata_json?.repo_full_name ?? ''),
+          String(row.metadata_json?.external_url ?? ''),
+          String(row.metadata_json?.story_url ?? ''),
+          String(row.metadata_json?.arxiv_url ?? ''),
+          String(row.metadata_json?.arxivUrl ?? ''),
+          String(row.metadata_json?.arxiv_id ?? ''),
+          String(row.metadata_json?.arxivId ?? ''),
+        ].map((v) => v.toLowerCase());
+        return tokens.some((tok) => tok && haystacks.some((h) => h.includes(tok)));
+      });
+    }
+
     capturedQueries.push(queryText);
     capturedParams.push(params);
     let rows = [...dataset];
