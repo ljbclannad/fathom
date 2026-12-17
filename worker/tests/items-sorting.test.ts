@@ -134,6 +134,29 @@ function createSortingMockSql(dataset: MockRow[]): {
       );
     }
 
+    const searchMatch = queryText.match(/POSITION\(\$(\d+) IN LOWER\(COALESCE\(i\.title, ''\)\)\) > 0/);
+    if (searchMatch) {
+      const paramIdx = Number(searchMatch[1]) - 1;
+      const needle = String(params[paramIdx] ?? '').toLowerCase();
+      rows = rows.filter((row) => {
+        const haystacks = [
+          row.title,
+          row.raw_summary,
+          row.author,
+          row.canonical_url,
+          row.one_liner,
+          row.title_zh,
+          row.title_en,
+          row.summary_zh,
+          row.summary_en,
+          row.fit_scenarios,
+          JSON.stringify(row.tags_json ?? []),
+          queryText.includes('n.note_markdown') ? row.note_markdown : null,
+        ];
+        return haystacks.some((val) => typeof val === 'string' && val.toLowerCase().includes(needle));
+      });
+    }
+
     const tagMatch = queryText.match(
       /EXISTS \(SELECT 1 FROM jsonb_array_elements_text\(COALESCE\(a\.tags_json, '\[\]'::jsonb\)\) AS t WHERE LOWER\(t\) = LOWER\(\$(\d+)\)\)/
     );
@@ -520,10 +543,14 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(capturedParams[4]).toEqual([100, 0]);
   });
 
-  it('maps bilingual fields onto ItemCard & ItemDetail DTOs and searches bilingual columns + raw_content + notes', async () => {
+  it('maps bilingual fields onto ItemCard & ItemDetail DTOs and searches lean metadata + bilingual columns + notes without scanning raw_content', async () => {
     const bilingualRow = makeRow({
       id: 501,
       title: 'deer-flow: Multi-Agent Deep Research Framework',
+      author: 'bytedance-research',
+      canonical_url: 'https://github.com/bytedance/deer-flow',
+      raw_summary: 'Open research agent harness.',
+      tags_json: ['multi-agent', 'sandbox', 'mcp'],
       score: 94,
       verdict: 'must_read',
       one_liner: '字节开源 deer-flow，用多智能体和隔离沙箱自动化完成深度技术调研。',
@@ -537,6 +564,10 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     const legacyRow = makeRow({
       id: 502,
       title: 'Legacy English Row',
+      author: 'legacy-dev',
+      canonical_url: 'https://example.com/legacy-tool',
+      raw_summary: 'Legacy summary text',
+      raw_content: 'Buried stray keyword quantum_banana_blob inside huge README body.',
       score: 68,
       verdict: 'skim',
       one_liner: 'Legacy summary text',
@@ -550,21 +581,47 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
 
     const { sql, capturedQueries, capturedParams } = createSortingMockSql([bilingualRow, legacyRow]);
 
-    // 1. Bilingual search SQL includes all bilingual columns + raw_content + authenticated notes
+    // 1. Bilingual search SQL includes all bilingual & metadata columns + notes, and NEVER scans TOASTed raw_content / skill_md_content
     const cards = await queryItemCards(sql, { q: '多智能体' }, 7);
+    expect(cards.map((c) => c.id)).toEqual([501]);
     expect(capturedQueries[0]).toContain('a.title_zh');
     expect(capturedQueries[0]).toContain('a.title_en');
     expect(capturedQueries[0]).toContain('a.summary_zh');
     expect(capturedQueries[0]).toContain('a.summary_en');
     expect(capturedQueries[0]).toContain('a.highlights_zh_json');
     expect(capturedQueries[0]).toContain('a.highlights_en_json');
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.raw_content, ''))) > 0");
+    expect(capturedQueries[0]).not.toContain('i.raw_content');
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.title, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.author, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.canonical_url, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_zh, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_en, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_zh, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_en, ''))) > 0");
+    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.tags_json::text, ''))) > 0");
     expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(n.note_markdown, ''))) > 0");
     expect(capturedParams[0]).toEqual([7, '多智能体', 120, 0]);
+
+    // 1b. Tight search limit=5 bounds candidate query window to 30 (not 120) and matches titleEn/summaryEn/author/tags/url accurately
+    const enTitleHit = await queryItemCards(sql, { q: 'Multi-Agent Research Framework', limit: 5 }, null);
+    expect(enTitleHit.map((c) => c.id)).toEqual([501]);
+    expect(capturedParams[1]).toEqual(['multi-agent research framework', 30, 0]);
+
+    const enSummaryHit = await queryItemCards(sql, { q: 'sandboxed multi-agent', limit: 5 }, null);
+    expect(enSummaryHit.map((c) => c.id)).toEqual([501]);
+
+    const authorHit = await queryItemCards(sql, { q: 'bytedance-research', limit: 5 }, null);
+    expect(authorHit.map((c) => c.id)).toEqual([501]);
+
+    const tagHit = await queryItemCards(sql, { q: 'sandbox', limit: 5 }, null);
+    expect(tagHit.map((c) => c.id)).toEqual([501]);
+
+    const urlHit = await queryItemCards(sql, { q: 'bytedance/deer-flow', limit: 5 }, null);
+    expect(urlHit.map((c) => c.id)).toEqual([501]);
+
+    // Stray text buried only in raw_content does NOT match
+    const rawContentOnlyMiss = await queryItemCards(sql, { q: 'quantum_banana_blob', limit: 5 }, null);
+    expect(rawContentOnlyMiss).toEqual([]);
 
     // 2. Bilingual fields mapped identically on ItemCard root & analysis
     const mapped = cards.find((c) => c.id === 501)!;
@@ -578,7 +635,8 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(mapped.analysis?.highlightsEn).toEqual(mapped.highlightsEn);
 
     // 3. Legacy null bilingual columns map cleanly to null / []
-    const legacy = cards.find((c) => c.id === 502)!;
+    const allCards = await queryItemCards(sql, {}, null);
+    const legacy = allCards.find((c) => c.id === 502)!;
     expect(legacy.titleZh).toBeNull();
     expect(legacy.titleEn).toBeNull();
     expect(legacy.summaryZh).toBeNull();

@@ -469,12 +469,14 @@ export async function queryItemCards(
   }
 
   const q = filter.q?.trim().toLowerCase();
+  const isSearchQuery = Boolean(q);
   if (q) {
     const p = nextParam(q);
+    // Intentionally excludes huge TOASTed i.raw_content and skill_md_content blobs
+    // to keep search sub-second and high-precision across metadata & bilingual analyses.
     const searchClauses = [
       `POSITION(${p} IN LOWER(COALESCE(i.title, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.raw_summary, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(i.raw_content, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.author, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(i.canonical_url, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(a.one_liner, ''))) > 0`,
@@ -483,7 +485,7 @@ export async function queryItemCards(
       `POSITION(${p} IN LOWER(COALESCE(a.summary_zh, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(a.summary_en, ''))) > 0`,
       `POSITION(${p} IN LOWER(COALESCE(a.fit_scenarios, ''))) > 0`,
-      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE POSITION(${p} IN LOWER(t)) > 0)`,
+      `POSITION(${p} IN LOWER(COALESCE(a.tags_json::text, ''))) > 0`,
     ];
     if (userId !== null) {
       searchClauses.push(`POSITION(${p} IN LOWER(COALESCE(n.note_markdown, ''))) > 0`);
@@ -498,7 +500,9 @@ export async function queryItemCards(
   const shouldCluster = filter.cluster !== false && !hasSourceFilter;
 
   const queryLimit = shouldCluster
-    ? Math.min(300, Math.max(120, (safeOffset + max) * 3))
+    ? isSearchQuery
+      ? Math.min(180, Math.max(30, (safeOffset + max) * 3))
+      : Math.min(300, Math.max(120, (safeOffset + max) * 3))
     : max;
   const queryOffset = shouldCluster ? 0 : safeOffset;
 
@@ -562,10 +566,15 @@ export async function queryItemCards(
     typeof filter.days === 'number' && Number.isSafeInteger(filter.days) && filter.days > DEFAULT_PROXIMITY_DAYS
       ? Math.min(filter.days, 30)
       : DEFAULT_PROXIMITY_DAYS;
-  const maxKeys = Math.min(80, Math.max(60, safeOffset + max + 20));
+  const maxKeys = isSearchQuery
+    ? Math.min(30, Math.max(12, safeOffset + max + 8))
+    : Math.min(80, Math.max(60, safeOffset + max + 20));
+  const siblingSeedCards = isSearchQuery
+    ? cards.slice(0, Math.min(cards.length, Math.max(safeOffset + max + 12, 20)))
+    : cards;
   const siblingCards =
-    cards.length > 0
-      ? await queryRecentResonanceSiblings(sql, cards, { lookbackDays, maxKeys })
+    siblingSeedCards.length > 0
+      ? await queryRecentResonanceSiblings(sql, siblingSeedCards, { lookbackDays, maxKeys })
       : [];
 
   const clustered = clusterItemsWithSiblings(cards, siblingCards, DEFAULT_PROXIMITY_DAYS);

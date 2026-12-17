@@ -11,6 +11,8 @@ import { app } from '../src/index';
 import {
   buildCanonicalCacheKey,
   hasAuthCredentials,
+  ITEMS_SEARCH_CACHE_POLICY,
+  MAX_CACHEABLE_SEARCH_QUERY_LENGTH,
   resolveCachePolicy,
 } from '../src/lib/edgeCache';
 import {
@@ -565,5 +567,111 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(await enRes.text()).toContain('<title>[91/100] MCP Agent Harness</title>');
     expect(query).toHaveBeenCalledTimes(2);
     expect(mockCache.store.size).toBe(2);
+  });
+
+  it('caches anonymous /api/items?q=... with s-maxage=120, case-folded canonical key (MCP == mcp), >80-char skip, and strict auth bypass', async () => {
+    const mockCache = createMockEdgeCache();
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      value: { default: mockCache.cache },
+    });
+
+    // Policy unit assertions
+    expect(resolveCachePolicy('/api/items', new URLSearchParams('q=Claude&days=30'))).toEqual(
+      ITEMS_SEARCH_CACHE_POLICY
+    );
+    expect(ITEMS_SEARCH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 120, swr: 300 });
+    expect(
+      resolveCachePolicy(
+        '/api/items',
+        new URLSearchParams(`q=${'a'.repeat(MAX_CACHEABLE_SEARCH_QUERY_LENGTH)}`)
+      )
+    ).toEqual(ITEMS_SEARCH_CACHE_POLICY);
+    expect(
+      resolveCachePolicy(
+        '/api/items',
+        new URLSearchParams(`q=${'a'.repeat(MAX_CACHEABLE_SEARCH_QUERY_LENGTH + 1)}`)
+      )
+    ).toBeNull();
+    expect(resolveCachePolicy('/api/items', new URLSearchParams('q=   '))).toEqual({
+      maxAge: 60,
+      sMaxAge: 300,
+      swr: 600,
+    });
+
+    // Canonical key case-folding & trimming for q
+    const keyUpper = buildCanonicalCacheKey(
+      'https://radar.manbangbang.com/api/items?q=MCP&days=30&limit=5'
+    );
+    const keyLowerTrim = buildCanonicalCacheKey(
+      'https://radar.manbangbang.com/api/items?limit=5&days=30&q=%20mcp%20'
+    );
+    expect(keyUpper.url).toBe(keyLowerTrim.url);
+    expect(keyUpper.url).toBe(
+      'https://radar.manbangbang.com/api/items?days=30&limit=5&q=mcp'
+    );
+    expect(
+      buildCanonicalCacheKey('https://radar.manbangbang.com/api/items?q=%20%20&days=7').url
+    ).toBe('https://radar.manbangbang.com/api/items?days=7');
+
+    const query = vi.fn(async (_sqlText: string) => [makeSampleRow()]);
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    const env = createTestEnv();
+
+    // 1. Anonymous search with uppercase q=MCP -> MISS with s-maxage=120
+    const res1 = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/items?q=MCP&days=30&limit=5'),
+      env
+    );
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(res1.headers.get('Cache-Control')).toBe(
+      'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+    );
+    expect(res1.headers.get('Vary')).toContain('Authorization');
+    const callsAfterMiss = query.mock.calls.length;
+    expect(callsAfterMiss).toBeGreaterThanOrEqual(1);
+    expect(mockCache.put).toHaveBeenCalledTimes(1);
+
+    // 2. Anonymous search with trimmed lowercase q=%20mcp%20 & reordered params -> HIT (0 extra DB calls)
+    const res2 = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/items?limit=5&days=30&q=%20mcp%20'),
+      env
+    );
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+    expect(res2.headers.get('Cache-Control')).toBe(
+      'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+    );
+    expect(query).toHaveBeenCalledTimes(callsAfterMiss);
+
+    // 3. Authenticated Bearer search -> strict BYPASS, never hits public cache or writes to cache
+    const userJwt = await signJwt(
+      { id: 9, username: 'bob', displayName: 'Bob', avatarUrl: null, role: 'USER' },
+      env.FATHOM_AUTH_JWT_SECRET!
+    );
+    const matchCallsBeforeAuth = mockCache.match.mock.calls.length;
+    const authRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/items?q=mcp&days=30&limit=5', {
+        headers: { Authorization: `Bearer ${userJwt.token}` },
+      }),
+      env
+    );
+    expect(authRes.status).toBe(200);
+    expect(authRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(authRes.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(mockCache.match).toHaveBeenCalledTimes(matchCallsBeforeAuth);
+    expect(mockCache.put).toHaveBeenCalledTimes(1);
+
+    // 4. Over-length search query (> 80 chars) -> skips edge cache without writing
+    const longQ = 'x'.repeat(MAX_CACHEABLE_SEARCH_QUERY_LENGTH + 5);
+    const longRes = await app.fetch(
+      new Request(`https://radar.manbangbang.com/api/items?q=${longQ}&days=30&limit=5`),
+      env
+    );
+    expect(longRes.status).toBe(200);
+    expect(longRes.headers.get('X-Fathom-Cache')).toBeNull();
+    expect(mockCache.put).toHaveBeenCalledTimes(1);
   });
 });

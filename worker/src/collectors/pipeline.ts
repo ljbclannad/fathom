@@ -42,7 +42,8 @@ export const DEFAULT_MAX_NEW_PER_SOURCE = 3;
 export const DEFAULT_CRON_SUBREQUEST_LIMIT = 36;
 export const MIN_SUBREQUESTS_FOR_NEW_ITEM = 3;
 export const DEFAULT_SELF_HEAL_MAX_ITEMS = 2;
-export const SELF_HEAL_TOP_WINDOW = 15;
+export const SELF_HEAL_TOP_WINDOW = 100;
+export const SELF_HEAL_MIN_SCORE = 70;
 export const SELF_HEAL_MIN_START_BUDGET = 6;
 export const SELF_HEAL_MIN_ITEM_BUDGET = 4;
 
@@ -672,9 +673,10 @@ export async function runFetchCycle(
 }
 
 /**
- * Bounded scheduled self-heal guard for the top 15 non-skip signals from the past 7 days.
- * Repairs up to `Math.min(maxHeal, 2)` items missing `title_zh` or `summary_en` without
- * starving source fetching or exceeding Cloudflare Worker subrequest budgets.
+ * Bounded scheduled self-heal guard for the top 100 non-skip high-score (score >= 70 or unanalyzed)
+ * signals from the past 7 days. Repairs up to `Math.min(maxHeal, 2)` items missing `title_zh` or
+ * `summary_en` without starving source fetching or exceeding Cloudflare Worker subrequest budgets.
+ * When 0 items are missing, costs only 1 tiny SQL query and 0 LLM calls.
  */
 export async function healTopRecentBilingualGaps(
   sql: SqlClient,
@@ -697,36 +699,47 @@ export async function healTopRecentBilingualGaps(
   budget.record(1);
   const topRows = (await sql.query(
     `
+      WITH recent_top AS (
+        SELECT
+          i.id,
+          i.canonical_url,
+          i.content_type,
+          i.provenance,
+          i.title,
+          i.author,
+          i.raw_summary,
+          COALESCE(a.score, 0) AS score,
+          a.title_zh,
+          a.summary_en,
+          COALESCE(i.published_at, i.fetched_at) AS effective_at
+        FROM items i
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE COALESCE(i.published_at, i.fetched_at) >= NOW() - INTERVAL '7 days'
+          AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
+          AND (a.id IS NULL OR COALESCE(a.score, 0) >= $2)
+        ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+        LIMIT $1
+      )
       SELECT
-        i.id,
-        i.canonical_url,
-        i.content_type,
-        i.provenance,
-        i.title,
-        i.author,
-        i.raw_summary,
-        CASE
-          WHEN NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
-            OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
-          THEN i.raw_content
-          ELSE ''
-        END AS raw_content,
-        CASE
-          WHEN NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
-            OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
-          THEN i.metadata_json
-          ELSE '{}'::jsonb
-        END AS metadata_json,
-        a.title_zh,
-        a.summary_en
-      FROM items i
-      LEFT JOIN item_analyses a ON a.item_id = i.id
-      WHERE COALESCE(i.published_at, i.fetched_at) >= NOW() - INTERVAL '7 days'
-        AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
-      ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-      LIMIT $1
+        rt.id,
+        rt.canonical_url,
+        rt.content_type,
+        rt.provenance,
+        rt.title,
+        rt.author,
+        rt.raw_summary,
+        i.raw_content,
+        i.metadata_json,
+        rt.title_zh,
+        rt.summary_en
+      FROM recent_top rt
+      INNER JOIN items i ON i.id = rt.id
+      WHERE NULLIF(BTRIM(COALESCE(rt.title_zh, '')), '') IS NULL
+        OR NULLIF(BTRIM(COALESCE(rt.summary_en, '')), '') IS NULL
+      ORDER BY rt.score DESC, rt.effective_at DESC NULLS LAST, rt.id DESC
+      LIMIT $3
     `,
-    [SELF_HEAL_TOP_WINDOW]
+    [SELF_HEAL_TOP_WINDOW, SELF_HEAL_MIN_SCORE, effectiveMaxHeal]
   )) as DbRow[];
 
   const candidates = topRows.filter(

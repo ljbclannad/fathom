@@ -650,9 +650,8 @@ function makeRecentTopItemRow(
   };
 }
 
-describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
-  it('makes 0 LLM calls and returns { checked: 15, healed: 0 } when all top-15 7d items already have title_zh and summary_en', async () => {
-    const top15Rows = Array.from({ length: 15 }, (_, idx) => makeRecentTopItemRow(100 + idx));
+describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', () => {
+  it('makes 0 LLM calls and only 1 tiny SQL query when all top-100 7d score>=70 items already have title_zh and summary_en', async () => {
     const upsertCalls: number[] = [];
 
     const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -664,20 +663,24 @@ describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
     const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
       expect(sqlText).toContain("INTERVAL '7 days'");
       expect(sqlText).toContain("LOWER(a.verdict) <> 'skip'");
+      expect(sqlText).toContain('COALESCE(a.score, 0) >= $2');
       expect(sqlText).toContain('COALESCE(a.score, 0) DESC');
-      expect(params).toEqual([15]);
-      return top15Rows;
+      expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.title_zh');
+      expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.summary_en');
+      expect(params).toEqual([100, 70, 2]);
+      // Clean pool: SQL CTE filters missing rows and returns []
+      return [];
     });
     const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
     const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      throw new Error('Unexpected fetch when all top-15 items are already bilingual');
+      throw new Error('Unexpected fetch when all top-100 7d items are already bilingual');
     });
 
     try {
       const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 2);
-      expect(result).toEqual({ checked: 15, healed: 0 });
+      expect(result).toEqual({ checked: 0, healed: 0 });
       expect(query).toHaveBeenCalledTimes(1);
       expect(upsertCalls).toEqual([]);
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -687,8 +690,8 @@ describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
     }
   });
 
-  it('repairs at most maxHeal (2) items per tick when 3 top-15 7d items are missing title_zh or summary_en', async () => {
-    const top15Rows = Array.from({ length: 15 }, (_, idx) => {
+  it('repairs at most maxHeal (2) items per tick when 3 top-100 7d items are missing title_zh or summary_en', async () => {
+    const topRows = Array.from({ length: 15 }, (_, idx) => {
       const id = 500 + idx;
       if (idx === 1) {
         return makeRecentTopItemRow(id, { title_zh: null });
@@ -721,7 +724,11 @@ describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
       }
       return [];
     });
-    const query = vi.fn(async () => top15Rows);
+    const query = vi.fn(async (_sqlText: string, params: unknown[] = []) => {
+      // Even when caller passes maxHeal=5, SQL LIMIT $3 is clamped to 2!
+      expect(params).toEqual([100, 70, 2]);
+      return topRows;
+    });
     const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
     const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
 
@@ -765,7 +772,7 @@ describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
     });
 
     try {
-      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 2) holds!
+      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 2) holds in both SQL params and JS loop!
       const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 5);
       expect(result).toEqual({ checked: 15, healed: 2 });
       expect(llmRequests).toHaveLength(2);

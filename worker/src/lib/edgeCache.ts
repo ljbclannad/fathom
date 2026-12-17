@@ -10,6 +10,13 @@ export interface EdgeCachePolicy {
 const AUTH_COOKIE_PATTERN = /(?:^|;\s*)(?:fathom_session|fathom_token|token)=/i;
 const NUMERIC_ITEM_PATH_PATTERN = /^\/api\/items\/\d+$/;
 
+export const MAX_CACHEABLE_SEARCH_QUERY_LENGTH = 80;
+export const ITEMS_SEARCH_CACHE_POLICY: EdgeCachePolicy = {
+  maxAge: 60,
+  sMaxAge: 120,
+  swr: 300,
+};
+
 const NEVER_CACHE_PREFIXES = ['/api/auth', '/api/library', '/api/webhooks', '/api/health'];
 
 function normalizePathname(pathname: string): string {
@@ -31,7 +38,10 @@ export function hasAuthCredentials(req: Request): boolean {
   return false;
 }
 
-export function resolveCachePolicy(pathname: string): EdgeCachePolicy | null {
+export function resolveCachePolicy(
+  pathname: string,
+  searchParams?: URLSearchParams
+): EdgeCachePolicy | null {
   const path = normalizePathname(pathname);
 
   for (const prefix of NEVER_CACHE_PREFIXES) {
@@ -40,7 +50,19 @@ export function resolveCachePolicy(pathname: string): EdgeCachePolicy | null {
     }
   }
 
-  if (path === '/api/items' || NUMERIC_ITEM_PATH_PATTERN.test(path)) {
+  if (path === '/api/items') {
+    if (searchParams && searchParams.has('q')) {
+      const trimmedQ = (searchParams.get('q') ?? '').trim();
+      if (trimmedQ.length > MAX_CACHEABLE_SEARCH_QUERY_LENGTH) {
+        return null;
+      }
+      if (trimmedQ.length >= 1) {
+        return ITEMS_SEARCH_CACHE_POLICY;
+      }
+    }
+    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+  }
+  if (NUMERIC_ITEM_PATH_PATTERN.test(path)) {
     return { maxAge: 60, sMaxAge: 300, swr: 600 };
   }
   if (path === '/api/stats/summary') {
@@ -76,7 +98,19 @@ export function buildCanonicalCacheKey(rawUrl: string): Request {
   url.pathname = normalizePathname(url.pathname);
   url.hash = '';
 
-  const sortedEntries = Array.from(url.searchParams.entries()).sort(([k1, v1], [k2, v2]) => {
+  const normalizedEntries: Array<[string, string]> = [];
+  for (const [key, rawValue] of url.searchParams.entries()) {
+    if (key === 'q') {
+      const normalizedQ = rawValue.trim().toLowerCase();
+      if (normalizedQ.length > 0) {
+        normalizedEntries.push([key, normalizedQ]);
+      }
+      continue;
+    }
+    normalizedEntries.push([key, rawValue]);
+  }
+
+  normalizedEntries.sort(([k1, v1], [k2, v2]) => {
     if (k1 < k2) return -1;
     if (k1 > k2) return 1;
     if (v1 < v2) return -1;
@@ -85,7 +119,7 @@ export function buildCanonicalCacheKey(rawUrl: string): Request {
   });
 
   const sortedParams = new URLSearchParams();
-  for (const [key, value] of sortedEntries) {
+  for (const [key, value] of normalizedEntries) {
     sortedParams.append(key, value);
   }
   const qs = sortedParams.toString();
@@ -120,15 +154,16 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
     return;
   }
 
-  let pathname: string;
+  let parsedUrl: URL;
   try {
-    pathname = new URL(c.req.url).pathname;
+    parsedUrl = new URL(c.req.url);
   } catch {
     await next();
     return;
   }
 
-  const policy = resolveCachePolicy(pathname);
+  const pathname = parsedUrl.pathname;
+  const policy = resolveCachePolicy(pathname, parsedUrl.searchParams);
   if (!policy) {
     await next();
     return;

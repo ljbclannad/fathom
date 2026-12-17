@@ -733,12 +733,15 @@ class FathomQueryServiceAndAuthTest {
         assertThat(card.analysis().titleZh()).isEqualTo(card.titleZh());
         assertThat(card.analysis().highlightsEn()).containsExactlyElementsOf(card.highlightsEn());
 
-        // 2. English query matches summaryEn / rawContent
+        // 2. English query matches titleEn / summaryEn / tags / url, and intentionally ignores stray rawContent blobs
         List<ItemCardDto> enSummaryMatches = service.listFeed(null, null, null, null, null, "invariant checks", null, null, 20, null);
         assertThat(enSummaryMatches).extracting(ItemCardDto::id).containsExactly(501L);
 
-        List<ItemCardDto> rawContentMatches = service.listFeed(null, null, null, null, null, "proof tactics", null, null, 20, null);
-        assertThat(rawContentMatches).extracting(ItemCardDto::id).containsExactly(501L);
+        List<ItemCardDto> tagMatches = service.listFeed(null, null, null, null, null, "verification", null, null, 20, null);
+        assertThat(tagMatches).extracting(ItemCardDto::id).containsExactly(501L);
+
+        List<ItemCardDto> rawContentOnlyMatches = service.listFeed(null, null, null, null, null, "proof tactics", null, null, 20, null);
+        assertThat(rawContentOnlyMatches).isEmpty();
 
         // 3. Legacy row maps null bilingual strings & empty highlight arrays cleanly
         List<ItemCardDto> allCards = service.listFeed(null, null, null, null, null, null, null, null, 20, null);

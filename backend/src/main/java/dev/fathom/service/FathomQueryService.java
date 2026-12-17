@@ -1155,7 +1155,7 @@ public class FathomQueryService {
     }
 
     private boolean matchesQuery(ItemEntity item, ItemAnalysisEntity analysis, UserNoteEntity note, String q) {
-        if (contains(item.getTitle(), q) || contains(item.getRawSummary(), q) || contains(item.getRawContent(), q)
+        if (contains(item.getTitle(), q) || contains(item.getRawSummary(), q)
                 || contains(item.getAuthor(), q) || contains(item.getCanonicalUrl(), q)) {
             return true;
         }
