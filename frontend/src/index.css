@@ -141,6 +141,16 @@
   border-radius: 9999px;
 }
 
+/* Clean hidden scrollbar for horizontal pill/date strips */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Signature dotted editorial link */
 .fathom-link {
   text-decoration: underline;

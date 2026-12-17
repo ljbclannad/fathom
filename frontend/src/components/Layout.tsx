@@ -23,7 +23,6 @@ import {
   Plus,
   RefreshCw,
   Rss,
-  Search,
   Sparkles,
   Sun,
   Trophy,
@@ -42,6 +41,7 @@ import { useWorkbench, type ViewMode } from '../lib/workbench';
 import type { SourceStat, UserProfile } from '../types';
 import { FathomMark } from './FathomMark';
 import { FathomMascot } from './FathomMascot';
+import { SearchBox } from './SearchBox';
 
 const QuickIngestModal = lazy(() =>
   import('./QuickIngestModal').then((m) => ({ default: m.QuickIngestModal })),
@@ -60,7 +60,6 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Kbd,
   Separator,
 } from './ui';
 
@@ -940,31 +939,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {/* Center: Instant Search Input with inline '/' shortcut Kbd (on Radar) */}
+          {/* Center: Instant Search Input with inline '/' shortcut Kbd & hot keyword suggestions (on Radar) */}
           {isRadarRoute && (
-            <div className="relative hidden max-w-md flex-1 md:block">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                ref={searchInputRef}
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t('feed.searchPlaceholder')}
-                className="h-8 bg-muted/50 pl-8 pr-8 text-xs focus-visible:bg-background"
-              />
-              {search ? (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                  aria-label={t('common.clear')}
-                >
-                  <X className="size-3.5" />
-                </button>
-              ) : (
-                <Kbd className="absolute right-1.5 top-1/2 -translate-y-1/2">/</Kbd>
-              )}
-            </div>
+            <SearchBox
+              value={search}
+              onChange={setSearch}
+              inputRef={searchInputRef}
+              placeholder={t('feed.searchPlaceholder')}
+              showShortcutHint
+              containerClassName="hidden max-w-md flex-1 md:block"
+              inputClassName="h-8"
+            />
           )}
 
           {/* Right: 3 Clean Groups — View Mode (+ Mark Read), 中/EN, Account / Login */}

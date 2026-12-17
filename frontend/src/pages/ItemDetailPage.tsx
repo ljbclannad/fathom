@@ -721,6 +721,11 @@ export function ItemDetailPage() {
               </div>
             )}
 
+            {/* Multi-Source Resonance & Related Coverage (placed in left main column above excerpt to balance desktop layout) */}
+            {((item.resonanceCount ?? 1) > 1 || (item.relatedSignals?.length ?? 0) > 0) && (
+              <ResonanceRelatedList item={item} variant="panel" className="mt-5" />
+            )}
+
             {/* Reader vs SKILL.md Inspector Tabs */}
             {skillMdContent && (
               <div className="mt-5 border-b border-border pb-3">
@@ -828,18 +833,11 @@ export function ItemDetailPage() {
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <ScoreDial score={item.analysis?.score} />
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
-                        {t('detail.scorecardTitle')}
-                      </CardTitle>
-                      <VerdictBadge verdict={item.analysis?.verdict} />
-                    </div>
-                    <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                      {t('detail.engine', {
-                        model: item.analysis?.modelName || t('detail.enginePending'),
-                      })}
-                    </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                      {t('detail.scorecardTitle')}
+                    </CardTitle>
+                    <VerdictBadge verdict={item.analysis?.verdict} />
                   </div>
                 </div>
 
@@ -1022,11 +1020,6 @@ export function ItemDetailPage() {
               </CardContent>
             )}
           </Card>
-
-          {/* Multi-Source Resonance & Related Coverage */}
-          {(item.relatedSignals?.length ?? 0) > 0 && (
-            <ResonanceRelatedList item={item} variant="panel" />
-          )}
 
           {/* Ask AI about this article/repo (Admin only) */}
           {isAdmin && (

@@ -1,30 +1,45 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertCircle,
+  ArrowRight,
   Bell,
+  BookOpen,
   Calendar,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
+  Link2,
   Loader2,
-  Lock,
   Plus,
+  Rss,
   Send,
   Sparkles,
   Trash2,
+  Trophy,
   X,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useI18n } from '../lib/i18n';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { useI18n, type Locale } from '../lib/i18n';
 import { usePageMeta } from '../lib/usePageMeta';
-import { formatDateTime, formatRelativeDate } from '../lib/packs';
+import { formatDateTime, formatRelativeDate, getPackShortLabel } from '../lib/packs';
+import { buildCuratedRssUrl, localeToRssLang } from '../lib/rss';
+import { formatShortSourceName } from '../lib/signals';
 import { cn } from '../lib/utils';
-import type { DigestItem, WebhookItem, WebhookProvider, WebhookTestResult } from '../types';
-import { ScoreDial, VerdictBadge } from '../components/Badges';
+import type {
+  DigestItem,
+  DigestTopItem,
+  WebhookItem,
+  WebhookProvider,
+  WebhookTestResult,
+} from '../types';
+import { VerdictBadge } from '../components/Badges';
 import { FathomMascot } from '../components/FathomMascot';
 import {
   Badge,
@@ -53,8 +68,48 @@ const PROVIDER_PLACEHOLDERS: Record<WebhookProvider, string> = {
 const SELECT_CLASS =
   'flex h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30';
 
+/**
+ * Strips the redundant leading `# ...` H1 line (and any immediate `---` rule after the title
+ * or leading metadata blockquote) so the digest card renders a single unified localized header.
+ */
+function stripLeadingDigestHeading(markdown: string): string {
+  let text = (markdown || '').replace(/^\uFEFF/, '').trimStart();
+  text = text.replace(/^#\s+[^\r\n]+(?:\r?\n)*/, '');
+  text = text.replace(/^(?:[-*_]{3,})\s*(?:\r?\n)+/, '');
+  text = text.replace(/^((?:>\s*[^\r\n]*(?:\r?\n|$))+)\s*(?:[-*_]{3,})\s*(?:\r?\n)+/, '$1\n');
+  return text.trimStart();
+}
+
+function getDigestTopItemTitle(top: DigestTopItem, locale: Locale): string {
+  if (locale === 'zh-CN') {
+    return (top.titleZh || '').trim() || top.title;
+  }
+  return (top.titleEn || '').trim() || top.title;
+}
+
+function DigestScorePill({ score, title }: { score: number; title: string }) {
+  const rounded = Math.max(0, Math.min(100, Math.round(score)));
+  const tone =
+    rounded >= 75
+      ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+      : rounded >= 55
+        ? 'bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'
+        : 'bg-muted text-muted-foreground';
+  return (
+    <span
+      title={title}
+      className={cn(
+        'inline-flex h-6 min-w-[30px] shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-xs font-semibold leading-none tabular-nums',
+        tone,
+      )}
+    >
+      {rounded}
+    </span>
+  );
+}
+
 export function DigestPage() {
-  const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
+  const { isAdmin, requireAdmin } = useAuth();
   const { locale, t } = useI18n();
   usePageMeta({
     title:
@@ -74,6 +129,16 @@ export function DigestPage() {
   const [alsoPush, setAlsoPush] = useState<boolean>(false);
   const [selectedDigestId, setSelectedDigestId] = useState<number | null>(null);
   const [digestNotice, setDigestNotice] = useState<string | null>(null);
+  const [copiedAction, setCopiedAction] = useState<'md' | 'link' | 'rss' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Notification channel / webhook state
   const [addWebhookOpen, setAddWebhookOpen] = useState(false);
@@ -124,6 +189,60 @@ export function DigestPage() {
 
   const activeDigest: DigestItem | null =
     digests.find((d) => d.id === selectedDigestId) ?? digests[0] ?? null;
+
+  const renderedMarkdown = useMemo(() => {
+    if (!activeDigest?.summaryMarkdown) return '';
+    return stripLeadingDigestHeading(activeDigest.summaryMarkdown);
+  }, [activeDigest]);
+
+  const deepReadItems = useMemo(() => {
+    if (!activeDigest?.topItems) return [];
+    return activeDigest.topItems.filter(
+      (top): top is DigestTopItem => typeof top.itemId === 'number' && top.itemId > 0,
+    );
+  }, [activeDigest]);
+
+  const triggerCopiedState = (kind: 'md' | 'link' | 'rss', noticeMessage: string) => {
+    setCopiedAction(kind);
+    setDigestNotice(noticeMessage);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedAction(null);
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
+  const handleCopyDigestMarkdown = async () => {
+    if (!activeDigest?.summaryMarkdown) return;
+    const ok = await copyTextToClipboard(activeDigest.summaryMarkdown);
+    if (ok) {
+      triggerCopiedState('md', t('digest.copiedMarkdownNotice'));
+    }
+  };
+
+  const handleCopyDigestLink = async () => {
+    const origin =
+      typeof window !== 'undefined' && window.location.origin
+        ? window.location.origin
+        : 'https://radar.manbangbang.com';
+    const ok = await copyTextToClipboard(`${origin}/digest`);
+    if (ok) {
+      triggerCopiedState('link', t('digest.copiedLinkNotice'));
+    }
+  };
+
+  const handleCopyDigestRss = async () => {
+    const url = buildCuratedRssUrl({
+      apiBase: API_BASE,
+      lang: localeToRssLang(locale),
+    });
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      triggerCopiedState('rss', t('digest.copiedRssNotice'));
+    }
+  };
 
   const generateMutation = useMutation({
     mutationFn: () => api.generateDigest({ hours, push: alsoPush }),
@@ -214,7 +333,7 @@ export function DigestPage() {
         <div>
           <h2 className="text-xl font-bold tracking-tight text-foreground">{t('digest.title')}</h2>
           <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-muted-foreground sm:text-sm">
-            {t('digest.subtitle')}
+            {isAdmin ? t('digest.subtitle') : t('digest.subtitleVisitor')}
           </p>
         </div>
 
@@ -358,125 +477,241 @@ export function DigestPage() {
             <>
               {/* Historical Digest Selector */}
               {digests.length > 1 && (
-                <div className="fathom-scroll flex items-center gap-2 overflow-x-auto pb-1">
-                  {digests.map((digest) => {
-                    const active = activeDigest?.id === digest.id;
-                    return (
-                      <Button
-                        key={digest.id}
-                        type="button"
-                        variant={active ? 'default' : 'outline'}
-                        onClick={() => setSelectedDigestId(digest.id)}
-                        className={cn(
-                          'h-auto shrink-0 items-center justify-start gap-2.5 px-3 py-2 text-left text-xs',
-                          !active && 'bg-card text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        <Calendar className="size-3.5 shrink-0 opacity-75" />
-                        <div>
-                          <div className="font-mono font-semibold tabular-nums">
-                            {digest.digestDate}
+                <div className="relative">
+                  <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5 pr-4">
+                    {digests.map((digest) => {
+                      const active = activeDigest?.id === digest.id;
+                      return (
+                        <Button
+                          key={digest.id}
+                          type="button"
+                          variant={active ? 'default' : 'outline'}
+                          onClick={() => setSelectedDigestId(digest.id)}
+                          className={cn(
+                            'h-auto shrink-0 items-center justify-start gap-2 px-2.5 py-1.5 text-left text-xs',
+                            !active && 'bg-card text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <Calendar className="size-3.5 shrink-0 opacity-75" />
+                          <div className="leading-tight">
+                            <div className="font-mono text-[12px] font-semibold tabular-nums">
+                              {digest.digestDate}
+                            </div>
+                            <div className="mt-0.5 text-[10.5px] font-normal opacity-80">
+                              {t('digest.historyMeta', {
+                                items: digest.itemCount,
+                                mustRead: digest.mustReadCount,
+                              })}
+                            </div>
                           </div>
-                          <div className="text-[11px] font-normal opacity-80">
-                            {t('digest.historyMeta', {
-                              items: digest.itemCount,
-                              mustRead: digest.mustReadCount,
-                            })}
-                          </div>
-                        </div>
-                      </Button>
-                    );
-                  })}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-background to-transparent"
+                  />
                 </div>
               )}
 
               {/* Active Editorial Digest Card */}
               {activeDigest && (
                 <Card className="min-w-0 gap-0 p-5 shadow-xs sm:p-6">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums text-muted-foreground">
-                      <Badge variant="outline" className="bg-muted/40 font-mono text-foreground">
-                        <Calendar className="size-3" />
-                        {activeDigest.digestDate}
-                      </Badge>
-                      <span>{t('digest.signalsReviewed', { count: activeDigest.itemCount })}</span>
-                      <Badge variant="success" className="h-5 px-1.5 py-0 font-mono text-[11px]">
-                        {t('digest.mustReadCount', { count: activeDigest.mustReadCount })}
-                      </Badge>
-                      {activeDigest.pushedAt && (
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0">
+                      <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-[22px]">
+                        {t('digest.localizedTitle', { date: activeDigest.digestDate })}
+                      </h2>
+
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-mono text-xs tabular-nums text-muted-foreground">
+                        <span>{t('digest.signalsReviewed', { count: activeDigest.itemCount })}</span>
+                        <span className="opacity-40" aria-hidden="true">
+                          ·
+                        </span>
                         <Badge variant="success" className="h-5 px-1.5 py-0 font-mono text-[11px]">
-                          <Bell className="size-3" />
-                          {t('digest.pushedAt', {
-                            time: formatRelativeDate(activeDigest.pushedAt, locale),
-                          })}
+                          {t('digest.mustReadCount', { count: activeDigest.mustReadCount })}
                         </Badge>
-                      )}
+                        <span className="opacity-40" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>
+                          {t('digest.generatedAt', {
+                            time: formatDateTime(activeDigest.createdAt, locale),
+                          })}
+                        </span>
+                        {activeDigest.pushedAt && (
+                          <Badge variant="success" className="h-5 px-1.5 py-0 font-mono text-[11px]">
+                            <Bell className="size-3" />
+                            {t('digest.pushedAt', {
+                              time: formatRelativeDate(activeDigest.pushedAt, locale),
+                            })}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
 
-                    <h2 className="mt-3 text-xl font-bold tracking-tight text-foreground">
-                      {activeDigest.title}
-                    </h2>
-                    <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-                      {t('digest.generatedAt', {
-                        time: formatDateTime(activeDigest.createdAt, locale),
-                      })}
-                    </p>
+                    {/* Quick Copy Actions (especially useful on mobile & tablet) */}
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleCopyDigestMarkdown()}
+                        disabled={!activeDigest.summaryMarkdown}
+                        title={t('digest.copyMarkdownTitle')}
+                        className={cn(
+                          'h-8 gap-1.5 px-2.5 md:h-7',
+                          copiedAction === 'md' &&
+                            'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400',
+                        )}
+                      >
+                        {copiedAction === 'md' ? (
+                          <Check className="size-3.5" />
+                        ) : (
+                          <Copy className="size-3.5 text-muted-foreground" />
+                        )}
+                        <span>
+                          {copiedAction === 'md' ? t('common.copied') : t('digest.copyMarkdown')}
+                        </span>
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleCopyDigestLink()}
+                        title={t('digest.copyLinkTitle')}
+                        className={cn(
+                          'h-8 gap-1.5 px-2.5 md:h-7',
+                          copiedAction === 'link' &&
+                            'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400',
+                        )}
+                      >
+                        {copiedAction === 'link' ? (
+                          <Check className="size-3.5" />
+                        ) : (
+                          <Link2 className="size-3.5 text-muted-foreground" />
+                        )}
+                        <span>
+                          {copiedAction === 'link' ? t('common.copied') : t('digest.copyLink')}
+                        </span>
+                      </Button>
+                    </div>
                   </div>
 
                   <Separator className="my-5" />
 
-                  {/* Rendered Summary Markdown */}
-                  <div className="fathom-prose max-w-full overflow-x-auto text-foreground">
+                  {/* Rendered Summary Markdown (stripped of duplicate leading H1) */}
+                  <div className="fathom-prose max-w-full overflow-x-auto text-foreground [&>*:first-child]:mt-0">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {activeDigest.summaryMarkdown || t('digest.noSummary')}
+                      {renderedMarkdown || t('digest.noSummary')}
                     </ReactMarkdown>
                   </div>
 
-                  {/* Top Signals Cards */}
-                  {activeDigest.topItems && activeDigest.topItems.length > 0 && (
-                    <div className="mt-6">
+                  {/* In-App Deep Read Cards from digest.topItems */}
+                  {deepReadItems.length > 0 && (
+                    <div id="digest-deep-read" className="mt-7">
                       <Separator className="mb-5" />
-                      <h3 className="text-sm font-semibold tracking-tight text-foreground">
-                        {t('digest.topSignalsHeading')}
-                      </h3>
-                      <div className="mt-3 space-y-2.5">
-                        {activeDigest.topItems.map((top) => (
-                          <Card
-                            key={`${activeDigest.id}-${top.itemId}`}
-                            className="flex-row items-start gap-3.5 bg-muted/35 p-3.5 shadow-none transition-colors hover:border-foreground/25"
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <BookOpen className="size-4 text-foreground" aria-hidden="true" />
+                          <h3 className="text-sm font-semibold tracking-tight text-foreground">
+                            {t('digest.deepReadHeading')}
+                          </h3>
+                          <Badge
+                            variant="secondary"
+                            className="h-5 px-1.5 py-0 font-mono text-[11px] tabular-nums"
                           >
-                            <ScoreDial score={top.score} />
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <VerdictBadge verdict={top.verdict} />
-                                {top.canonicalUrl && (
-                                  <a
-                                    href={top.canonicalUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                                    title={t('digest.openOriginalTitle')}
-                                  >
-                                    <span>{t('digest.sourceLink')}</span>
-                                    <ExternalLink className="size-3" />
-                                  </a>
-                                )}
-                              </div>
-                              <Link
-                                to={`/items/${top.itemId}`}
-                                className="fathom-link block text-sm font-semibold leading-snug text-foreground"
-                              >
-                                {top.title}
-                              </Link>
-                              {top.oneLiner && (
-                                <p className="text-xs leading-relaxed text-muted-foreground">
-                                  {top.oneLiner}
-                                </p>
-                              )}
-                            </div>
-                          </Card>
-                        ))}
+                            {deepReadItems.length}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{t('digest.deepReadSub')}</p>
                       </div>
+
+                      <ul className="mt-3.5 divide-y divide-border/75 overflow-hidden rounded-xl border border-border/80 bg-muted/20">
+                        {deepReadItems.map((top) => {
+                          const displayTitle = getDigestTopItemTitle(top, locale);
+                          const shortSource = formatShortSourceName(top.sourceName, locale);
+                          const externalUrl = top.canonicalUrl || top.url;
+
+                          return (
+                            <li
+                              key={`${activeDigest.id}-${top.itemId}`}
+                              className="group transition-colors hover:bg-accent/45"
+                            >
+                              <div className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-start sm:gap-3 sm:px-4">
+                                <div className="flex min-w-0 flex-1 items-start gap-3">
+                                  <DigestScorePill
+                                    score={top.score}
+                                    title={t('badge.scoreTitle', { score: Math.round(top.score) })}
+                                  />
+
+                                  <div className="min-w-0 flex-1">
+                                    <Link
+                                      to={`/items/${top.itemId}`}
+                                      className="fathom-link block text-sm font-semibold leading-snug text-foreground"
+                                    >
+                                      {displayTitle}
+                                    </Link>
+
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+                                      {shortSource && (
+                                        <span
+                                          className="truncate font-medium text-foreground/80"
+                                          title={top.sourceName || undefined}
+                                        >
+                                          {shortSource}
+                                        </span>
+                                      )}
+                                      {top.packCode && (
+                                        <>
+                                          {shortSource && (
+                                            <span className="opacity-45" aria-hidden="true">
+                                              ·
+                                            </span>
+                                          )}
+                                          <span>{getPackShortLabel(top.packCode, locale)}</span>
+                                        </>
+                                      )}
+                                      {top.verdict && (
+                                        <VerdictBadge verdict={top.verdict} />
+                                      )}
+                                    </div>
+
+                                    {top.oneLiner && (
+                                      <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                                        {top.oneLiner}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center justify-end gap-1 pl-10 sm:pl-0 sm:pt-0.5">
+                                  <Link
+                                    to={`/items/${top.itemId}`}
+                                    className="inline-flex h-7 items-center rounded-md border border-border/70 bg-background px-2.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:border-foreground/30 hover:bg-accent"
+                                  >
+                                    {t('digest.deepReadCue')}
+                                  </Link>
+                                  {externalUrl && (
+                                    <a
+                                      href={externalUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                      title={t('digest.openOriginalTitle')}
+                                      aria-label={`${t('digest.openOriginalTitle')}: ${displayTitle}`}
+                                    >
+                                      <ExternalLink className="size-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     </div>
                   )}
                 </Card>
@@ -485,8 +720,137 @@ export function DigestPage() {
           )}
         </section>
 
-        {/* Right Column: Notifications / Webhook Delivery Panel */}
+        {/* Right Column: Role-Aware — Admin Notifications Panel OR Visitor Digest Actions Toolbox */}
         <aside className="space-y-4">
+          {!isAdmin ? (
+            <Card className="gap-3 py-5 shadow-xs lg:sticky lg:top-16" data-testid="digest-visitor-toolbox">
+              <CardHeader className="block px-5">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="size-4 text-foreground" aria-hidden="true" />
+                  <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                    {t('digest.toolboxTitle')}
+                  </CardTitle>
+                </div>
+                <CardDescription className="mt-1.5 text-xs leading-relaxed">
+                  {t('digest.toolboxDesc')}
+                </CardDescription>
+              </CardHeader>
+
+              <CardContent className="space-y-2.5 px-5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDigestMarkdown()}
+                  disabled={!activeDigest?.summaryMarkdown}
+                  className={cn(
+                    'flex w-full items-start gap-3 rounded-lg border border-border bg-muted/30 p-3 text-left transition-colors hover:border-foreground/25 hover:bg-muted/55 disabled:pointer-events-none disabled:opacity-50',
+                    copiedAction === 'md' &&
+                      'border-emerald-500/35 bg-emerald-500/[0.08] dark:border-emerald-400/35 dark:bg-emerald-400/10',
+                  )}
+                >
+                  <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-foreground">
+                    {copiedAction === 'md' ? (
+                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-foreground">
+                      {copiedAction === 'md' ? t('common.copied') : t('digest.toolboxCopyMd')}
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('digest.toolboxCopyMdHint')}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDigestLink()}
+                  className={cn(
+                    'flex w-full items-start gap-3 rounded-lg border border-border bg-muted/30 p-3 text-left transition-colors hover:border-foreground/25 hover:bg-muted/55',
+                    copiedAction === 'link' &&
+                      'border-emerald-500/35 bg-emerald-500/[0.08] dark:border-emerald-400/35 dark:bg-emerald-400/10',
+                  )}
+                >
+                  <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-foreground">
+                    {copiedAction === 'link' ? (
+                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Link2 className="size-3.5" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-foreground">
+                      {copiedAction === 'link' ? t('common.copied') : t('digest.toolboxCopyLink')}
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('digest.toolboxCopyLinkHint')}
+                    </p>
+                  </div>
+                </button>
+
+                <div className="rounded-lg border border-border bg-muted/30 p-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyDigestRss()}
+                    className="flex w-full items-start gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <span
+                      className={cn(
+                        'mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-foreground',
+                        copiedAction === 'rss' &&
+                          'border-emerald-500/35 text-emerald-600 dark:border-emerald-400/35 dark:text-emerald-400',
+                      )}
+                    >
+                      {copiedAction === 'rss' ? (
+                        <Check className="size-3.5" />
+                      ) : (
+                        <Rss className="size-3.5" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-foreground">
+                        {copiedAction === 'rss' ? t('rss.curatedCopied') : t('digest.toolboxCopyRss')}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                        {t('digest.toolboxCopyRssHint')}
+                      </p>
+                    </div>
+                  </button>
+                  <div className="mt-2.5 border-t border-border/70 pt-2 pl-10">
+                    <Link
+                      to="/sources"
+                      className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <span>{t('digest.toolboxCustomRss')}</span>
+                      <ArrowRight className="size-3" />
+                    </Link>
+                  </div>
+                </div>
+
+                <Separator className="my-1" />
+
+                <Link
+                  to="/weekly"
+                  className="group flex items-center gap-3 rounded-lg border border-border bg-background p-3 transition-colors hover:border-foreground/30 hover:bg-accent/50"
+                >
+                  <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-foreground">
+                    <Trophy className="size-3.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('digest.toolboxWeekly')}
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                      {t('digest.toolboxWeeklyHint')}
+                    </p>
+                  </div>
+                  <ArrowRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : (
           <Card className="gap-3 py-5 shadow-xs">
             <CardHeader className="block px-5">
               <div className="flex items-center justify-between gap-2">
@@ -497,26 +861,24 @@ export function DigestPage() {
                   </CardTitle>
                 </div>
 
-                {isAdmin && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setAddWebhookOpen((v) => !v)}
-                  >
-                    {addWebhookOpen ? (
-                      <>
-                        <X className="size-3.5" />
-                        <span>{t('common.close')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="size-3.5" />
-                        <span>{t('common.add')}</span>
-                      </>
-                    )}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setAddWebhookOpen((v) => !v)}
+                >
+                  {addWebhookOpen ? (
+                    <>
+                      <X className="size-3.5" />
+                      <span>{t('common.close')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="size-3.5" />
+                      <span>{t('common.add')}</span>
+                    </>
+                  )}
+                </Button>
               </div>
               <CardDescription className="mt-1.5 text-xs leading-relaxed">
                 {t('digest.webhookDesc')}
@@ -524,31 +886,6 @@ export function DigestPage() {
             </CardHeader>
 
             <CardContent className="px-5">
-              {!isAdmin ? (
-                <div className="rounded-md border border-border bg-muted/45 p-3.5 text-xs">
-                  <div className="flex items-start gap-2.5">
-                    <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                    <div className="space-y-2.5">
-                      <p className="leading-relaxed text-muted-foreground">
-                        {isAuthenticated
-                          ? t('digest.webhookAdminOnlyHint')
-                          : t('digest.webhookLoginHint')}
-                      </p>
-                      {!isAuthenticated && (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="xs"
-                          onClick={openLoginModal}
-                          className="px-3"
-                        >
-                          {t('nav.signIn')}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ) : (
                 <div className="space-y-3">
                   {/* Add Notification Channel Form */}
                   {addWebhookOpen && (
@@ -795,9 +1132,9 @@ export function DigestPage() {
                     </div>
                   )}
                 </div>
-              )}
             </CardContent>
           </Card>
+          )}
         </aside>
       </div>
     </div>

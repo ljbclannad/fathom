@@ -630,14 +630,7 @@ export function SplitPreviewPane({
           {/* Refined AI Verification Scorecard (AI 验货卡) */}
           {active.analysis && (
             <Card className="gap-0 overflow-hidden border-border/75 bg-muted/25 py-0 shadow-none">
-              <CardHeader
-                className="block space-y-3 p-5 pb-4"
-                title={
-                  active.analysis.modelName
-                    ? t('detail.engine', { model: active.analysis.modelName })
-                    : undefined
-                }
-              >
+              <CardHeader className="block space-y-3 p-5 pb-4">
                 {/* Clean Header: AI 验货 + Verdict on left, 中|EN|双语 + 86 / 100 on right */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">

@@ -49,6 +49,7 @@ import { useWorkbench } from '../lib/workbench';
 import type { ItemCard } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
 import { ResonanceBadgeChip, ResonanceRelatedList } from '../components/ResonancePanel';
+import { SearchBox } from '../components/SearchBox';
 import { SourceAvatar } from '../components/SourceAvatar';
 
 const SplitPreviewPane = lazy(() =>
@@ -77,7 +78,6 @@ import {
   Button,
   buttonVariants,
   Card,
-  Input,
   Kbd,
   KbdGroup,
   Separator,
@@ -368,6 +368,14 @@ export function RadarFeedPage() {
     queryKey: ['stats', 'tags', 7, 10],
     queryFn: () => api.getTrendingTags({ days: 7, limit: 10 }),
     enabled: filtersOpen || Boolean(activeTag),
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+
+  const { data: allSources = [] } = useQuery({
+    queryKey: ['sources', 'all'],
+    queryFn: () => api.listSources('all'),
+    enabled: sourceId !== null,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
@@ -776,6 +784,12 @@ export function RadarFeedPage() {
     setSearchParams(params);
   };
 
+  const clearSourceFilter = () => {
+    const params = new URLSearchParams(searchParams);
+    params.delete('sourceId');
+    setSearchParams(params);
+  };
+
   const handleToggleHideSkip = () => {
     if (verdict === 'skip') {
       setHideSkip(true);
@@ -786,6 +800,7 @@ export function RadarFeedPage() {
   };
 
   const hasActiveFilters =
+    sourceId !== null ||
     contentType !== 'all' ||
     verdict !== 'all' ||
     riskLevel !== 'all' ||
@@ -827,6 +842,7 @@ export function RadarFeedPage() {
     setUnreadOnly(false);
     setSearch('');
     const params = new URLSearchParams(searchParams);
+    params.delete('sourceId');
     params.delete('verdict');
     params.set('days', 'all');
     params.delete('tag');
@@ -863,21 +879,83 @@ export function RadarFeedPage() {
   const foldedCount = items.length - groupedSignals.length;
   const visibleTrendingTags = trendingTags.slice(0, 10);
 
+  const activeSourceLabel = useMemo(() => {
+    if (sourceId === null) return null;
+    const matched = allSources.find((s) => s.id === sourceId);
+    const raw = matched?.name || items[0]?.sourceName;
+    return raw
+      ? formatShortSourceName(raw, locale)
+      : t('feed.fallbackSourceName', { id: sourceId });
+  }, [sourceId, allSources, items, locale, t]);
+
+  const activeTimeWindowLabel = useMemo(() => {
+    if (days === '30') return locale === 'zh-CN' ? '近 30 天' : 'Last 30d';
+    if (locale === 'en') {
+      if (days === '1') return 'Last 24h';
+      if (days === '3') return 'Last 3d';
+      if (days === '7') return 'Last 7d';
+    }
+    const matched = TIME_WINDOWS.find((w) => w.value === days);
+    return matched ? t(matched.labelKey) : t('feed.time24h');
+  }, [days, locale, t]);
+
+  const isSparseSearchInNarrowWindow =
+    !isLoading &&
+    !error &&
+    search.trim().length > 0 &&
+    days !== 'all' &&
+    displaySignals.length < 3;
+
+  const isEmptySourceInNarrowWindow =
+    !isLoading &&
+    !error &&
+    sourceId !== null &&
+    search.trim().length === 0 &&
+    days !== 'all' &&
+    displaySignals.length === 0;
+
+  const renderSparseSearchBanner = () => {
+    if (!isSparseSearchInNarrowWindow || displaySignals.length === 0) return null;
+    return (
+      <div
+        role="status"
+        data-testid="sparse-search-rescue-banner"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/45 px-3.5 py-2.5 text-xs text-foreground"
+      >
+        <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+          <Search className="size-3.5 shrink-0 text-foreground/75" aria-hidden="true" />
+          <span>
+            {t('feed.sparseSearchHint', {
+              window: activeTimeWindowLabel,
+              count: displaySignals.length,
+            })}
+          </span>
+        </span>
+        <Button
+          type="button"
+          variant="default"
+          size="xs"
+          onClick={() => setTimeWindow('all')}
+          className="h-7 shrink-0 rounded-full px-3 text-xs font-medium"
+        >
+          {t('feed.sparseSearchAction')}
+        </Button>
+      </div>
+    );
+  };
+
   // Unified Single Slim Control Bar + Filter Popover (with Trending Tags inside Popover)
   const topControlChrome = (
     <div className="shrink-0 bg-background">
       {/* Mobile Search + Unread Toggle (since top header hides search on < md) */}
       <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2 md:hidden">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('feed.searchPlaceholder')}
-            className="h-9 bg-muted/50 pl-8 text-xs focus-visible:bg-background"
-          />
-        </div>
+        <SearchBox
+          value={search}
+          onChange={setSearch}
+          placeholder={t('feed.searchPlaceholder')}
+          containerClassName="min-w-0 flex-1"
+          inputClassName="h-9"
+        />
         {isAuthenticated && (
           <Tabs
             value={unreadOnly ? 'unread' : 'all'}
@@ -949,6 +1027,24 @@ export function RadarFeedPage() {
                 ? t('feed.viewCountMore', { count: displaySignals.length })
                 : t('feed.viewCount', { count: displaySignals.length })}
             </span>
+          )}
+
+          {/* Active Source Filter Chip on sm+ — rendered when filtered by sourceId */}
+          {activeSourceLabel && (
+            <button
+              type="button"
+              onClick={clearSourceFilter}
+              title={t('feed.sourceFilterBadgeTitle', { source: activeSourceLabel })}
+              data-testid="active-source-filter-pill"
+              className={cn(
+                badgeVariants({ variant: 'secondary' }),
+                'hidden h-6 max-w-[200px] shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 text-[11px] font-medium text-foreground transition-colors hover:bg-accent sm:inline-flex',
+              )}
+            >
+              <Rss className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate">{activeSourceLabel}</span>
+              <X className="size-3 shrink-0 text-muted-foreground" />
+            </button>
           )}
 
           {/* Single Subtle Removable Active Tag Chip on sm+ — ONLY rendered when a tag filter is active */}
@@ -1358,9 +1454,25 @@ export function RadarFeedPage() {
         </div>
       </div>
 
-      {/* Mobile Active Tag / Hide Read Strip (only rendered on < sm when active) */}
-      {(activeTag || hideRead) && (
+      {/* Mobile Active Source / Tag / Hide Read Strip (only rendered on < sm when active) */}
+      {(activeSourceLabel || activeTag || hideRead) && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1.5 sm:hidden">
+          {activeSourceLabel && (
+            <button
+              type="button"
+              onClick={clearSourceFilter}
+              title={t('feed.sourceFilterBadgeTitle', { source: activeSourceLabel })}
+              data-testid="active-source-filter-pill-mobile"
+              className={cn(
+                badgeVariants({ variant: 'secondary' }),
+                'h-6 max-w-full shrink-0 gap-1 rounded-full border border-border/80 px-2 py-0 text-[11px] font-medium text-foreground transition-colors hover:bg-accent',
+              )}
+            >
+              <Rss className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate">{activeSourceLabel}</span>
+              <X className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          )}
           {activeTag && (
             <button
               type="button"
@@ -1577,6 +1689,70 @@ export function RadarFeedPage() {
             )}
           </div>
         </div>
+      ) : isSparseSearchInNarrowWindow ? (
+        <div
+          className="mx-auto flex max-w-sm flex-col items-center text-center"
+          data-testid="sparse-search-rescue-empty"
+        >
+          <FathomMascot variant="reading" size="lg" />
+          <p className="mt-4 text-sm font-semibold tracking-tight text-foreground">
+            {t('feed.emptyTitle')}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+            {t('feed.sparseSearchHint', {
+              window: activeTimeWindowLabel,
+              count: 0,
+            })}
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => setTimeWindow('all')}
+              className="rounded-full px-4"
+            >
+              {t('feed.sparseSearchAction')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+            >
+              {t('feed.resetFilters')}
+            </Button>
+          </div>
+        </div>
+      ) : isEmptySourceInNarrowWindow ? (
+        <div className="mx-auto flex max-w-sm flex-col items-center text-center">
+          <FathomMascot variant="reading" size="lg" />
+          <p className="mt-4 text-sm font-semibold tracking-tight text-foreground">
+            {t('feed.emptyTitle')}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+            {t('feed.sparseSourceHint', { window: activeTimeWindowLabel })}
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => setTimeWindow('all')}
+              className="rounded-full px-4"
+            >
+              {t('feed.sparseSourceAction')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={clearSourceFilter}
+            >
+              {t('feed.clearFeedFilter')}
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="mx-auto flex max-w-sm flex-col items-center text-center">
           <FathomMascot variant="reading" size="lg" />
@@ -1632,6 +1808,7 @@ export function RadarFeedPage() {
           <div className="flex min-h-0 flex-1">
             {/* Left Feed List (~42% on xl, full width below xl): Calm 3-Tier Cards */}
             <div className="fathom-scroll w-full space-y-2 overflow-y-auto bg-muted/20 p-2.5 dark:bg-zinc-950/40 xl:w-[42%] xl:min-w-[360px] xl:max-w-[540px] xl:shrink-0">
+              {renderSparseSearchBanner()}
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1771,7 +1948,9 @@ export function RadarFeedPage() {
           {statusView ? (
             statusView
           ) : viewMode === 'compact' ? (
-            <Card className="gap-0 divide-y divide-border overflow-hidden py-0 shadow-xs">
+            <>
+              {renderSparseSearchBanner()}
+              <Card className="gap-0 divide-y divide-border overflow-hidden py-0 shadow-xs">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1808,9 +1987,12 @@ export function RadarFeedPage() {
                   </div>
                 );
               })}
-            </Card>
+              </Card>
+            </>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
+            <>
+              {renderSparseSearchBanner()}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
               {displaySignals.map((signal, idx) => {
                 const { primary, olderReleases } = signal;
                 const expanded = expandedReleaseIds.has(primary.id);
@@ -1838,7 +2020,8 @@ export function RadarFeedPage() {
                   />
                 );
               })}
-            </div>
+              </div>
+            </>
           )}
 
           {renderPaginationBar(false)}

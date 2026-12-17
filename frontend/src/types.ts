@@ -247,10 +247,16 @@ export interface SourcesCleanupResponse {
 export interface DigestTopItem {
   itemId: number;
   title: string;
+  titleZh?: string | null;
+  titleEn?: string | null;
   verdict: string;
   score: number;
   oneLiner: string;
-  canonicalUrl: string;
+  canonicalUrl?: string;
+  url?: string;
+  sourceName?: string | null;
+  packCode?: string | null;
+  publishedAt?: string | null;
 }
 
 export interface DigestItem {

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowRight,
   Check,
   CheckCircle2,
   Download,
@@ -79,6 +80,7 @@ const SELECT_CLASS =
   'flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30';
 
 export function SourcesPage() {
+  const navigate = useNavigate();
   const { isAdmin, requireAdmin } = useAuth();
   const { locale, t } = useI18n();
   usePageMeta({
@@ -335,7 +337,7 @@ export function SourcesPage() {
         <div>
           <h2 className="text-xl font-bold tracking-tight text-foreground">{t('sources.title')}</h2>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-            {t('sources.subtitle')}
+            {isAdmin ? t('sources.subtitle') : t('sources.subtitleVisitor')}
           </p>
         </div>
 
@@ -908,51 +910,81 @@ export function SourcesPage() {
 
       {/* Starter Pack Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {packs.map((pack) => (
-          <Card key={pack.code} className="justify-between gap-4 py-4 shadow-xs">
-            <div className="space-y-2.5 px-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
-                    {getPackLabel(pack.code, locale, pack.name)}
-                  </CardTitle>
-                  <p className="mt-1 font-mono text-[11px] text-muted-foreground">{pack.code}</p>
+        {packs.map((pack) => {
+          const packHref = `/?pack=${encodeURIComponent(pack.code)}`;
+          const packLabel = getPackLabel(pack.code, locale, pack.name);
+          return (
+            <Card
+              key={pack.code}
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('a, button, [role="switch"]')) return;
+                navigate(packHref);
+              }}
+              className="group cursor-pointer justify-between gap-4 py-4 shadow-xs transition-colors hover:border-foreground/25 hover:bg-muted/20"
+            >
+              <div className="space-y-2.5 px-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                      <Link
+                        to={packHref}
+                        aria-label={t('sources.viewPackSignalsAria', { name: packLabel })}
+                        className="fathom-link text-foreground"
+                      >
+                        {packLabel}
+                      </Link>
+                    </CardTitle>
+                    <p className="mt-1 font-mono text-[11px] text-muted-foreground">{pack.code}</p>
+                  </div>
+                  {isAdmin ? (
+                    <Switch
+                      checked={pack.enabled}
+                      onCheckedChange={(checked) =>
+                        requireAdmin(() =>
+                          togglePackMutation.mutate({ code: pack.code, enabled: checked }),
+                        )
+                      }
+                      aria-label={packLabel}
+                    />
+                  ) : (
+                    <Badge
+                      variant={pack.enabled ? 'success' : 'secondary'}
+                      className="h-5 px-1.5 py-0 text-[11px]"
+                    >
+                      {pack.enabled ? t('sources.statusActive') : t('sources.statusPaused')}
+                    </Badge>
+                  )}
                 </div>
-                {isAdmin ? (
-                  <Switch
-                    checked={pack.enabled}
-                    onCheckedChange={(checked) =>
-                      requireAdmin(() =>
-                        togglePackMutation.mutate({ code: pack.code, enabled: checked }),
-                      )
-                    }
-                    aria-label={getPackLabel(pack.code, locale, pack.name)}
-                  />
-                ) : (
-                  <Badge
-                    variant={pack.enabled ? 'success' : 'secondary'}
-                    className="h-5 px-1.5 py-0 text-[11px]"
-                  >
-                    {pack.enabled ? t('sources.statusActive') : t('sources.statusPaused')}
-                  </Badge>
-                )}
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {getPackDescription(pack.code, locale, pack.subtitle)}
+                </p>
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {getPackDescription(pack.code, locale, pack.subtitle)}
-              </p>
-            </div>
 
-            <CardFooter className="justify-between border-t border-border px-4 pt-3 font-mono text-xs tabular-nums text-muted-foreground">
-              <span>
-                {t('sources.packSourcesActive', {
-                  enabled: pack.enabledSources,
-                  total: pack.totalSources,
-                })}
-              </span>
-              <span>{t('sources.packItemsCount', { count: pack.itemCount })}</span>
-            </CardFooter>
-          </Card>
-        ))}
+              <CardFooter className="justify-between gap-2 border-t border-border px-4 pt-3 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums">
+                  <span>
+                    {t('sources.packSourcesActive', {
+                      enabled: pack.enabledSources,
+                      total: pack.totalSources,
+                    })}
+                  </span>
+                  <span className="opacity-45" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>{t('sources.packItemsCount', { count: pack.itemCount })}</span>
+                </div>
+                <Link
+                  to={packHref}
+                  aria-label={t('sources.viewPackSignalsAria', { name: packLabel })}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground/80 transition-colors group-hover:text-foreground"
+                >
+                  <span>{t('sources.viewSignals')}</span>
+                  <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" />
+                </Link>
+              </CardFooter>
+            </Card>
+          );
+        })}
       </div>
 
       {/* Pack Filter Tabs */}
@@ -976,9 +1008,7 @@ export function SourcesPage() {
                 <th className="h-10 px-4 font-medium">{t('sources.colPackType')}</th>
                 <th className="h-10 px-4 font-medium">{t('sources.colStatus')}</th>
                 <th className="h-10 px-4 font-medium">{t('sources.colLastFetched')}</th>
-                {isAdmin && (
-                  <th className="h-10 px-4 text-right font-medium">{t('sources.colActions')}</th>
-                )}
+                <th className="h-10 px-4 text-right font-medium">{t('sources.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -998,25 +1028,30 @@ export function SourcesPage() {
                     <td className="px-4 py-3">
                       <Skeleton className="h-4 w-28" />
                     </td>
-                    {isAdmin && (
-                      <td className="px-4 py-3 text-right">
-                        <Skeleton className="ml-auto h-7 w-28" />
-                      </td>
-                    )}
+                    <td className="px-4 py-3 text-right">
+                      <Skeleton className="ml-auto h-7 w-24" />
+                    </td>
                   </tr>
                 ))
               ) : sources.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={isAdmin ? 5 : 4}
+                    colSpan={5}
                     className="px-4 py-8 text-center text-xs text-muted-foreground"
                   >
-                    {t('sources.empty')}
+                    {isAdmin ? t('sources.empty') : t('sources.emptyVisitor')}
                   </td>
                 </tr>
               ) : (
                 sources.map((src: SourceItem) => (
-                  <tr key={src.id} className="transition-colors hover:bg-muted/40">
+                  <tr
+                    key={src.id}
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('a, button')) return;
+                      navigate(`/?sourceId=${src.id}`);
+                    }}
+                    className="group cursor-pointer transition-colors hover:bg-muted/40"
+                  >
                     <td className="px-4 py-3">
                       <Link
                         to={`/?sourceId=${src.id}`}
@@ -1070,48 +1105,61 @@ export function SourcesPage() {
                         ? formatDateTime(src.lastFetchedAt, locale)
                         : t('sources.neverFetched')}
                     </td>
-                    {isAdmin && (
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() =>
-                              requireAdmin(() =>
-                                toggleSourceMutation.mutate({ id: src.id, enabled: !src.enabled }),
-                              )
-                            }
-                            className="text-muted-foreground hover:text-foreground"
-                          >
-                            {src.enabled ? t('common.pause') : t('common.enable')}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon-sm"
-                            onClick={() => requireAdmin(() => fetchOneMutation.mutate(src.id))}
-                            disabled={fetchOneMutation.isPending}
-                            className="size-7 text-muted-foreground hover:text-foreground"
-                            title={t('sources.fetchOneTitle')}
-                            aria-label={t('sources.fetchOneTitle')}
-                          >
-                            <Play className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon-sm"
-                            onClick={() => requireAdmin(() => deleteSourceMutation.mutate(src.id))}
-                            className="size-7 text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
-                            title={t('sources.deleteSourceTitle')}
-                            aria-label={t('sources.deleteSourceTitle')}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </div>
-                      </td>
-                    )}
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <Link
+                          to={`/?sourceId=${src.id}`}
+                          aria-label={t('sources.viewSignalsAria', { name: src.name })}
+                          className={cn(
+                            buttonVariants({ variant: 'outline', size: 'xs' }),
+                            'h-7 shrink-0 gap-1 bg-background px-2.5 text-xs text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <span>{t('sources.viewSignals')}</span>
+                          <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" />
+                        </Link>
+                        {isAdmin && (
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() =>
+                                requireAdmin(() =>
+                                  toggleSourceMutation.mutate({ id: src.id, enabled: !src.enabled }),
+                                )
+                              }
+                              className="text-muted-foreground hover:text-foreground"
+                            >
+                              {src.enabled ? t('common.pause') : t('common.enable')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              onClick={() => requireAdmin(() => fetchOneMutation.mutate(src.id))}
+                              disabled={fetchOneMutation.isPending}
+                              className="size-7 text-muted-foreground hover:text-foreground"
+                              title={t('sources.fetchOneTitle')}
+                              aria-label={t('sources.fetchOneTitle')}
+                            >
+                              <Play className="size-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              onClick={() => requireAdmin(() => deleteSourceMutation.mutate(src.id))}
+                              className="size-7 text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                              title={t('sources.deleteSourceTitle')}
+                              aria-label={t('sources.deleteSourceTitle')}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}
