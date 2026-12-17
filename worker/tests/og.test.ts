@@ -15,10 +15,10 @@ const SAMPLE_INDEX_HTML = `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>Fathom — AI 工程与开源信号雷达 · 双语验货与精选 RSS</title>
+    <title>Fathom — AI 工程与开发者信号雷达 · 双语验货与精选 RSS</title>
     <meta
       name="description"
-      content="免费开源的 AI 工程与开发者信号雷达"
+      content="免费、无广告的 AI 工程与开发者信号雷达"
     />
     <link rel="canonical" href="https://radar.manbangbang.com/" />
     <link
@@ -30,14 +30,14 @@ const SAMPLE_INDEX_HTML = `<!doctype html>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Fathom" />
     <meta property="og:url" content="https://radar.manbangbang.com/" />
-    <meta property="og:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta property="og:title" content="Fathom — AI 工程与开发者信号雷达" />
     <meta
       property="og:description"
       content="默认描述"
     />
     <meta property="og:image" content="https://radar.manbangbang.com/og-image.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta name="twitter:title" content="Fathom — AI 工程与开发者信号雷达" />
     <meta
       name="twitter:description"
       content="默认描述"

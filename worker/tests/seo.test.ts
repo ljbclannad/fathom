@@ -18,18 +18,18 @@ const SAMPLE_INDEX_HTML = `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>Fathom — AI 工程与开源信号雷达 · 双语验货与精选 RSS</title>
+    <title>Fathom — AI 工程与开发者信号雷达 · 双语验货与精选 RSS</title>
     <meta name="robots" content="index, follow, max-image-preview:large" />
     <meta
       name="description"
-      content="免费开源的 AI 工程与开发者信号雷达"
+      content="免费、无广告的 AI 工程与开发者信号雷达"
     />
     <link rel="canonical" href="https://radar.manbangbang.com/" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://radar.manbangbang.com/" />
-    <meta property="og:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta property="og:title" content="Fathom — AI 工程与开发者信号雷达" />
     <meta property="og:description" content="默认描述" />
-    <meta name="twitter:title" content="Fathom — AI 工程与开源信号雷达" />
+    <meta name="twitter:title" content="Fathom — AI 工程与开发者信号雷达" />
     <meta name="twitter:description" content="默认描述" />
     <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Fathom","url":"https://radar.manbangbang.com/"}</script>
   </head>
@@ -380,7 +380,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const html = injectWeeklySeoHtml(SAMPLE_INDEX_HTML, weekly, 'https://radar.manbangbang.com');
 
       expect(html).toContain(
-        '<title>本周必读 Top 10（12.08–12.15）— Fathom AI 工程与开源信号雷达</title>'
+        '<title>本周必读 Top 10（12.08–12.15）— Fathom AI 工程与开发者信号雷达</title>'
       );
       expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/weekly" />');
       expect(html).toContain('<meta property="og:url" content="https://radar.manbangbang.com/weekly" />');
@@ -408,7 +408,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       ]);
 
       expect(html).toContain('<div id="root"><main');
-      expect(html).toContain('<h1>本周 AI &amp; 开源必读 Top 10</h1>');
+      expect(html).toContain('<h1>本周 AI 工程必读 Top 10</h1>');
       expect(html).toContain('<ol>');
       expect(html).toContain('<a href="/items/1">开源 AI 引擎 #1</a>');
       expect(html).toContain('<a href="/items/2">开源 AI 引擎 #2</a>');
@@ -577,8 +577,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         }
       );
 
-      expect(md.startsWith('# Fathom — AI 工程与开源信号雷达')).toBe(true);
-      expect(md).toContain('\n> Bilingual (zh-CN / EN) curated developer & AI signal radar tracking 56 first-party AI labs');
+      expect(md.startsWith('# Fathom — AI 工程与开发者信号雷达 (AI Engineering & Developer Signal Radar)')).toBe(true);
+      expect(md).toContain('\n> Free bilingual (zh-CN / EN) curated AI engineering & developer signal radar tracking 56 first-party AI labs');
       expect(md).toContain('Live Radar Snapshot: 56 active sources · 312 signals tracked in the past 7 days · 24 must-read signals.');
       expect(md).toContain('## Core Pages');
       expect(md).toContain('- [Home Radar Feed (24h Top Signals)](https://radar.manbangbang.com/):');
@@ -590,7 +590,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(md).toContain('- [Dynamic XML Sitemap](https://radar.manbangbang.com/sitemap.xml):');
       expect(md).toContain('- [Weekly Top 10 JSON API](https://radar.manbangbang.com/api/digests/weekly):');
       expect(md).toContain('- [Public Signal Stream JSON API](https://radar.manbangbang.com/api/items?days=1&excludeSkip=true&limit=20):');
-      expect(md).toContain('- [GitHub Repository](https://github.com/ljbclannad/fathom):');
+      expect(md).not.toContain('ljbclannad/fathom');
+      expect(md).not.toContain('Open-source');
       expect(md).toContain("## This Week's Top 10 Must-Read Signals (Live)");
 
       const lines = md.split('\n');
@@ -702,7 +703,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
 
       const body1 = await res1.text();
-      expect(body1).toContain('# Fathom — AI 工程与开源信号雷达');
+      expect(body1).toContain('# Fathom — AI 工程与开发者信号雷达');
+      expect(body1).not.toContain('ljbclannad/fathom');
       expect(body1).toContain('58 active sources · 210 signals tracked in the past 7 days · 19 must-read signals.');
       expect(body1).toContain(
         '- [01. 轻量 Agent 路由器 (91/100)](https://radar.manbangbang.com/items/612):'
@@ -733,7 +735,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         expect(mockCache.store.size).toBe(0);
 
         const fallbackBody = await fallbackRes.text();
-        expect(fallbackBody).toContain('# Fathom — AI 工程与开源信号雷达');
+        expect(fallbackBody).toContain('# Fathom — AI 工程与开发者信号雷达');
         expect(fallbackBody).toContain('## Core Pages');
         expect(fallbackBody).toContain('## Machine-Readable Feeds & Discovery');
         expect(fallbackBody).toContain("## This Week's Top 10 Must-Read Signals (Live)");

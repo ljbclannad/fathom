@@ -310,7 +310,7 @@ export function buildItemJsonLd(
 ): Record<string, unknown> {
   const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
   const itemUrl = `${cleanBase}/items/${item.id}`;
-  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开源信号';
+  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开发者信号';
   const rawTitle = item.title.trim();
   const altTitle =
     (rawTitle && rawTitle !== headline ? rawTitle : null) ||
@@ -321,7 +321,7 @@ export function buildItemJsonLd(
     item.oneLiner?.trim() ||
     item.summaryEn?.trim() ||
     item.title.trim() ||
-    'Fathom — AI 工程与开源信号雷达';
+    'Fathom — AI 工程与开发者信号雷达';
   const description = truncateDescription(rawDescription, 150);
 
   const authorName = item.author?.trim() || item.sourceName?.trim() || 'Fathom';
@@ -353,7 +353,7 @@ export function buildItemJsonLd(
 }
 
 export function buildItemSemanticHtml(item: ItemSeoInput): string {
-  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开源信号';
+  const headline = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开发者信号';
   const rawTitle = item.title.trim();
   const secondaryTitle =
     rawTitle && rawTitle !== headline
@@ -362,7 +362,7 @@ export function buildItemSemanticHtml(item: ItemSeoInput): string {
         ? item.titleEn.trim()
         : null;
 
-  const metaParts: string[] = ['<a href="/">Fathom AI 工程与开源信号雷达</a>'];
+  const metaParts: string[] = ['<a href="/">Fathom AI 工程与开发者信号雷达</a>'];
   if (item.sourceName?.trim()) {
     metaParts.push(escapeHtml(item.sourceName.trim()));
   }
@@ -461,8 +461,8 @@ export function buildWeeklyJsonLd(
   const weeklyUrl = `${cleanBase}/weekly`;
   const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
   const listName = dateRange
-    ? `本周 AI & 开源必读 Top ${weekly.items.length || 10}（${dateRange}）`
-    : '本周 AI & 开源必读 Top 10';
+    ? `本周 AI 工程必读 Top ${weekly.items.length || 10}（${dateRange}）`
+    : '本周 AI 工程必读 Top 10';
 
   return {
     '@context': 'https://schema.org',
@@ -485,7 +485,7 @@ export function buildWeeklySemanticHtml(
   description: string
 ): string {
   const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
-  const headerParts = ['<a href="/">Fathom AI 工程与开源信号雷达</a>'];
+  const headerParts = ['<a href="/">Fathom AI 工程与开发者信号雷达</a>'];
   if (dateRange) {
     headerParts.push(escapeHtml(dateRange));
   }
@@ -510,7 +510,7 @@ export function buildWeeklySemanticHtml(
   const blocks = [
     `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">`,
     `  <p>${headerParts.join(' · ')}</p>`,
-    `  <h1>本周 AI &amp; 开源必读 Top 10</h1>`,
+    `  <h1>本周 AI 工程必读 Top 10</h1>`,
     `  <p>${escapeHtml(description)}</p>`,
     listItems ? `  <ol>\n${listItems}\n  </ol>` : '',
     `  <p><a href="/">返回实时信号雷达</a> · <a href="/digest">每日简报</a> · <a href="/sources">信源目录</a></p>`,
@@ -533,8 +533,8 @@ export function injectWeeklySeoHtml(
   const canonicalUrl = `${cleanBase}/weekly`;
   const dateRange = formatWeeklyDateRange(weekly.weekStart, weekly.weekEnd);
   const title = dateRange
-    ? `本周必读 Top 10（${dateRange}）— Fathom AI 工程与开源信号雷达`
-    : '本周必读 Top 10 — Fathom AI 工程与开源信号雷达';
+    ? `本周必读 Top 10（${dateRange}）— Fathom AI 工程与开发者信号雷达`
+    : '本周必读 Top 10 — Fathom AI 工程与开发者信号雷达';
 
   const topPreview = weekly.items
     .slice(0, 3)
@@ -543,8 +543,8 @@ export function injectWeeklySeoHtml(
     .join('、');
 
   const rawDescription = topPreview
-    ? `过去 ${weekly.days} 天从 ${weekly.totalSignals} 条 AI 与开源信号中精选 Top ${weekly.items.length}：${topPreview}。`
-    : `过去 ${weekly.days} 天精选 AI 工程、Agent、MCP 与 GitHub 开源高分必读 Top 10 信号汇总。`;
+    ? `过去 ${weekly.days} 天从 ${weekly.totalSignals} 条 AI 与开发者信号中精选 Top ${weekly.items.length}：${topPreview}。`
+    : `过去 ${weekly.days} 天精选 AI 工程、Agent、MCP 与开发者高分必读 Top 10 信号汇总。`;
   const description = truncateDescription(rawDescription, 150);
 
   let result = replaceHeadMetaTags(html, {
@@ -625,9 +625,9 @@ export function buildLlmsTxt(
   const sourceCountLabel = totalSources > 0 ? `${totalSources}` : '50+';
 
   const lines: string[] = [
-    '# Fathom — AI 工程与开源信号雷达 (AI Engineering & Open-Source Signal Radar)',
+    '# Fathom — AI 工程与开发者信号雷达 (AI Engineering & Developer Signal Radar)',
     '',
-    `> Bilingual (zh-CN / EN) curated developer & AI signal radar tracking ${sourceCountLabel} first-party AI labs, GitHub radars/releases, Show HN, Lobsters, and Hugging Face Daily Papers with 0–100 AI scoring, SKILL.md security checks, and multi-source resonance.`,
+    `> Free bilingual (zh-CN / EN) curated AI engineering & developer signal radar tracking ${sourceCountLabel} first-party AI labs, GitHub radars/releases, Show HN, Lobsters, and Hugging Face Daily Papers with 0–100 AI scoring, SKILL.md security checks, and multi-source resonance.`,
   ];
 
   const snapshotParts: string[] = [];
@@ -657,7 +657,6 @@ export function buildLlmsTxt(
     `- [Dynamic XML Sitemap](${cleanBase}/sitemap.xml): Search-engine sitemap covering core pages and up to 500 high-score item analyses.`,
     `- [Weekly Top 10 JSON API](${cleanBase}/api/digests/weekly): Public JSON endpoint for this week's deduplicated Top 10 signals.`,
     `- [Public Signal Stream JSON API](${cleanBase}/api/items?days=1&excludeSkip=true&limit=20): Public JSON endpoint for top recent signals.`,
-    '- [GitHub Repository](https://github.com/ljbclannad/fathom): Open-source code (Cloudflare Workers + Java 21 Spring Boot + React).',
     '',
     "## This Week's Top 10 Must-Read Signals (Live)"
   );

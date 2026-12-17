@@ -169,12 +169,12 @@ export function RadarFeedPage() {
   usePageMeta({
     title:
       locale === 'zh-CN'
-        ? 'Fathom — AI 工程与开源信号雷达 · 双语验货与精选 RSS'
-        : 'Fathom — AI Engineering & Open-Source Signal Radar',
+        ? 'Fathom — AI 工程与开发者信号雷达 · 双语验货与精选 RSS'
+        : 'Fathom — AI Engineering & Developer Signal Radar',
     description:
       locale === 'zh-CN'
-        ? '免费开源的 AI 工程与开发者信号雷达：每 30 分钟追踪 50+ GitHub、HN 与 AI 实验室信源，AI 评分去水，提供中英双语大白话摘要与精选 RSS 订阅。'
-        : 'Open-source AI engineering and developer signal radar tracking 50+ GitHub, HN, and AI lab sources with AI scoring, bilingual summaries, and curated RSS.',
+        ? '免费、无广告的 AI 工程与开发者信号雷达：每 15 分钟追踪 50+ AI 与开发者信源，AI 打分去水，提供中英双语大白话拆解与精选 RSS 订阅。'
+        : 'Free, ad-free bilingual AI engineering and developer signal radar tracking 50+ AI labs, GitHub, and HN sources with AI scoring, bilingual summaries, and curated RSS.',
     canonicalPath: '/',
   });
   const { localReadIds, isItemRead, markItemRead, clearLocalRead } = useReadState();

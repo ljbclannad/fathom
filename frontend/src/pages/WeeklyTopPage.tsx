@@ -154,15 +154,15 @@ export function WeeklyTopPage() {
     title:
       locale === 'zh-CN'
         ? dateRangeLabel
-          ? `本周必读 Top 10（${dateRangeLabel}）— Fathom AI 工程与开源信号雷达`
-          : '本周必读 Top 10 — Fathom AI 工程与开源信号雷达'
+          ? `本周必读 Top 10（${dateRangeLabel}）— Fathom AI 工程与开发者信号雷达`
+          : '本周必读 Top 10 — Fathom AI 工程与开发者信号雷达'
         : dateRangeLabel
           ? `Weekly Top 10 (${dateRangeLabel}) — Fathom`
-          : 'Weekly Top 10 AI & OSS Signals — Fathom',
+          : 'Weekly Top 10 AI & Dev Signals — Fathom',
     description:
       locale === 'zh-CN'
-        ? '过去 7 天精选 AI 工程、Agent、MCP 与 GitHub 开源高分必读 Top 10 信号汇总。'
-        : 'Top 10 highest-signal AI engineering, Agent, MCP, and open-source developer picks from the past 7 days.',
+        ? '过去 7 天精选 AI 工程、Agent、MCP 与开发者高分必读 Top 10 信号汇总。'
+        : 'Top 10 highest-signal AI engineering, Agent, MCP, and developer picks from the past 7 days.',
     canonicalPath: '/weekly',
   });
 

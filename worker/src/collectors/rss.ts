@@ -43,7 +43,7 @@ const FEED_MIME_TYPES = new Set(['application/rss+xml', 'application/atom+xml'])
 const MAX_PREVIEW_ITEMS = 3;
 const MAX_REDIRECTS = 3;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const USER_AGENT = 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)';
+const USER_AGENT = 'FathomRadar/0.2 (+https://radar.manbangbang.com)';
 
 export const SHORT_CONTENT_THRESHOLD = 320;
 export const MAX_ENRICHMENTS_PER_FEED = 5;
@@ -60,7 +60,18 @@ const xmlParser = new XMLParser({
   parseTagValue: false,
   parseAttributeValue: false,
   removeNSPrefix: true,
-  processEntities: true,
+  processEntities: {
+    enabled: true,
+    // Full-text engineering blogs (e.g., Simon Willison, Lil'Log, Chip Huyen)
+    // frequently contain >1,000 standard XML entities (&lt;, &gt;, &quot;, &#39;, &amp;)
+    // inside HTML-escaped descriptions/summaries. Keep strict DOCTYPE expansion caps
+    // (maxEntitySize, maxExpansionDepth, maxExpandedLength) while raising the total
+    // entity replacement count so legitimate large RSS/Atom feeds parse reliably.
+    maxTotalExpansions: 200_000,
+    maxEntitySize: 10_000,
+    maxExpansionDepth: 10,
+    maxExpandedLength: 100_000,
+  },
 });
 
 function asArray<T>(val: T | T[] | null | undefined): T[] {
@@ -298,7 +309,8 @@ function parseAtomItems(
   defaultAuthor: string,
   defaultContentType: string,
   provenance: string,
-  maxItems: number
+  maxItems: number,
+  sourceName = defaultAuthor
 ): CollectedSignal[] {
   const entries = asArray(getFieldCI(root, 'entry'));
   const results: CollectedSignal[] = [];
@@ -336,7 +348,7 @@ function parseAtomItems(
       rawContent: truncateText(plainContent, 20_000),
       metadata: {
         feed_format: 'atom',
-        source_name: defaultAuthor,
+        source_name: sourceName,
       },
       publishedAt,
     });
@@ -362,13 +374,16 @@ export function parseFeedMetadataAndItems(
     const atomRoot = findRootCaseInsensitive(parsed, ['feed']);
     if (atomRoot) {
       const feedTitle = stripHtmlTags(extractText(getFieldCI(atomRoot.value, 'title')));
-      const effectiveAuthor = feedTitle || defaultAuthor;
+      const feedAuthor = extractAtomAuthor(atomRoot.value);
+      const effectiveSourceName = feedTitle || defaultAuthor;
+      const effectiveAuthor = firstNonBlank(feedAuthor, feedTitle, defaultAuthor);
       const items = parseAtomItems(
         atomRoot.value,
         effectiveAuthor,
         defaultContentType,
         provenance,
-        maxItems
+        maxItems,
+        effectiveSourceName
       );
       return { title: feedTitle, feedType: 'atom', items };
     }

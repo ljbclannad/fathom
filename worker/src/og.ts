@@ -135,7 +135,7 @@ export function injectItemOgTags(
     return html;
   }
 
-  const displayTitle = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开源信号';
+  const displayTitle = item.titleZh?.trim() || item.title.trim() || 'AI 工程与开发者信号';
   const scorePrefix =
     item.score !== null && Number.isFinite(item.score) ? `[${Math.round(item.score)}分] ` : '';
   const ogTitle = `${scorePrefix}${displayTitle} — Fathom`;
@@ -145,7 +145,7 @@ export function injectItemOgTags(
     item.oneLiner?.trim() ||
     item.summaryEn?.trim() ||
     item.title.trim() ||
-    'Fathom — AI 工程与开源信号雷达';
+    'Fathom — AI 工程与开发者信号雷达';
   const ogDescription = truncateDescription(rawDescription, 150);
 
   const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);

@@ -285,7 +285,7 @@ export async function collectWebIndex(source: SourceItem): Promise<CollectedSign
   try {
     const response = await fetch(endpoint, {
       headers: {
-        'User-Agent': 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)',
+        'User-Agent': 'FathomRadar/0.2 (+https://radar.manbangbang.com)',
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
       },
       signal: AbortSignal.timeout(12_000),

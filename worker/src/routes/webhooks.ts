@@ -133,7 +133,7 @@ export async function sendWebhookPayload(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json; charset=UTF-8',
-        'User-Agent': 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)',
+        'User-Agent': 'FathomRadar/0.2 (+https://radar.manbangbang.com)',
       },
       body: JSON.stringify(payload),
     });
@@ -302,7 +302,7 @@ webhookRoutes.post('/:id/test', async (c) => {
         verdict: 'must_read',
         score: 95,
         oneLiner: 'Webhook connectivity verification',
-        canonicalUrl: 'https://github.com/fathom-radar/fathom',
+        canonicalUrl: 'https://radar.manbangbang.com',
       },
     ],
   });

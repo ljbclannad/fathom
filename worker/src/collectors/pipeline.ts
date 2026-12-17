@@ -855,7 +855,7 @@ export async function ingestManualUrl(
     try {
       const response = await fetch(canonicalUrl, {
         headers: {
-          'User-Agent': 'FathomRadar/0.2 (+https://github.com/fathom-radar/fathom)',
+          'User-Agent': 'FathomRadar/0.2 (+https://radar.manbangbang.com)',
           Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         },
         signal: AbortSignal.timeout(10_000),
