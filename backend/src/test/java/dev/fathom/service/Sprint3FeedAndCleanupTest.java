@@ -83,16 +83,16 @@ class Sprint3FeedAndCleanupTest {
     }
 
     @Test
-    void generatesValidRss20WithXmlEscapingMinScorePackFilteringAndRfc2822PubDate() throws Exception {
+    void generatesValidRss20WithBilingualTitlesKeywordFilterBacklinksAndXmlEscaping() throws Exception {
         FathomProperties props = new FathomProperties();
-        props.getAuth().setFrontendBaseUrl("https://fathom.dev/");
+        props.getAuth().setFrontendBaseUrl("https://radar.manbangbang.com/");
         RssFeedService rssFeedService = new RssFeedService(props, sourceMapper, itemMapper, analysisMapper);
         FeedController controller = new FeedController(rssFeedService);
 
         SourceEntity agentSource = new SourceEntity();
         agentSource.setId(1L);
         agentSource.setPackCode("ai_agent");
-        agentSource.setName("Agent Radar");
+        agentSource.setName("Agent & <Ops> Radar");
 
         SourceEntity engSource = new SourceEntity();
         engSource.setId(2L);
@@ -141,7 +141,13 @@ class Sprint3FeedAndCleanupTest {
         a101.setScore(94);
         a101.setVerdict("must_read");
         a101.setOneLiner("Isolates tool calls with <strict> sandboxing & policy checks.");
-        a101.setHighlightsJson(List.of("Zero-trust <shell> isolation", "Handles A & B workflows"));
+        a101.setTitleZh("MCP <沙箱> & \"智能体\" 隔离框架");
+        a101.setTitleEn("MCP <Sandbox> & \"Agent\" Isolation Harness");
+        a101.setSummaryZh("用 <严格> 策略隔离工具调用 & 权限边界。");
+        a101.setSummaryEn("Isolates tool calls with <strict> sandboxing & policy checks.");
+        a101.setHighlightsZhJson(List.of("零信任 <shell> 隔离", "支持 A & B 工作流", "低开销策略拦截", "超出3条应被截断"));
+        a101.setHighlightsEnJson(List.of("Zero-trust <shell> isolation", "Handles A & B workflows", "Low-overhead policy hooks", "Fourth highlight truncated"));
+        a101.setHighlightsJson(List.of("Legacy highlight"));
         a101.setTagsJson(List.of("mcp", "security&ops", "ai_agent"));
         a101.setSecurityReportJson(new SecurityReport("medium", true, List.of()));
 
@@ -150,7 +156,12 @@ class Sprint3FeedAndCleanupTest {
         a102.setScore(88);
         a102.setVerdict("must_read");
         a102.setOneLiner("2.4x decode throughput on H800.");
-        a102.setHighlightsJson(List.of("FP8 KV cache", "Production benchmarks"));
+        a102.setTitleZh("FlashMLA 核函数 H800 吞吐基准");
+        a102.setTitleEn("FlashMLA Kernel Benchmarks on H800");
+        a102.setSummaryZh("在 H800 上实现 2.4 倍解码吞吐提升。");
+        a102.setSummaryEn("Delivers 2.4x decode throughput on H800.");
+        a102.setHighlightsZhJson(List.of("FP8 KV 缓存优化", "生产级基准数据"));
+        a102.setHighlightsEnJson(List.of("FP8 KV cache", "Production benchmarks"));
         a102.setTagsJson(List.of("cuda", "inference"));
         a102.setSecurityReportJson(new SecurityReport("low", false, List.of()));
 
@@ -172,9 +183,9 @@ class Sprint3FeedAndCleanupTest {
         ));
         when(analysisMapper.selectList(any())).thenReturn(List.of(a101, a102, a103, a104));
 
-        // 1. Default params (all packs, minScore=75, limit=30) via controller
+        // 1. Default params (lang=zh default, all packs, minScore=75, limit=30) via controller
         ResponseEntity<byte[]> response = controller.getCuratedRssFeed(
-                null, null, null, new MockHttpServletRequest("GET", "/api/feed.xml")
+                null, null, null, null, null, new MockHttpServletRequest("GET", "/api/feed.xml")
         );
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getHeaders().getContentType()).isNotNull();
@@ -183,8 +194,11 @@ class Sprint3FeedAndCleanupTest {
 
         String xml = new String(response.getBody(), StandardCharsets.UTF_8);
 
+        // Brand rule: zero self-claims of 开源 / open-source / ljbclannad
+        assertThat(xml).doesNotContain("开源").doesNotContainIgnoringCase("open-source").doesNotContainIgnoringCase("ljbclannad");
+
         // Raw XML properly escapes &, <, > in title & URL
-        assertThat(xml).contains("[94/100] MCP &lt;Sandbox&gt; &amp; &quot;Agent&quot; Harness");
+        assertThat(xml).contains("[94分] MCP &lt;沙箱&gt; &amp; &quot;智能体&quot; 隔离框架");
         assertThat(xml).contains("https://example.com/mcp?a=1&amp;b=2");
 
         // Strictly valid XML document
@@ -194,40 +208,100 @@ class Sprint3FeedAndCleanupTest {
         assertThat(rss.getAttribute("version")).isEqualTo("2.0");
 
         Element channel = (Element) rss.getElementsByTagName("channel").item(0);
-        assertThat(childText(channel, "title")).isEqualTo("Fathom — Curated AI & Developer Signals");
-        assertThat(childText(channel, "link")).isEqualTo("https://fathom.dev");
-        assertThat(childText(channel, "description")).contains("AI-verified high-signal feed");
+        assertThat(childText(channel, "title")).isEqualTo("Fathom 精选 AI 工程信号");
+        assertThat(childText(channel, "link")).isEqualTo("https://radar.manbangbang.com/");
+        assertThat(childText(channel, "description"))
+                .isEqualTo("Fathom AI 工程与开发者信号雷达精选流：AI 验货打分、大白话中文拆解与双语摘要。");
+        assertThat(childText(channel, "language")).isEqualTo("zh-CN");
 
         NodeList itemNodes = channel.getElementsByTagName("item");
         assertThat(itemNodes.getLength()).isEqualTo(2);
 
         // Ordered by COALESCE(published_at, fetched_at) DESC: item 102 (May 6) before item 101 (May 5)
         Element firstItem = (Element) itemNodes.item(0);
-        assertThat(childText(firstItem, "title")).isEqualTo("[88/100] FlashMLA Kernel Benchmarks");
+        assertThat(childText(firstItem, "title")).isEqualTo("[88分] FlashMLA 核函数 H800 吞吐基准");
+        assertThat(childText(firstItem, "comments")).isEqualTo("https://radar.manbangbang.com/items/102");
         assertThat(childText(firstItem, "pubDate")).isEqualTo("Wed, 06 May 2026 14:15:00 GMT");
         assertThat(childText(firstItem, "pubDate")).matches(RFC_2822_UTC_PATTERN);
         assertThat(childText(firstItem, "description"))
-                .contains("2.4x decode throughput on H800.")
-                .contains("Verdict: must_read (88/100)")
-                .doesNotContain("Security Risk:")
-                .contains("https://fathom.dev/items/102");
+                .contains("<p>在 H800 上实现 2.4 倍解码吞吐提升。</p>")
+                .contains("<li>FP8 KV 缓存优化</li>")
+                .contains("<p>来源：AI Engineering · AI 评分 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">在 Fathom 查看双语拆解与相关动态</a></p>");
 
         Element secondItem = (Element) itemNodes.item(1);
-        assertThat(childText(secondItem, "title")).isEqualTo("[94/100] MCP <Sandbox> & \"Agent\" Harness");
+        assertThat(childText(secondItem, "title")).isEqualTo("[94分] MCP <沙箱> & \"智能体\" 隔离框架");
         assertThat(childText(secondItem, "link")).isEqualTo("https://example.com/mcp?a=1&b=2");
         assertThat(childText(secondItem, "guid")).isEqualTo("https://example.com/mcp?a=1&b=2");
+        assertThat(childText(secondItem, "comments")).isEqualTo("https://radar.manbangbang.com/items/101");
         assertThat(childText(secondItem, "pubDate")).isEqualTo("Tue, 05 May 2026 08:30:00 GMT");
         assertThat(childText(secondItem, "pubDate")).matches(RFC_2822_UTC_PATTERN);
         assertThat(childTexts(secondItem, "category")).containsExactly("ai_agent", "mcp", "security&ops");
         assertThat(childText(secondItem, "description"))
+                .contains("<p>用 &lt;严格&gt; 策略隔离工具调用 &amp; 权限边界。</p>")
+                .contains("<li>零信任 &lt;shell&gt; 隔离</li>")
+                .contains("<li>支持 A &amp; B 工作流</li>")
+                .contains("<li>低开销策略拦截</li>")
+                .doesNotContain("超出3条应被截断")
+                .contains("来源：Agent &amp; &lt;Ops&gt; Radar · AI 评分 94/100 · <a href=\"https://radar.manbangbang.com/items/101\">在 Fathom 查看双语拆解与相关动态</a>");
+
+        // 2. lang=en returns English titles, [score/100], English summaries/highlights & English backlink
+        ResponseEntity<byte[]> enRes = controller.getCuratedRssFeed(
+                null, null, null, "en-US", null, new MockHttpServletRequest("GET", "/api/feed.xml")
+        );
+        String enXml = new String(enRes.getBody(), StandardCharsets.UTF_8);
+        assertThat(enXml).doesNotContain("开源").doesNotContainIgnoringCase("open-source").doesNotContainIgnoringCase("ljbclannad");
+        Document enDoc = parseXmlStrictly(enXml);
+        Element enChannel = (Element) enDoc.getDocumentElement().getElementsByTagName("channel").item(0);
+        assertThat(childText(enChannel, "title")).isEqualTo("Fathom — Curated AI & Developer Signals");
+        assertThat(childText(enChannel, "description"))
+                .isEqualTo("Curated high-signal AI engineering, agent, and developer feed verified by Fathom.");
+        assertThat(childText(enChannel, "language")).isEqualTo("en");
+        NodeList enItems = enChannel.getElementsByTagName("item");
+        assertThat(enItems.getLength()).isEqualTo(2);
+        Element enFirst = (Element) enItems.item(0);
+        assertThat(childText(enFirst, "title")).isEqualTo("[88/100] FlashMLA Kernel Benchmarks on H800");
+        assertThat(childText(enFirst, "comments")).isEqualTo("https://radar.manbangbang.com/items/102");
+        assertThat(childText(enFirst, "description"))
+                .contains("<p>Delivers 2.4x decode throughput on H800.</p>")
+                .contains("<li>FP8 KV cache</li>")
+                .contains("<p>Source: AI Engineering · Score 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">Read full bilingual breakdown on Fathom</a></p>");
+        Element enSecond = (Element) enItems.item(1);
+        assertThat(childText(enSecond, "title")).isEqualTo("[94/100] MCP <Sandbox> & \"Agent\" Isolation Harness");
+        assertThat(childText(enSecond, "description"))
                 .contains("Isolates tool calls with &lt;strict&gt; sandboxing &amp; policy checks.")
                 .contains("<li>Zero-trust &lt;shell&gt; isolation</li>")
-                .contains("Verdict: must_read (94/100) | Security Risk: medium")
-                .contains("https://fathom.dev/items/101");
+                .doesNotContain("Fourth highlight truncated");
 
-        // 2. Pack-scoped + custom minScore=70 returns both ai_agent items >= 70 (103 and 101)
+        // 3. Keyword filter (?q=mcp) filters across title/titleZh/titleEn/summary/oneLiner/tags/sourceName
+        ResponseEntity<byte[]> qZhRes = controller.getCuratedRssFeed(
+                null, null, null, "zh-CN", "  mcp  ", new MockHttpServletRequest("GET", "/api/feed.xml")
+        );
+        String qZhXml = new String(qZhRes.getBody(), StandardCharsets.UTF_8);
+        Document qZhDoc = parseXmlStrictly(qZhXml);
+        Element qZhChannel = (Element) qZhDoc.getDocumentElement().getElementsByTagName("channel").item(0);
+        assertThat(childText(qZhChannel, "title")).isEqualTo("Fathom 精选 AI 工程信号 · 关键词: mcp");
+        assertThat(qZhXml).contains("href=\"https://radar.manbangbang.com/api/feed.xml?q=mcp\"");
+        NodeList qZhItems = qZhChannel.getElementsByTagName("item");
+        assertThat(qZhItems.getLength()).isEqualTo(1);
+        assertThat(childText((Element) qZhItems.item(0), "title")).isEqualTo("[94分] MCP <沙箱> & \"智能体\" 隔离框架");
+
+        // Keyword filter matching source name + lang=en
+        ResponseEntity<byte[]> qEnSourceRes = controller.getCuratedRssFeed(
+                null, null, null, "en", "ai engineering", new MockHttpServletRequest("GET", "/api/feed.xml")
+        );
+        String qEnSourceXml = new String(qEnSourceRes.getBody(), StandardCharsets.UTF_8);
+        Document qEnSourceDoc = parseXmlStrictly(qEnSourceXml);
+        Element qEnSourceChannel = (Element) qEnSourceDoc.getDocumentElement().getElementsByTagName("channel").item(0);
+        assertThat(childText(qEnSourceChannel, "title"))
+                .isEqualTo("Fathom — Curated AI & Developer Signals · Query: ai engineering");
+        assertThat(qEnSourceXml).contains("href=\"https://radar.manbangbang.com/api/feed.xml?lang=en&amp;q=ai%20engineering\"");
+        NodeList qEnSourceItems = qEnSourceChannel.getElementsByTagName("item");
+        assertThat(qEnSourceItems.getLength()).isEqualTo(1);
+        assertThat(childText((Element) qEnSourceItems.item(0), "title")).isEqualTo("[88/100] FlashMLA Kernel Benchmarks on H800");
+
+        // 4. Pack-scoped + custom minScore=70 returns both ai_agent items >= 70 (103 and 101)
         ResponseEntity<byte[]> packRes = controller.getCuratedRssFeed(
-                "ai_agent", "70", "10", new MockHttpServletRequest("GET", "/api/feed.xml")
+                "ai_agent", "70", "10", "en", null, new MockHttpServletRequest("GET", "/api/feed.xml")
         );
         Document packDoc = parseXmlStrictly(new String(packRes.getBody(), StandardCharsets.UTF_8));
         Element packChannel = (Element) packDoc.getDocumentElement().getElementsByTagName("channel").item(0);
@@ -235,9 +309,37 @@ class Sprint3FeedAndCleanupTest {
         NodeList packItems = packChannel.getElementsByTagName("item");
         assertThat(packItems.getLength()).isEqualTo(2);
         assertThat(childText((Element) packItems.item(0), "title")).isEqualTo("[70/100] Medium Signal Post");
-        assertThat(childText((Element) packItems.item(1), "title")).isEqualTo("[94/100] MCP <Sandbox> & \"Agent\" Harness");
+        assertThat(childText((Element) packItems.item(1), "title")).isEqualTo("[94/100] MCP <Sandbox> & \"Agent\" Isolation Harness");
 
-        // Parameter clamping checks
+        // 5. Pack-scoped zh title & oss_design never claims Fathom is open-source
+        ResponseEntity<byte[]> ossPackRes = controller.getCuratedRssFeed(
+                "oss_design", null, null, "zh", null, new MockHttpServletRequest("GET", "/api/feed.xml")
+        );
+        String ossPackXml = new String(ossPackRes.getBody(), StandardCharsets.UTF_8);
+        assertThat(ossPackXml).doesNotContain("开源").doesNotContainIgnoringCase("open-source").doesNotContainIgnoringCase("ljbclannad");
+        assertThat(ossPackXml).contains("<title>Fathom 精选 AI 工程信号 · Show HN &amp; OSS Design</title>");
+
+        // 6. Null score omits score prefix cleanly
+        ItemEntity nullScoreEntity = new ItemEntity();
+        nullScoreEntity.setId(199L);
+        nullScoreEntity.setTitle("Unscored Signal");
+        nullScoreEntity.setCanonicalUrl("https://example.com/unscored");
+        nullScoreEntity.setPublishedAt(OffsetDateTime.parse("2026-05-07T12:00:00Z"));
+        ItemAnalysisEntity nullScoreAnalysis = new ItemAnalysisEntity();
+        nullScoreAnalysis.setItemId(199L);
+        nullScoreAnalysis.setScore(null);
+        nullScoreAnalysis.setTitleZh("无评分信号");
+        nullScoreAnalysis.setOneLiner("Fallback summary");
+        String nullScoreXml = rssFeedService.buildRssXml(
+                List.of(dev.fathom.dto.ApiDtos.toCard(nullScoreEntity, agentSource, nullScoreAnalysis, null)),
+                null, 0, 30, "zh", null, "https://radar.manbangbang.com", OffsetDateTime.parse("2026-05-07T12:00:00Z")
+        );
+        Document nullScoreDoc = parseXmlStrictly(nullScoreXml);
+        Element nullScoreItem = (Element) nullScoreDoc.getElementsByTagName("item").item(0);
+        assertThat(childText(nullScoreItem, "title")).isEqualTo("无评分信号");
+        assertThat(childText(nullScoreItem, "description")).doesNotContain("AI 评分");
+
+        // Parameter normalization & clamping checks
         assertThat(RssFeedService.parseMinScore(null)).isEqualTo(75);
         assertThat(RssFeedService.parseMinScore("bad")).isEqualTo(75);
         assertThat(RssFeedService.parseMinScore("-10")).isEqualTo(0);
@@ -245,6 +347,54 @@ class Sprint3FeedAndCleanupTest {
         assertThat(RssFeedService.parseLimit(null)).isEqualTo(30);
         assertThat(RssFeedService.parseLimit("0")).isEqualTo(1);
         assertThat(RssFeedService.parseLimit("250")).isEqualTo(100);
+        assertThat(RssFeedService.normalizeLang(null)).isEqualTo("zh");
+        assertThat(RssFeedService.normalizeLang("zh-CN")).isEqualTo("zh");
+        assertThat(RssFeedService.normalizeLang("EN")).isEqualTo("en");
+        assertThat(RssFeedService.normalizeLang("en-US")).isEqualTo("en");
+        assertThat(RssFeedService.normalizeQuery("   ")).isNull();
+        assertThat(RssFeedService.normalizeQuery("a".repeat(120))).hasSize(80);
+    }
+
+    @Test
+    void filtersKeywordAcrossAllEightIndexedFieldsCaseInsensitively() {
+        FathomProperties props = new FathomProperties();
+        RssFeedService rssFeedService = new RssFeedService(props, sourceMapper, itemMapper, analysisMapper);
+
+        SourceEntity src = new SourceEntity();
+        src.setId(10L);
+        src.setPackCode("ai_agent");
+        src.setName("Anthropic Engineering Blog");
+
+        ItemEntity item = new ItemEntity();
+        item.setId(201L);
+        item.setSourceId(10L);
+        item.setTitle("Original English Title Alpha");
+        item.setCanonicalUrl("https://example.com/201");
+        item.setPublishedAt(OffsetDateTime.parse("2026-05-08T10:00:00Z"));
+
+        ItemAnalysisEntity analysis = new ItemAnalysisEntity();
+        analysis.setItemId(201L);
+        analysis.setScore(90);
+        analysis.setVerdict("must_read");
+        analysis.setTitleZh("中文标题贝塔");
+        analysis.setTitleEn("Localized Title Gamma");
+        analysis.setSummaryZh("中文摘要德尔塔");
+        analysis.setSummaryEn("English Summary Epsilon");
+        analysis.setOneLiner("OneLiner Zeta");
+        analysis.setTagsJson(List.of("mcp-server", "eta-tag"));
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(src));
+        when(itemMapper.selectList(any())).thenReturn(List.of(item));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(analysis));
+
+        for (String keyword : List.of(
+                "ALPHA", "贝塔", "gamma", "德尔塔", "EPSILON", "zeta", "ETA-TAG", "anthropic engineering"
+        )) {
+            assertThat(rssFeedService.selectCuratedItems(null, 75, 30, keyword))
+                    .as("keyword=%s should match", keyword)
+                    .hasSize(1);
+        }
+        assertThat(rssFeedService.selectCuratedItems(null, 75, 30, "nonexistent-xyz")).isEmpty();
     }
 
     @Test

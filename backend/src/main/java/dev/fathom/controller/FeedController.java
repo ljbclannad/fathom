@@ -31,12 +31,23 @@ public class FeedController {
             @RequestParam(required = false) String pack,
             @RequestParam(required = false) String minScore,
             @RequestParam(required = false) String limit,
+            @RequestParam(required = false) String lang,
+            @RequestParam(required = false) String q,
             HttpServletRequest request) {
         int parsedMinScore = RssFeedService.parseMinScore(minScore);
         int parsedLimit = RssFeedService.parseLimit(limit);
+        String normalizedLang = RssFeedService.normalizeLang(lang);
+        String normalizedQuery = RssFeedService.normalizeQuery(q);
         String origin = extractRequestOrigin(request);
 
-        String xml = rssFeedService.generateCuratedRssXml(pack, parsedMinScore, parsedLimit, origin);
+        String xml = rssFeedService.generateCuratedRssXml(
+                pack,
+                parsedMinScore,
+                parsedLimit,
+                normalizedLang,
+                normalizedQuery,
+                origin
+        );
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(RSS_XML_UTF8);

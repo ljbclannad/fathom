@@ -235,7 +235,8 @@ describe('worker entrypoint routing & middleware', () => {
       );
       const xml = await feedRes.text();
       expect(xml).toContain('<rss version="2.0"');
-      expect(xml).toContain('[92/100] Agent &amp; Eval &lt;Guide&gt;');
+      expect(xml).toContain('[92分] Agent &amp; Eval &lt;Guide&gt;');
+      expect(xml).toContain('<comments>https://fathom.example.workers.dev/items/42</comments>');
       expect(xml).toContain('https://fathom.example.workers.dev/items/42');
 
       // 2. POST /api/sources/cleanup rejects anonymous (401) and USER (403)

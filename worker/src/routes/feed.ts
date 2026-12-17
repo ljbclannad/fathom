@@ -1,25 +1,38 @@
 import { Hono } from 'hono';
 import { asJson, getSql, toIsoOrNull, type SqlClient } from '../db';
+import { toSqlLikePattern } from '../lib/clustering';
+import { DEFAULT_PUBLIC_BASE_URL } from '../seo';
 import { PACK_CATALOG, type AppEnv, type WorkerEnv } from '../types';
+
+export type RssFeedLang = 'zh' | 'en';
 
 export const DEFAULT_RSS_MIN_SCORE = 75;
 export const DEFAULT_RSS_LIMIT = 30;
 export const MAX_RSS_LIMIT = 100;
-const MAX_HIGHLIGHTS = 5;
+export const DEFAULT_RSS_LANG: RssFeedLang = 'zh';
+export const MAX_RSS_QUERY_LENGTH = 80;
+const MAX_HIGHLIGHTS = 3;
 
 const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 
 export interface CuratedRssItem {
   id: number;
   title: string;
+  titleZh?: string | null;
+  titleEn?: string | null;
   canonicalUrl: string;
+  sourceName?: string | null;
   packCode: string;
   publishedAt: string | null;
   fetchedAt: string | null;
-  score: number;
+  score: number | null;
   verdict: string;
   oneLiner: string;
+  summaryZh?: string | null;
+  summaryEn?: string | null;
   highlights: string[];
+  highlightsZh?: string[];
+  highlightsEn?: string[];
   tags: string[];
   hasSkillMd: boolean;
   riskLevel: string;
@@ -29,6 +42,8 @@ export interface CuratedFeedOptions {
   pack?: string | null;
   minScore?: string | number | null;
   limit?: string | number | null;
+  lang?: string | null;
+  q?: string | null;
 }
 
 export function normalizeRssMinScore(raw: string | number | null | undefined): number {
@@ -66,6 +81,25 @@ export function normalizeRssPack(raw: string | null | undefined): string | null 
     return null;
   }
   return trimmed;
+}
+
+export function normalizeRssLang(raw: string | null | undefined): RssFeedLang {
+  if (!raw) return DEFAULT_RSS_LANG;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'en' || lower.startsWith('en-') || lower.startsWith('en_')) {
+    return 'en';
+  }
+  return DEFAULT_RSS_LANG;
+}
+
+export function normalizeRssQuery(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_RSS_QUERY_LENGTH) {
+    trimmed = trimmed.slice(0, MAX_RSS_QUERY_LENGTH).trim();
+  }
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export function formatRfc2822Utc(val: Date | string | number | null | undefined, fallbackDate?: Date): string {
@@ -106,6 +140,30 @@ function stripTrailingSlashes(url: string): string {
   return result;
 }
 
+function normalizeNullableText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asStringList(raw: unknown): string[] {
+  const parsed = asJson<unknown>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function firstNonBlank(...candidates: Array<string | null | undefined>): string | null {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return null;
+}
+
 function lookupPackCatalog(pack: string): { name: string; subtitle: string } | null {
   const lower = pack.toLowerCase();
   for (const [key, value] of Object.entries(PACK_CATALOG)) {
@@ -116,25 +174,41 @@ function lookupPackCatalog(pack: string): { name: string; subtitle: string } | n
   return null;
 }
 
-function resolveChannelTitle(pack: string | null): string {
-  if (!pack) {
-    return 'Fathom — Curated AI & Developer Signals';
+function resolveChannelTitle(lang: RssFeedLang, pack: string | null, query: string | null): string {
+  const packLabel = pack ? (lookupPackCatalog(pack)?.name ?? pack) : null;
+
+  if (lang === 'en') {
+    const base = packLabel
+      ? `Fathom — ${packLabel}`
+      : 'Fathom — Curated AI & Developer Signals';
+    return query ? `${base} · Query: ${query}` : base;
   }
-  const meta = lookupPackCatalog(pack);
-  return meta ? `Fathom — ${meta.name}` : `Fathom — ${pack}`;
+
+  let title = 'Fathom 精选 AI 工程信号';
+  if (packLabel) {
+    title += ` · ${packLabel}`;
+  }
+  if (query) {
+    title += ` · 关键词: ${query}`;
+  }
+  return title;
 }
 
-function resolveChannelDescription(pack: string | null): string {
-  if (!pack) {
-    return 'AI-verified high-signal feed covering AI agents, engineering deep dives, and open-source developer tools.';
+function resolveChannelDescription(lang: RssFeedLang): string {
+  if (lang === 'en') {
+    return 'Curated high-signal AI engineering, agent, and developer feed verified by Fathom.';
   }
-  const meta = lookupPackCatalog(pack);
-  return meta
-    ? `${meta.subtitle} Curated and AI-verified by Fathom.`
-    : `AI-verified high-signal feed for ${pack} curated by Fathom.`;
+  return 'Fathom AI 工程与开发者信号雷达精选流：AI 验货打分、大白话中文拆解与双语摘要。';
 }
 
-function buildSelfUrl(baseUrl: string, pack: string | null, minScore: number, limit: number): string {
+function buildSelfUrl(
+  baseUrl: string,
+  pack: string | null,
+  minScore: number,
+  limit: number,
+  lang: RssFeedLang,
+  query: string | null
+): string {
   const params: string[] = [];
   if (pack) {
     params.push(`pack=${encodeURIComponent(pack)}`);
@@ -144,6 +218,12 @@ function buildSelfUrl(baseUrl: string, pack: string | null, minScore: number, li
   }
   if (limit !== DEFAULT_RSS_LIMIT) {
     params.push(`limit=${limit}`);
+  }
+  if (lang !== DEFAULT_RSS_LANG) {
+    params.push(`lang=${encodeURIComponent(lang)}`);
+  }
+  if (query) {
+    params.push(`q=${encodeURIComponent(query)}`);
   }
   if (params.length === 0) {
     return `${baseUrl}/api/feed.xml`;
@@ -159,7 +239,7 @@ function resolveBaseUrl(env: WorkerEnv, reqUrl: string): string {
   try {
     return stripTrailingSlashes(new URL(reqUrl).origin);
   } catch {
-    return 'http://localhost:3000';
+    return DEFAULT_PUBLIC_BASE_URL;
   }
 }
 
@@ -179,28 +259,34 @@ function mapRowToCuratedRssItem(row: Record<string, unknown>): CuratedRssItem {
   const rawRisk = sec.risk_level ?? sec.riskLevel;
   const riskLevel = typeof rawRisk === 'string' && rawRisk.trim() ? rawRisk.trim() : 'low';
 
-  const highlights = asJson<unknown[]>(row.highlights_json, [])
-    .filter((entry): entry is string => typeof entry === 'string')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-
-  const tags = asJson<unknown[]>(row.tags_json, [])
-    .filter((entry): entry is string => typeof entry === 'string')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const rawScore = row.score;
+  let score: number | null = null;
+  if (rawScore !== null && rawScore !== undefined && rawScore !== '') {
+    const parsedScore = Number(rawScore);
+    if (Number.isFinite(parsedScore)) {
+      score = parsedScore;
+    }
+  }
 
   return {
     id: Number(row.id),
     title: String(row.title ?? ''),
+    titleZh: normalizeNullableText(row.title_zh),
+    titleEn: normalizeNullableText(row.title_en),
     canonicalUrl: String(row.canonical_url ?? ''),
+    sourceName: normalizeNullableText(row.source_name) ?? 'Manual Ingest',
     packCode: sourcePack ?? metaPack,
     publishedAt: toIsoOrNull(row.published_at),
     fetchedAt: toIsoOrNull(row.fetched_at),
-    score: row.score !== null && row.score !== undefined ? Number(row.score) : 0,
+    score,
     verdict: typeof row.verdict === 'string' && row.verdict.trim() ? row.verdict.trim() : 'skim',
     oneLiner: typeof row.one_liner === 'string' ? row.one_liner.trim() : '',
-    highlights,
-    tags,
+    summaryZh: normalizeNullableText(row.summary_zh),
+    summaryEn: normalizeNullableText(row.summary_en),
+    highlights: asStringList(row.highlights_json),
+    highlightsZh: asStringList(row.highlights_zh_json),
+    highlightsEn: asStringList(row.highlights_en_json),
+    tags: asStringList(row.tags_json),
     hasSkillMd,
     riskLevel,
   };
@@ -213,6 +299,7 @@ export async function queryCuratedFeedItems(
   const pack = normalizeRssPack(options.pack);
   const minScore = normalizeRssMinScore(options.minScore);
   const limit = normalizeRssLimit(options.limit);
+  const query = normalizeRssQuery(options.q);
 
   const params: unknown[] = [minScore];
   const conditions: string[] = [
@@ -227,6 +314,26 @@ export async function queryCuratedFeedItems(
     );
   }
 
+  if (query) {
+    const likePattern = toSqlLikePattern(query);
+    if (likePattern) {
+      params.push(likePattern);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(` +
+          `COALESCE(i.title, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.title_zh, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.title_en, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.summary_zh, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.summary_en, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.one_liner, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(a.tags_json::text, '') ILIKE ${p} ESCAPE '\\' ` +
+          `OR COALESCE(s.name, '') ILIKE ${p} ESCAPE '\\'` +
+        `)`
+      );
+    }
+  }
+
   params.push(limit);
   const limitPlaceholder = `$${params.length}`;
 
@@ -238,7 +345,14 @@ export async function queryCuratedFeedItems(
       (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
       i.published_at,
       i.fetched_at,
+      s.name AS source_name,
       s.pack_code AS source_pack_code,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
       a.one_liner,
       a.verdict,
       a.score,
@@ -257,31 +371,52 @@ export async function queryCuratedFeedItems(
   return rows.map(mapRowToCuratedRssItem);
 }
 
-function buildItemDescriptionHtml(item: CuratedRssItem, baseUrl: string): string {
-  const parts: string[] = [];
-
-  if (item.oneLiner.trim()) {
-    parts.push(`<p><strong>${escapeXml(item.oneLiner.trim())}</strong></p>`);
-  }
-
-  const cleanHighlights = item.highlights
+function resolveLocalizedHighlights(item: CuratedRssItem, lang: RssFeedLang): string[] {
+  const preferred = lang === 'en' ? item.highlightsEn : item.highlightsZh;
+  const candidates = preferred && preferred.length > 0 ? preferred : item.highlights;
+  return candidates
     .map((h) => h.trim())
     .filter(Boolean)
     .slice(0, MAX_HIGHLIGHTS);
+}
+
+function buildItemDescriptionHtml(
+  item: CuratedRssItem,
+  lang: RssFeedLang,
+  baseUrl: string
+): string {
+  const parts: string[] = [];
+
+  const summary =
+    lang === 'en'
+      ? firstNonBlank(item.summaryEn, item.oneLiner)
+      : firstNonBlank(item.summaryZh, item.oneLiner);
+
+  if (summary) {
+    parts.push(`<p>${escapeXml(summary)}</p>`);
+  }
+
+  const cleanHighlights = resolveLocalizedHighlights(item, lang);
   if (cleanHighlights.length > 0) {
     const listItems = cleanHighlights.map((h) => `<li>${escapeXml(h)}</li>`).join('');
     parts.push(`<ul>${listItems}</ul>`);
   }
 
-  const securitySuffix = item.hasSkillMd
-    ? ` | Security Risk: ${escapeXml(item.riskLevel || 'low')}`
-    : '';
-  parts.push(
-    `<p>Verdict: ${escapeXml(item.verdict || 'skim')} (${item.score}/100)${securitySuffix}</p>`
-  );
-
+  const sourceName = firstNonBlank(item.sourceName, 'Fathom') ?? 'Fathom';
   const readerUrl = `${baseUrl}/items/${item.id}`;
-  parts.push(`<p><a href="${escapeXml(readerUrl)}">Read on Fathom</a></p>`);
+  const hasScore = item.score !== null && item.score !== undefined && Number.isFinite(item.score);
+
+  if (lang === 'en') {
+    const scorePart = hasScore ? ` · Score ${item.score}/100` : '';
+    parts.push(
+      `<p>Source: ${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">Read full bilingual breakdown on Fathom</a></p>`
+    );
+  } else {
+    const scorePart = hasScore ? ` · AI 评分 ${item.score}/100` : '';
+    parts.push(
+      `<p>来源：${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">在 Fathom 查看双语拆解与相关动态</a></p>`
+    );
+  }
 
   return parts.join('');
 }
@@ -292,6 +427,8 @@ export function buildCuratedRssXml(
     pack?: string | null;
     minScore?: number;
     limit?: number;
+    lang?: string | null;
+    q?: string | null;
     baseUrl?: string;
     fallbackNow?: Date;
   } = {}
@@ -299,14 +436,25 @@ export function buildCuratedRssXml(
   const normalizedPack = normalizeRssPack(options.pack);
   const effectiveMinScore = normalizeRssMinScore(options.minScore);
   const effectiveLimit = normalizeRssLimit(options.limit);
+  const normalizedLang = normalizeRssLang(options.lang);
+  const normalizedQuery = normalizeRssQuery(options.q);
   const cleanBaseUrl = stripTrailingSlashes(
-    options.baseUrl && options.baseUrl.trim() ? options.baseUrl : 'http://localhost:3000'
+    options.baseUrl && options.baseUrl.trim() ? options.baseUrl : DEFAULT_PUBLIC_BASE_URL
   );
   const fallbackNow = options.fallbackNow ?? new Date();
 
-  const channelTitle = resolveChannelTitle(normalizedPack);
-  const channelDescription = resolveChannelDescription(normalizedPack);
-  const selfUrl = buildSelfUrl(cleanBaseUrl, normalizedPack, effectiveMinScore, effectiveLimit);
+  const channelTitle = resolveChannelTitle(normalizedLang, normalizedPack, normalizedQuery);
+  const channelDescription = resolveChannelDescription(normalizedLang);
+  const channelLanguage = normalizedLang === 'en' ? 'en' : 'zh-CN';
+  const channelLink = `${cleanBaseUrl}/`;
+  const selfUrl = buildSelfUrl(
+    cleanBaseUrl,
+    normalizedPack,
+    effectiveMinScore,
+    effectiveLimit,
+    normalizedLang,
+    normalizedQuery
+  );
   const lastBuildSource =
     items.length > 0 ? (items[0].publishedAt ?? items[0].fetchedAt) : fallbackNow;
 
@@ -315,14 +463,25 @@ export function buildCuratedRssXml(
     '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
     '  <channel>',
     `    <title>${escapeXml(channelTitle)}</title>`,
-    `    <link>${escapeXml(cleanBaseUrl)}</link>`,
+    `    <link>${escapeXml(channelLink)}</link>`,
     `    <description>${escapeXml(channelDescription)}</description>`,
+    `    <language>${channelLanguage}</language>`,
     `    <lastBuildDate>${escapeXml(formatRfc2822Utc(lastBuildSource, fallbackNow))}</lastBuildDate>`,
     `    <atom:link href="${escapeXml(selfUrl)}" rel="self" type="application/rss+xml"/>`,
   ];
 
   for (const item of items) {
-    const itemTitle = `[${item.score}/100] ${item.title}`;
+    const localizedTitle =
+      normalizedLang === 'en'
+        ? (firstNonBlank(item.titleEn, item.title) ?? '')
+        : (firstNonBlank(item.titleZh, item.title) ?? '');
+    const hasScore = item.score !== null && item.score !== undefined && Number.isFinite(item.score);
+    const itemTitle = hasScore
+      ? normalizedLang === 'en'
+        ? `[${item.score}/100] ${localizedTitle}`
+        : `[${item.score}分] ${localizedTitle}`
+      : localizedTitle;
+    const readerUrl = `${cleanBaseUrl}/items/${item.id}`;
     const pubSource = item.publishedAt ?? item.fetchedAt ?? fallbackNow;
     const seenCategories = new Set<string>();
     const categories: string[] = [];
@@ -342,12 +501,13 @@ export function buildCuratedRssXml(
       }
     }
 
-    const descriptionHtml = buildItemDescriptionHtml(item, cleanBaseUrl);
+    const descriptionHtml = buildItemDescriptionHtml(item, normalizedLang, cleanBaseUrl);
 
     lines.push('    <item>');
     lines.push(`      <title>${escapeXml(itemTitle)}</title>`);
     lines.push(`      <link>${escapeXml(item.canonicalUrl)}</link>`);
     lines.push(`      <guid isPermaLink="true">${escapeXml(item.canonicalUrl)}</guid>`);
+    lines.push(`      <comments>${escapeXml(readerUrl)}</comments>`);
     lines.push(`      <pubDate>${escapeXml(formatRfc2822Utc(pubSource, fallbackNow))}</pubDate>`);
     for (const cat of categories) {
       lines.push(`      <category>${escapeXml(cat)}</category>`);
@@ -367,11 +527,13 @@ feedRoutes.get('/', async (c) => {
   const pack = normalizeRssPack(c.req.query('pack'));
   const minScore = normalizeRssMinScore(c.req.query('minScore'));
   const limit = normalizeRssLimit(c.req.query('limit'));
+  const lang = normalizeRssLang(c.req.query('lang'));
+  const q = normalizeRssQuery(c.req.query('q'));
 
   const sql = getSql(c.env);
-  const items = await queryCuratedFeedItems(sql, { pack, minScore, limit });
+  const items = await queryCuratedFeedItems(sql, { pack, minScore, limit, q });
   const baseUrl = resolveBaseUrl(c.env, c.req.url);
-  const xml = buildCuratedRssXml(items, { pack, minScore, limit, baseUrl });
+  const xml = buildCuratedRssXml(items, { pack, minScore, limit, lang, q, baseUrl });
 
   return new Response(xml, {
     status: 200,

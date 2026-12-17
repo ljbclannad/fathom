@@ -483,4 +483,86 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(okOtherRes.status).toBe(200);
     expect(dbSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('caches /api/feed.xml with separate normalized keys for ?q= and ?lang= without collisions', async () => {
+    const mockCache = createMockEdgeCache();
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      value: { default: mockCache.cache },
+    });
+
+    const query = vi.fn(async () => [
+      {
+        id: 101,
+        canonical_url: 'https://example.com/mcp-agent',
+        title: 'MCP Agent Harness',
+        title_zh: 'MCP 智能体框架',
+        title_en: 'MCP Agent Harness',
+        summary_zh: '中文摘要。',
+        summary_en: 'English summary.',
+        highlights_zh_json: ['中文要点'],
+        highlights_en_json: ['English highlight'],
+        metadata_json: { pack_code: 'ai_agent' },
+        published_at: '2026-12-15T08:00:00Z',
+        fetched_at: '2026-12-15T08:05:00Z',
+        source_name: 'GitHub Agent Radar',
+        source_pack_code: 'ai_agent',
+        one_liner: 'Portable skill harness.',
+        verdict: 'must_read',
+        score: 91,
+        highlights_json: ['Supports MCP'],
+        tags_json: ['agent', 'mcp'],
+        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      },
+    ]);
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    const env = createTestEnv({ FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com' });
+
+    // Key canonicalization checks
+    const keyZh1 = buildCanonicalCacheKey(
+      'https://radar.manbangbang.com/api/feed.xml?q=mcp&lang=zh'
+    );
+    const keyZh2 = buildCanonicalCacheKey(
+      'https://radar.manbangbang.com/api/feed.xml?lang=zh&q=mcp'
+    );
+    const keyEn = buildCanonicalCacheKey(
+      'https://radar.manbangbang.com/api/feed.xml?lang=en'
+    );
+    expect(keyZh1.url).toBe(keyZh2.url);
+    expect(keyZh1.url).toBe('https://radar.manbangbang.com/api/feed.xml?lang=zh&q=mcp');
+    expect(keyZh1.url).not.toBe(keyEn.url);
+
+    // 1. ?q=mcp&lang=zh -> MISS
+    const zhRes1 = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/feed.xml?q=mcp&lang=zh'),
+      env
+    );
+    expect(zhRes1.status).toBe(200);
+    expect(zhRes1.headers.get('X-Fathom-Cache')).toBe('MISS');
+    const zhXml1 = await zhRes1.text();
+    expect(zhXml1).toContain('<title>[91分] MCP 智能体框架</title>');
+    expect(query).toHaveBeenCalledTimes(1);
+
+    // 2. ?lang=zh&q=mcp (reordered params) -> HIT without DB call
+    const zhRes2 = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/feed.xml?lang=zh&q=mcp'),
+      env
+    );
+    expect(zhRes2.status).toBe(200);
+    expect(zhRes2.headers.get('X-Fathom-Cache')).toBe('HIT');
+    expect(await zhRes2.text()).toContain('<title>[91分] MCP 智能体框架</title>');
+    expect(query).toHaveBeenCalledTimes(1);
+
+    // 3. ?lang=en -> MISS (separate cache key, no collision with zh)
+    const enRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/feed.xml?lang=en'),
+      env
+    );
+    expect(enRes.status).toBe(200);
+    expect(enRes.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(await enRes.text()).toContain('<title>[91/100] MCP Agent Harness</title>');
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(mockCache.store.size).toBe(2);
+  });
 });

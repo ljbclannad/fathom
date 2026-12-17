@@ -1,6 +1,6 @@
 package dev.fathom.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import dev.fathom.config.FathomProperties;
 import dev.fathom.dto.ApiDtos;
 import dev.fathom.dto.ApiDtos.AnalysisDto;
@@ -11,7 +11,6 @@ import dev.fathom.entity.SourceEntity;
 import dev.fathom.mapper.ItemAnalysisMapper;
 import dev.fathom.mapper.ItemMapper;
 import dev.fathom.mapper.SourceMapper;
-import dev.fathom.model.SecurityReport;
 import org.springframework.stereotype.Service;
 
 import java.net.URLEncoder;
@@ -33,7 +32,10 @@ public class RssFeedService {
     public static final int DEFAULT_MIN_SCORE = 75;
     public static final int DEFAULT_LIMIT = 30;
     public static final int MAX_LIMIT = 100;
-    public static final int MAX_HIGHLIGHTS = 5;
+    public static final int MAX_HIGHLIGHTS = 3;
+    public static final int MAX_QUERY_LENGTH = 80;
+    public static final String DEFAULT_LANG = "zh";
+    public static final String DEFAULT_PUBLIC_BASE_URL = "https://radar.manbangbang.com";
 
     private static final DateTimeFormatter RFC_2822_UTC = DateTimeFormatter
             .ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
@@ -99,6 +101,28 @@ public class RssFeedService {
         return pack.trim();
     }
 
+    public static String normalizeLang(String lang) {
+        if (lang == null || lang.isBlank()) {
+            return DEFAULT_LANG;
+        }
+        String lower = lang.trim().toLowerCase(Locale.ROOT);
+        if ("en".equals(lower) || lower.startsWith("en-") || lower.startsWith("en_")) {
+            return "en";
+        }
+        return DEFAULT_LANG;
+    }
+
+    public static String normalizeQuery(String query) {
+        if (query == null || query.isBlank()) {
+            return null;
+        }
+        String trimmed = query.trim();
+        if (trimmed.length() > MAX_QUERY_LENGTH) {
+            trimmed = trimmed.substring(0, MAX_QUERY_LENGTH).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     public static String formatRfc2822Utc(OffsetDateTime timestamp) {
         OffsetDateTime effective = timestamp != null ? timestamp : OffsetDateTime.now(ZoneOffset.UTC);
         return RFC_2822_UTC.format(effective.toInstant());
@@ -132,24 +156,63 @@ public class RssFeedService {
     }
 
     public String generateCuratedRssXml(String pack, Integer minScore, Integer limit, String requestOrigin) {
+        return generateCuratedRssXml(pack, minScore, limit, DEFAULT_LANG, null, requestOrigin);
+    }
+
+    public String generateCuratedRssXml(String pack,
+                                        Integer minScore,
+                                        Integer limit,
+                                        String lang,
+                                        String query,
+                                        String requestOrigin) {
         String normalizedPack = normalizePack(pack);
         int effectiveMinScore = normalizeMinScore(minScore);
         int effectiveLimit = normalizeLimit(limit);
+        String normalizedLang = normalizeLang(lang);
+        String normalizedQuery = normalizeQuery(query);
 
-        List<ItemCardDto> items = selectCuratedItems(normalizedPack, effectiveMinScore, effectiveLimit);
+        List<ItemCardDto> items = selectCuratedItems(normalizedPack, effectiveMinScore, effectiveLimit, normalizedQuery);
         String baseUrl = resolveBaseUrl(requestOrigin);
-        return buildRssXml(items, normalizedPack, effectiveMinScore, effectiveLimit, baseUrl, OffsetDateTime.now(ZoneOffset.UTC));
+        return buildRssXml(
+                items,
+                normalizedPack,
+                effectiveMinScore,
+                effectiveLimit,
+                normalizedLang,
+                normalizedQuery,
+                baseUrl,
+                OffsetDateTime.now(ZoneOffset.UTC)
+        );
     }
 
     public List<ItemCardDto> selectCuratedItems(String pack, int minScore, int limit) {
+        return selectCuratedItems(pack, minScore, limit, null);
+    }
+
+    public List<ItemCardDto> selectCuratedItems(String pack, int minScore, int limit, String query) {
         String normalizedPack = normalizePack(pack);
         int effectiveMinScore = normalizeMinScore(minScore);
         int effectiveLimit = normalizeLimit(limit);
+        String normalizedQuery = normalizeQuery(query);
+        String lowerQuery = normalizedQuery != null ? normalizedQuery.toLowerCase(Locale.ROOT) : null;
 
         List<ItemEntity> items = itemMapper.selectList(
-                new LambdaQueryWrapper<ItemEntity>()
-                        .orderByDesc(ItemEntity::getPublishedAt)
-                        .orderByDesc(ItemEntity::getFetchedAt)
+                new QueryWrapper<ItemEntity>()
+                        .select(
+                                "id",
+                                "source_id",
+                                "canonical_url",
+                                "content_type",
+                                "provenance",
+                                "title",
+                                "author",
+                                "raw_summary",
+                                "status",
+                                "published_at",
+                                "fetched_at",
+                                "(COALESCE(metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json"
+                        )
+                        .orderByDesc("published_at", "fetched_at")
         );
         if (items.isEmpty()) {
             return List.of();
@@ -181,6 +244,10 @@ public class RssFeedService {
                 continue;
             }
 
+            if (lowerQuery != null && !matchesKeyword(item, analysis, source, lowerQuery)) {
+                continue;
+            }
+
             matched.add(ApiDtos.toCard(item, source, analysis, null));
         }
 
@@ -191,18 +258,67 @@ public class RssFeedService {
         return new ArrayList<>(matched.subList(0, effectiveLimit));
     }
 
+    private static boolean matchesKeyword(ItemEntity item,
+                                          ItemAnalysisEntity analysis,
+                                          SourceEntity source,
+                                          String lowerQuery) {
+        if (containsIgnoreCase(item.getTitle(), lowerQuery)
+                || containsIgnoreCase(analysis.getTitleZh(), lowerQuery)
+                || containsIgnoreCase(analysis.getTitleEn(), lowerQuery)
+                || containsIgnoreCase(analysis.getSummaryZh(), lowerQuery)
+                || containsIgnoreCase(analysis.getSummaryEn(), lowerQuery)
+                || containsIgnoreCase(analysis.getOneLiner(), lowerQuery)
+                || containsIgnoreCase(source != null ? source.getName() : null, lowerQuery)) {
+            return true;
+        }
+        if (analysis.getTagsJson() != null) {
+            for (String tag : analysis.getTagsJson()) {
+                if (containsIgnoreCase(tag, lowerQuery)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsIgnoreCase(String text, String lowerQuery) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        return text.toLowerCase(Locale.ROOT).contains(lowerQuery);
+    }
+
     public String buildRssXml(List<ItemCardDto> items,
                               String pack,
                               int minScore,
                               int limit,
                               String baseUrl,
                               OffsetDateTime fallbackNow) {
-        String normalizedPack = normalizePack(pack);
-        String cleanBaseUrl = stripTrailingSlashes(baseUrl != null && !baseUrl.isBlank() ? baseUrl : "http://localhost:3000");
+        return buildRssXml(items, pack, minScore, limit, DEFAULT_LANG, null, baseUrl, fallbackNow);
+    }
 
-        String channelTitle = resolveChannelTitle(normalizedPack);
-        String channelDescription = resolveChannelDescription(normalizedPack);
-        String selfUrl = buildSelfUrl(cleanBaseUrl, normalizedPack, minScore, limit);
+    public String buildRssXml(List<ItemCardDto> items,
+                              String pack,
+                              int minScore,
+                              int limit,
+                              String lang,
+                              String query,
+                              String baseUrl,
+                              OffsetDateTime fallbackNow) {
+        String normalizedPack = normalizePack(pack);
+        int effectiveMinScore = normalizeMinScore(minScore);
+        int effectiveLimit = normalizeLimit(limit);
+        String normalizedLang = normalizeLang(lang);
+        String normalizedQuery = normalizeQuery(query);
+        String cleanBaseUrl = stripTrailingSlashes(
+                baseUrl != null && !baseUrl.isBlank() ? baseUrl : DEFAULT_PUBLIC_BASE_URL
+        );
+
+        String channelTitle = resolveChannelTitle(normalizedLang, normalizedPack, normalizedQuery);
+        String channelDescription = resolveChannelDescription(normalizedLang);
+        String channelLanguage = "en".equals(normalizedLang) ? "en" : "zh-CN";
+        String channelLink = cleanBaseUrl + "/";
+        String selfUrl = buildSelfUrl(cleanBaseUrl, normalizedPack, effectiveMinScore, effectiveLimit, normalizedLang, normalizedQuery);
 
         OffsetDateTime lastBuild = (items != null && !items.isEmpty())
                 ? effectiveTimestamp(items.get(0))
@@ -213,15 +329,16 @@ public class RssFeedService {
         xml.append("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n");
         xml.append("  <channel>\n");
         xml.append("    <title>").append(escapeXml(channelTitle)).append("</title>\n");
-        xml.append("    <link>").append(escapeXml(cleanBaseUrl)).append("</link>\n");
+        xml.append("    <link>").append(escapeXml(channelLink)).append("</link>\n");
         xml.append("    <description>").append(escapeXml(channelDescription)).append("</description>\n");
+        xml.append("    <language>").append(channelLanguage).append("</language>\n");
         xml.append("    <lastBuildDate>").append(escapeXml(formatRfc2822Utc(lastBuild))).append("</lastBuildDate>\n");
         xml.append("    <atom:link href=\"").append(escapeXml(selfUrl))
                 .append("\" rel=\"self\" type=\"application/rss+xml\"/>\n");
 
         if (items != null) {
             for (ItemCardDto item : items) {
-                appendItemElement(xml, item, cleanBaseUrl);
+                appendItemElement(xml, item, normalizedLang, cleanBaseUrl);
             }
         }
 
@@ -230,18 +347,33 @@ public class RssFeedService {
         return xml.toString();
     }
 
-    private void appendItemElement(StringBuilder xml, ItemCardDto item, String cleanBaseUrl) {
+    private void appendItemElement(StringBuilder xml, ItemCardDto item, String lang, String cleanBaseUrl) {
         AnalysisDto analysis = item.analysis();
-        int score = analysis != null && analysis.score() != null ? analysis.score() : 0;
-        String rawTitle = item.title() != null ? item.title() : "";
-        String itemTitle = "[" + score + "/100] " + rawTitle;
+        Integer score = analysis != null ? analysis.score() : null;
+        boolean isEn = "en".equals(lang);
+
+        String localizedTitle = isEn
+                ? firstNonBlank(item.titleEn(), analysis != null ? analysis.titleEn() : null, item.title(), "")
+                : firstNonBlank(item.titleZh(), analysis != null ? analysis.titleZh() : null, item.title(), "");
+
+        String itemTitle;
+        if (score != null) {
+            itemTitle = isEn
+                    ? "[" + score + "/100] " + localizedTitle
+                    : "[" + score + "分] " + localizedTitle;
+        } else {
+            itemTitle = localizedTitle;
+        }
+
         String canonicalUrl = item.canonicalUrl() != null ? item.canonicalUrl() : "";
+        String readerUrl = cleanBaseUrl + "/items/" + item.id();
         OffsetDateTime pubTime = effectiveTimestamp(item);
 
         xml.append("    <item>\n");
         xml.append("      <title>").append(escapeXml(itemTitle)).append("</title>\n");
         xml.append("      <link>").append(escapeXml(canonicalUrl)).append("</link>\n");
         xml.append("      <guid isPermaLink=\"true\">").append(escapeXml(canonicalUrl)).append("</guid>\n");
+        xml.append("      <comments>").append(escapeXml(readerUrl)).append("</comments>\n");
         xml.append("      <pubDate>").append(escapeXml(formatRfc2822Utc(pubTime))).append("</pubDate>\n");
 
         Set<String> seenCategories = new LinkedHashSet<>();
@@ -260,52 +392,87 @@ public class RssFeedService {
             }
         }
 
-        String descriptionHtml = buildItemDescriptionHtml(item, cleanBaseUrl);
+        String descriptionHtml = buildItemDescriptionHtml(item, lang, cleanBaseUrl);
         xml.append("      <description><![CDATA[").append(sanitizeCdata(descriptionHtml)).append("]]></description>\n");
         xml.append("    </item>\n");
     }
 
-    private String buildItemDescriptionHtml(ItemCardDto item, String cleanBaseUrl) {
+    private String buildItemDescriptionHtml(ItemCardDto item, String lang, String cleanBaseUrl) {
         AnalysisDto analysis = item.analysis();
-        int score = analysis != null && analysis.score() != null ? analysis.score() : 0;
-        String verdict = analysis != null && analysis.verdict() != null && !analysis.verdict().isBlank()
-                ? analysis.verdict().trim()
-                : "skim";
+        Integer score = analysis != null ? analysis.score() : null;
+        boolean isEn = "en".equals(lang);
 
         StringBuilder html = new StringBuilder(512);
-        if (analysis != null && analysis.oneLiner() != null && !analysis.oneLiner().isBlank()) {
-            html.append("<p><strong>").append(escapeXml(analysis.oneLiner().trim())).append("</strong></p>");
+        String summary = isEn
+                ? firstNonBlank(item.summaryEn(), analysis != null ? analysis.summaryEn() : null, analysis != null ? analysis.oneLiner() : null)
+                : firstNonBlank(item.summaryZh(), analysis != null ? analysis.summaryZh() : null, analysis != null ? analysis.oneLiner() : null);
+
+        if (summary != null) {
+            html.append("<p>").append(escapeXml(summary)).append("</p>");
         }
 
-        if (analysis != null && analysis.highlights() != null && !analysis.highlights().isEmpty()) {
-            List<String> cleanHighlights = analysis.highlights().stream()
-                    .filter(Objects::nonNull)
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .limit(MAX_HIGHLIGHTS)
-                    .toList();
-            if (!cleanHighlights.isEmpty()) {
-                html.append("<ul>");
-                for (String h : cleanHighlights) {
-                    html.append("<li>").append(escapeXml(h)).append("</li>");
-                }
-                html.append("</ul>");
+        List<String> localizedHighlights = resolveLocalizedHighlights(item, analysis, isEn);
+        if (!localizedHighlights.isEmpty()) {
+            html.append("<ul>");
+            for (String h : localizedHighlights) {
+                html.append("<li>").append(escapeXml(h)).append("</li>");
+            }
+            html.append("</ul>");
+        }
+
+        String sourceName = firstNonBlank(item.sourceName(), "Fathom");
+        String readerUrl = cleanBaseUrl + "/items/" + item.id();
+        if (isEn) {
+            html.append("<p>Source: ").append(escapeXml(sourceName));
+            if (score != null) {
+                html.append(" · Score ").append(score).append("/100");
+            }
+            html.append(" · <a href=\"").append(escapeXml(readerUrl))
+                    .append("\">Read full bilingual breakdown on Fathom</a></p>");
+        } else {
+            html.append("<p>来源：").append(escapeXml(sourceName));
+            if (score != null) {
+                html.append(" · AI 评分 ").append(score).append("/100");
+            }
+            html.append(" · <a href=\"").append(escapeXml(readerUrl))
+                    .append("\">在 Fathom 查看双语拆解与相关动态</a></p>");
+        }
+        return html.toString();
+    }
+
+    private static List<String> resolveLocalizedHighlights(ItemCardDto item, AnalysisDto analysis, boolean isEn) {
+        List<String> preferred = isEn
+                ? firstNonEmptyList(item.highlightsEn(), analysis != null ? analysis.highlightsEn() : null)
+                : firstNonEmptyList(item.highlightsZh(), analysis != null ? analysis.highlightsZh() : null);
+        List<String> candidates = !preferred.isEmpty()
+                ? preferred
+                : (analysis != null && analysis.highlights() != null ? analysis.highlights() : List.of());
+
+        return candidates.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .limit(MAX_HIGHLIGHTS)
+                .toList();
+    }
+
+    private static List<String> firstNonEmptyList(List<String> first, List<String> second) {
+        if (first != null && !first.isEmpty()) {
+            return first;
+        }
+        if (second != null && !second.isEmpty()) {
+            return second;
+        }
+        return List.of();
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String c : candidates) {
+            if (c != null && !c.isBlank()) {
+                return c.trim();
             }
         }
-
-        html.append("<p>Verdict: ").append(escapeXml(verdict)).append(" (").append(score).append("/100)");
-        SecurityReport security = analysis != null ? analysis.securityReport() : null;
-        if (security != null && security.isHasSkillMd()) {
-            String risk = security.getRiskLevel() != null && !security.getRiskLevel().isBlank()
-                    ? security.getRiskLevel().trim()
-                    : "low";
-            html.append(" | Security Risk: ").append(escapeXml(risk));
-        }
-        html.append("</p>");
-
-        String readerUrl = cleanBaseUrl + "/items/" + item.id();
-        html.append("<p><a href=\"").append(escapeXml(readerUrl)).append("\">Read on Fathom</a></p>");
-        return html.toString();
+        return null;
     }
 
     private String resolveBaseUrl(String requestOrigin) {
@@ -318,7 +485,7 @@ public class RssFeedService {
         if (requestOrigin != null && !requestOrigin.isBlank()) {
             return stripTrailingSlashes(requestOrigin.trim());
         }
-        return "http://localhost:3000";
+        return DEFAULT_PUBLIC_BASE_URL;
     }
 
     private static String stripTrailingSlashes(String url) {
@@ -329,26 +496,35 @@ public class RssFeedService {
         return result;
     }
 
-    private static String resolveChannelTitle(String pack) {
-        if (pack == null) {
-            return "Fathom — Curated AI & Developer Signals";
+    private static String resolveChannelTitle(String lang, String pack, String query) {
+        String packLabel = null;
+        if (pack != null) {
+            String[] catalogMeta = lookupPackCatalog(pack);
+            packLabel = catalogMeta != null ? catalogMeta[0] : pack;
         }
-        String[] catalogMeta = lookupPackCatalog(pack);
-        if (catalogMeta != null) {
-            return "Fathom — " + catalogMeta[0];
+
+        if ("en".equals(lang)) {
+            String base = packLabel != null
+                    ? "Fathom — " + packLabel
+                    : "Fathom — Curated AI & Developer Signals";
+            return query != null ? base + " · Query: " + query : base;
         }
-        return "Fathom — " + pack;
+
+        StringBuilder title = new StringBuilder("Fathom 精选 AI 工程信号");
+        if (packLabel != null) {
+            title.append(" · ").append(packLabel);
+        }
+        if (query != null) {
+            title.append(" · 关键词: ").append(query);
+        }
+        return title.toString();
     }
 
-    private static String resolveChannelDescription(String pack) {
-        if (pack == null) {
-            return "AI-verified high-signal feed covering AI agents, engineering deep dives, and open-source developer tools.";
+    private static String resolveChannelDescription(String lang) {
+        if ("en".equals(lang)) {
+            return "Curated high-signal AI engineering, agent, and developer feed verified by Fathom.";
         }
-        String[] catalogMeta = lookupPackCatalog(pack);
-        if (catalogMeta != null) {
-            return catalogMeta[1] + " Curated and AI-verified by Fathom.";
-        }
-        return "AI-verified high-signal feed for " + pack + " curated by Fathom.";
+        return "Fathom AI 工程与开发者信号雷达精选流：AI 验货打分、大白话中文拆解与双语摘要。";
     }
 
     private static String[] lookupPackCatalog(String pack) {
@@ -360,10 +536,15 @@ public class RssFeedService {
         return null;
     }
 
-    private static String buildSelfUrl(String cleanBaseUrl, String pack, int minScore, int limit) {
+    private static String buildSelfUrl(String cleanBaseUrl,
+                                       String pack,
+                                       int minScore,
+                                       int limit,
+                                       String lang,
+                                       String query) {
         List<String> params = new ArrayList<>();
         if (pack != null) {
-            params.add("pack=" + URLEncoder.encode(pack, StandardCharsets.UTF_8));
+            params.add("pack=" + encodeQueryValue(pack));
         }
         if (minScore != DEFAULT_MIN_SCORE) {
             params.add("minScore=" + minScore);
@@ -371,10 +552,20 @@ public class RssFeedService {
         if (limit != DEFAULT_LIMIT) {
             params.add("limit=" + limit);
         }
+        if (!DEFAULT_LANG.equals(lang)) {
+            params.add("lang=" + encodeQueryValue(lang));
+        }
+        if (query != null) {
+            params.add("q=" + encodeQueryValue(query));
+        }
         if (params.isEmpty()) {
             return cleanBaseUrl + "/api/feed.xml";
         }
         return cleanBaseUrl + "/api/feed.xml?" + String.join("&", params);
+    }
+
+    private static String encodeQueryValue(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static Comparator<ItemCardDto> curatedRssComparator() {
