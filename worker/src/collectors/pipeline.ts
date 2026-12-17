@@ -41,6 +41,15 @@ export const DEFAULT_CRON_MAX_NEW_ITEMS = 5;
 export const DEFAULT_MAX_NEW_PER_SOURCE = 3;
 export const DEFAULT_CRON_SUBREQUEST_LIMIT = 36;
 export const MIN_SUBREQUESTS_FOR_NEW_ITEM = 3;
+export const DEFAULT_SELF_HEAL_MAX_ITEMS = 2;
+export const SELF_HEAL_TOP_WINDOW = 15;
+export const SELF_HEAL_MIN_START_BUDGET = 6;
+export const SELF_HEAL_MIN_ITEM_BUDGET = 4;
+
+export interface BilingualSelfHealResult {
+  checked: number;
+  healed: number;
+}
 
 export const DEFAULT_REANALYZE_BATCH_LIMIT = 8;
 export const MAX_REANALYZE_BATCH_LIMIT = 20;
@@ -57,6 +66,7 @@ export interface RunFetchCycleOptions {
   maxNewPerSource?: number;
   subrequestLimit?: number;
   initialSubrequests?: number;
+  budget?: SubrequestBudget;
   sqlOverride?: SqlClient;
 }
 
@@ -215,12 +225,11 @@ async function analyzeAndPersist(
   }
 }
 
-async function analyzeAndPersistOrThrow(
-  env: WorkerEnv,
-  itemRow: DbRow,
-  sqlOverride?: SqlClient
-): Promise<VerificationResult> {
-  const sql = sqlOverride ?? getSql(env);
+function buildVerifiableAndSecurity(itemRow: DbRow): {
+  itemId: number;
+  verifiable: VerifiableItem;
+  securityReport: SecurityReport;
+} {
   const itemId = Number(itemRow.id);
   const metadata = asJson<Record<string, unknown>>(itemRow.metadata_json, {});
   const skillMd =
@@ -240,73 +249,91 @@ async function analyzeAndPersistOrThrow(
     rawContent: String(itemRow.raw_content ?? ''),
     metadata,
   };
+  const securityReport = scanSkillSecurity(skillMd, verifiable.rawContent, hasSkillMd);
+  return { itemId, verifiable, securityReport };
+}
+
+async function persistVerificationResult(
+  sql: SqlClient,
+  itemId: number,
+  result: VerificationResult
+): Promise<void> {
+  const highlightsZhText =
+    result.highlightsZh.length > 0 ? JSON.stringify(result.highlightsZh) : null;
+  const highlightsEnText =
+    result.highlightsEn.length > 0 ? JSON.stringify(result.highlightsEn) : null;
+
+  await sql`
+    WITH upserted AS (
+      INSERT INTO item_analyses (
+        item_id,
+        one_liner,
+        title_zh,
+        title_en,
+        summary_zh,
+        summary_en,
+        highlights_zh_json,
+        highlights_en_json,
+        verdict,
+        score,
+        highlights_json,
+        fit_scenarios,
+        tags_json,
+        security_report_json,
+        model_name,
+        analyzed_at
+      )
+      VALUES (
+        ${itemId},
+        ${result.oneLiner},
+        ${result.titleZh},
+        ${result.titleEn},
+        ${result.summaryZh},
+        ${result.summaryEn},
+        ${highlightsZhText},
+        ${highlightsEnText},
+        ${result.verdict},
+        ${result.score},
+        ${JSON.stringify(result.highlights)}::jsonb,
+        ${result.fitScenarios},
+        ${JSON.stringify(result.tags)}::jsonb,
+        ${JSON.stringify(result.securityReport)}::jsonb,
+        ${result.modelName},
+        NOW()
+      )
+      ON CONFLICT (item_id) DO UPDATE SET
+        one_liner = EXCLUDED.one_liner,
+        title_zh = EXCLUDED.title_zh,
+        title_en = EXCLUDED.title_en,
+        summary_zh = EXCLUDED.summary_zh,
+        summary_en = EXCLUDED.summary_en,
+        highlights_zh_json = EXCLUDED.highlights_zh_json,
+        highlights_en_json = EXCLUDED.highlights_en_json,
+        verdict = EXCLUDED.verdict,
+        score = EXCLUDED.score,
+        highlights_json = EXCLUDED.highlights_json,
+        fit_scenarios = EXCLUDED.fit_scenarios,
+        tags_json = EXCLUDED.tags_json,
+        security_report_json = EXCLUDED.security_report_json,
+        model_name = EXCLUDED.model_name,
+        analyzed_at = NOW()
+      RETURNING item_id
+    )
+    UPDATE items SET status = 'analyzed' WHERE id IN (SELECT item_id FROM upserted)
+  `;
+}
+
+async function analyzeAndPersistOrThrow(
+  env: WorkerEnv,
+  itemRow: DbRow,
+  sqlOverride?: SqlClient
+): Promise<VerificationResult> {
+  const sql = sqlOverride ?? getSql(env);
+  const { itemId, verifiable, securityReport } = buildVerifiableAndSecurity(itemRow);
 
   try {
-    const securityReport = scanSkillSecurity(skillMd, verifiable.rawContent, hasSkillMd);
     const result = await analyzeItem(verifiable, securityReport, env);
-    const highlightsZhText =
-      result.highlightsZh.length > 0 ? JSON.stringify(result.highlightsZh) : null;
-    const highlightsEnText =
-      result.highlightsEn.length > 0 ? JSON.stringify(result.highlightsEn) : null;
-
-    await sql`
-      WITH upserted AS (
-        INSERT INTO item_analyses (
-          item_id,
-          one_liner,
-          title_zh,
-          title_en,
-          summary_zh,
-          summary_en,
-          highlights_zh_json,
-          highlights_en_json,
-          verdict,
-          score,
-          highlights_json,
-          fit_scenarios,
-          tags_json,
-          security_report_json,
-          model_name,
-          analyzed_at
-        )
-        VALUES (
-          ${itemId},
-          ${result.oneLiner},
-          ${result.titleZh},
-          ${result.titleEn},
-          ${result.summaryZh},
-          ${result.summaryEn},
-          ${highlightsZhText},
-          ${highlightsEnText},
-          ${result.verdict},
-          ${result.score},
-          ${JSON.stringify(result.highlights)}::jsonb,
-          ${result.fitScenarios},
-          ${JSON.stringify(result.tags)}::jsonb,
-          ${JSON.stringify(result.securityReport)}::jsonb,
-          ${result.modelName},
-          NOW()
-        )
-        ON CONFLICT (item_id) DO UPDATE SET
-          one_liner = EXCLUDED.one_liner,
-          title_zh = EXCLUDED.title_zh,
-          title_en = EXCLUDED.title_en,
-          summary_zh = EXCLUDED.summary_zh,
-          summary_en = EXCLUDED.summary_en,
-          highlights_zh_json = EXCLUDED.highlights_zh_json,
-          highlights_en_json = EXCLUDED.highlights_en_json,
-          verdict = EXCLUDED.verdict,
-          score = EXCLUDED.score,
-          highlights_json = EXCLUDED.highlights_json,
-          fit_scenarios = EXCLUDED.fit_scenarios,
-          tags_json = EXCLUDED.tags_json,
-          security_report_json = EXCLUDED.security_report_json,
-          model_name = EXCLUDED.model_name,
-          analyzed_at = NOW()
-        RETURNING item_id
-      )
-      UPDATE items SET status = 'analyzed' WHERE id IN (SELECT item_id FROM upserted)
-    `;
+    await persistVerificationResult(sql, itemId, result);
     return result;
   } catch (err) {
     await sql`UPDATE items SET status = 'failed' WHERE id = ${itemId}`.catch(() => {});
@@ -401,10 +428,12 @@ export async function runFetchCycle(
   options?: RunFetchCycleOptions
 ): Promise<FetchRunSummary> {
   const sql = options?.sqlOverride ?? getSql(env);
-  const budget = new SubrequestBudget(
-    options?.subrequestLimit ?? DEFAULT_CRON_SUBREQUEST_LIMIT,
-    options?.initialSubrequests ?? 0
-  );
+  const budget =
+    options?.budget ??
+    new SubrequestBudget(
+      options?.subrequestLimit ?? DEFAULT_CRON_SUBREQUEST_LIMIT,
+      options?.initialSubrequests ?? 0
+    );
   const maxNewItems = resolveCronMaxNewItems(env, options?.maxNewItems);
   const maxNewPerSource =
     typeof options?.maxNewPerSource === 'number' &&
@@ -640,6 +669,101 @@ export async function runFetchCycle(
     itemsAnalyzed,
     errors,
   };
+}
+
+/**
+ * Bounded scheduled self-heal guard for the top 15 non-skip signals from the past 7 days.
+ * Repairs up to `Math.min(maxHeal, 2)` items missing `title_zh` or `summary_en` without
+ * starving source fetching or exceeding Cloudflare Worker subrequest budgets.
+ */
+export async function healTopRecentBilingualGaps(
+  sql: SqlClient,
+  env: WorkerEnv,
+  budget: SubrequestBudget,
+  maxHeal = DEFAULT_SELF_HEAL_MAX_ITEMS
+): Promise<BilingualSelfHealResult> {
+  const effectiveMaxHeal = Math.max(
+    0,
+    Math.min(Math.trunc(Number.isFinite(maxHeal) ? maxHeal : DEFAULT_SELF_HEAL_MAX_ITEMS), 2)
+  );
+  if (
+    !env.FATHOM_LLM_API_KEY?.trim() ||
+    effectiveMaxHeal <= 0 ||
+    budget.remaining() < SELF_HEAL_MIN_START_BUDGET
+  ) {
+    return { checked: 0, healed: 0 };
+  }
+
+  budget.record(1);
+  const topRows = (await sql.query(
+    `
+      SELECT
+        i.id,
+        i.canonical_url,
+        i.content_type,
+        i.provenance,
+        i.title,
+        i.author,
+        i.raw_summary,
+        CASE
+          WHEN NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
+            OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
+          THEN i.raw_content
+          ELSE ''
+        END AS raw_content,
+        CASE
+          WHEN NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
+            OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
+          THEN i.metadata_json
+          ELSE '{}'::jsonb
+        END AS metadata_json,
+        a.title_zh,
+        a.summary_en
+      FROM items i
+      LEFT JOIN item_analyses a ON a.item_id = i.id
+      WHERE COALESCE(i.published_at, i.fetched_at) >= NOW() - INTERVAL '7 days'
+        AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
+      ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+      LIMIT $1
+    `,
+    [SELF_HEAL_TOP_WINDOW]
+  )) as DbRow[];
+
+  const candidates = topRows.filter(
+    (row) => !normalizeNullableText(row.title_zh) || !normalizeNullableText(row.summary_en)
+  );
+  if (candidates.length === 0) {
+    return { checked: topRows.length, healed: 0 };
+  }
+
+  let healed = 0;
+  for (const itemRow of candidates.slice(0, effectiveMaxHeal)) {
+    if (budget.remaining() < SELF_HEAL_MIN_ITEM_BUDGET) {
+      break;
+    }
+    const { itemId, verifiable, securityReport } = buildVerifiableAndSecurity(itemRow);
+    if (!Number.isSafeInteger(itemId) || itemId <= 0) {
+      continue;
+    }
+    try {
+      budget.record(1);
+      const result = await analyzeItem(verifiable, securityReport, env);
+      if (
+        result.modelName === 'heuristic-v1' ||
+        !normalizeNullableText(result.titleZh) ||
+        !normalizeNullableText(result.summaryEn)
+      ) {
+        continue;
+      }
+      budget.record(1);
+      await persistVerificationResult(sql, itemId, result);
+      healed++;
+    } catch {
+      // Best-effort per-item repair: never fail the scheduled Cron tick.
+    }
+  }
+
+  return { checked: topRows.length, healed };
 }
 
 export async function getItemDetailById(

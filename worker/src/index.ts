@@ -6,9 +6,11 @@ import { attachUser, authRoutes } from './auth';
 import {
   cleanupOldSkipNoise,
   DEFAULT_CRON_SUBREQUEST_LIMIT,
+  healTopRecentBilingualGaps,
   resolveCronBatchSize,
   resolveCronMaxNewItems,
   runFetchCycle,
+  SubrequestBudget,
 } from './collectors/pipeline';
 import { getSql } from './db';
 import {
@@ -446,15 +448,22 @@ export default {
           initialSubrequests += 2;
           console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
         }
+        const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, initialSubrequests);
         try {
           await runFetchCycle(env, {
             batchSize,
             maxNewItems,
             subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
             initialSubrequests,
+            budget,
           });
         } catch (err) {
           console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
+        }
+        try {
+          await healTopRecentBilingualGaps(getSql(env), env, budget, 2);
+        } catch (err) {
+          console.warn('[fathom-worker] Scheduled bilingual self-heal failed (best-effort):', err);
         }
         if (shouldRunScheduledCleanup(scheduledTime)) {
           try {

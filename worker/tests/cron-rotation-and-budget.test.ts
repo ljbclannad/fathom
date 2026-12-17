@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SqlClient } from '../src/db';
 import {
   DEFAULT_CRON_SUBREQUEST_LIMIT,
+  healTopRecentBilingualGaps,
   runFetchCycle,
   SubrequestBudget,
 } from '../src/collectors/pipeline';
@@ -623,6 +624,186 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       expect(result).not.toBeNull();
       expect(result!.fetchesUsed).toBeLessThanOrEqual(3);
       expect(calls.length).toBeLessThanOrEqual(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+function makeRecentTopItemRow(
+  id: number,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    id,
+    canonical_url: `https://example.dev/posts/${id}`,
+    content_type: 'article',
+    provenance: 'engineering_blog',
+    title: `Engineering Deep Dive #${id}`,
+    author: 'staff-eng',
+    raw_summary: `Detailed engineering summary for item #${id}.`,
+    raw_content: `Long technical article body for item #${id} covering architecture, latency benchmarks, and evaluation results.`,
+    metadata_json: { pack_code: 'ai_engineering', points: 180 },
+    title_zh: `工程深度剖析 #${id}`,
+    summary_en: `Concise English summary for item #${id}.`,
+    ...overrides,
+  };
+}
+
+describe('healTopRecentBilingualGaps 7-day top-signal self-heal guard', () => {
+  it('makes 0 LLM calls and returns { checked: 15, healed: 0 } when all top-15 7d items already have title_zh and summary_en', async () => {
+    const top15Rows = Array.from({ length: 15 }, (_, idx) => makeRecentTopItemRow(100 + idx));
+    const upsertCalls: number[] = [];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (strings.join(' ').includes('INSERT INTO item_analyses')) {
+        upsertCalls.push(Number(values[0]));
+      }
+      return [];
+    });
+    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
+      expect(sqlText).toContain("INTERVAL '7 days'");
+      expect(sqlText).toContain("LOWER(a.verdict) <> 'skip'");
+      expect(sqlText).toContain('COALESCE(a.score, 0) DESC');
+      expect(params).toEqual([15]);
+      return top15Rows;
+    });
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('Unexpected fetch when all top-15 items are already bilingual');
+    });
+
+    try {
+      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 2);
+      expect(result).toEqual({ checked: 15, healed: 0 });
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(upsertCalls).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(budget.consumed).toBe(11);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('repairs at most maxHeal (2) items per tick when 3 top-15 7d items are missing title_zh or summary_en', async () => {
+    const top15Rows = Array.from({ length: 15 }, (_, idx) => {
+      const id = 500 + idx;
+      if (idx === 1) {
+        return makeRecentTopItemRow(id, { title_zh: null });
+      }
+      if (idx === 4) {
+        return makeRecentTopItemRow(id, { summary_en: '   ' });
+      }
+      if (idx === 9) {
+        return makeRecentTopItemRow(id, { title_zh: '', summary_en: null });
+      }
+      return makeRecentTopItemRow(id);
+    });
+
+    const upsertedItems: Array<{
+      itemId: number;
+      titleZh: unknown;
+      summaryEn: unknown;
+      score: unknown;
+    }> = [];
+    const llmRequests: string[] = [];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (strings.join(' ').includes('INSERT INTO item_analyses')) {
+        upsertedItems.push({
+          itemId: Number(values[0]),
+          titleZh: values[2],
+          summaryEn: values[5],
+          score: values[9],
+        });
+      }
+      return [];
+    });
+    const query = vi.fn(async () => top15Rows);
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      llmRequests.push(url);
+      const bodyStr = typeof init?.body === 'string' ? init.body : '';
+      const isSecond = bodyStr.includes('#504');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title_zh: isSecond ? '修复后的第二条中文标题' : '修复后的第一条中文标题',
+                  title_en: isSecond ? 'Healed Second Title' : 'Healed First Title',
+                  summary_zh: '完整双语中文工程摘要。',
+                  summary_en: isSecond
+                    ? 'Healed concise English engineering summary #2.'
+                    : 'Healed concise English engineering summary #1.',
+                  highlights_zh: ['亮点一', '亮点二'],
+                  highlights_en: ['Highlight 1', 'Highlight 2'],
+                  verdict: 'must_read',
+                  subscores: {
+                    technical_depth: 9,
+                    practical_utility: 8,
+                    audience_breadth: 8,
+                    source_authority: 8,
+                  },
+                  score: 84,
+                  fitScenarios: '适合 AI 工程团队。',
+                  tags: ['ai-engineering'],
+                  securitySummary: '低风险。',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    try {
+      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 2) holds!
+      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 5);
+      expect(result).toEqual({ checked: 15, healed: 2 });
+      expect(llmRequests).toHaveLength(2);
+      expect(upsertedItems).toHaveLength(2);
+      expect(upsertedItems.map((entry) => entry.itemId)).toEqual([501, 504]);
+      expect(upsertedItems[0].titleZh).toBe('修复后的第一条中文标题');
+      expect(upsertedItems[0].summaryEn).toBe('Healed concise English engineering summary #1.');
+      expect(upsertedItems[1].titleZh).toBe('修复后的第二条中文标题');
+      expect(upsertedItems[1].summaryEn).toBe('Healed concise English engineering summary #2.');
+      // 4-subscore synthesis: 9*3 + 8*2.5 + 8*2.5 + 8*1 + tractionBonus(points=180 => round(log10(901)*2.5)=7) = 82
+      expect(upsertedItems[0].score).toBe(82);
+      // 1 SELECT + 2 * (1 LLM + 1 SQL upsert) = 5 subrequests spent on top of 10
+      expect(budget.consumed).toBe(15);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('safely skips with 0 SQL queries and 0 fetches when SubrequestBudget has < 6 remaining', async () => {
+    const taggedSql = vi.fn(async () => []);
+    const query = vi.fn(async () => {
+      throw new Error('SQL should not be called when budget.remaining() < 6');
+    });
+    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    const lowBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, DEFAULT_CRON_SUBREQUEST_LIMIT - 5);
+    expect(lowBudget.remaining()).toBe(5);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('Fetch should not be called when budget.remaining() < 6');
+    });
+
+    try {
+      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), lowBudget, 2);
+      expect(result).toEqual({ checked: 0, healed: 0 });
+      expect(query).not.toHaveBeenCalled();
+      expect(taggedSql).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(lowBudget.remaining()).toBe(5);
     } finally {
       fetchSpy.mockRestore();
     }
