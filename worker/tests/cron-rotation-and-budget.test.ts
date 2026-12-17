@@ -651,7 +651,7 @@ function makeRecentTopItemRow(
 }
 
 describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', () => {
-  it('makes 0 LLM calls and only 1 tiny SQL query when all top-100 7d score>=70 items already have title_zh and summary_en', async () => {
+  it('makes 0 LLM calls and only 1 tiny SQL query when all top-100 7d score>=80 items already have title_zh and summary_en', async () => {
     const upsertCalls: number[] = [];
 
     const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -662,12 +662,13 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     });
     const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
       expect(sqlText).toContain("INTERVAL '7 days'");
-      expect(sqlText).toContain("LOWER(a.verdict) <> 'skip'");
+      expect(sqlText).toContain('INNER JOIN item_analyses');
+      expect(sqlText).toContain("LOWER(COALESCE(a.verdict, '')) <> 'skip'");
       expect(sqlText).toContain('COALESCE(a.score, 0) >= $2');
       expect(sqlText).toContain('COALESCE(a.score, 0) DESC');
       expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.title_zh');
       expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.summary_en');
-      expect(params).toEqual([100, 70, 2]);
+      expect(params).toEqual([100, 80, 1]);
       // Clean pool: SQL CTE filters missing rows and returns []
       return [];
     });
@@ -679,7 +680,7 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     });
 
     try {
-      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 2);
+      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 1);
       expect(result).toEqual({ checked: 0, healed: 0 });
       expect(query).toHaveBeenCalledTimes(1);
       expect(upsertCalls).toEqual([]);
@@ -690,7 +691,7 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     }
   });
 
-  it('repairs at most maxHeal (2) items per tick when 3 top-100 7d items are missing title_zh or summary_en', async () => {
+  it('repairs at most maxHeal (1) item per tick when 3 top-100 7d score>=80 items are missing title_zh or summary_en', async () => {
     const topRows = Array.from({ length: 15 }, (_, idx) => {
       const id = 500 + idx;
       if (idx === 1) {
@@ -725,30 +726,26 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
       return [];
     });
     const query = vi.fn(async (_sqlText: string, params: unknown[] = []) => {
-      // Even when caller passes maxHeal=5, SQL LIMIT $3 is clamped to 2!
-      expect(params).toEqual([100, 70, 2]);
+      // Even when caller passes maxHeal=5, SQL LIMIT $3 is clamped to 1 and score >= 80!
+      expect(params).toEqual([100, 80, 1]);
       return topRows;
     });
     const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
     const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       llmRequests.push(url);
-      const bodyStr = typeof init?.body === 'string' ? init.body : '';
-      const isSecond = bodyStr.includes('#504');
       return new Response(
         JSON.stringify({
           choices: [
             {
               message: {
                 content: JSON.stringify({
-                  title_zh: isSecond ? '修复后的第二条中文标题' : '修复后的第一条中文标题',
-                  title_en: isSecond ? 'Healed Second Title' : 'Healed First Title',
+                  title_zh: '修复后的第一条中文标题',
+                  title_en: 'Healed First Title',
                   summary_zh: '完整双语中文工程摘要。',
-                  summary_en: isSecond
-                    ? 'Healed concise English engineering summary #2.'
-                    : 'Healed concise English engineering summary #1.',
+                  summary_en: 'Healed concise English engineering summary #1.',
                   highlights_zh: ['亮点一', '亮点二'],
                   highlights_en: ['Highlight 1', 'Highlight 2'],
                   verdict: 'must_read',
@@ -772,20 +769,18 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     });
 
     try {
-      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 2) holds in both SQL params and JS loop!
+      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 1) holds in both SQL params and JS loop!
       const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 5);
-      expect(result).toEqual({ checked: 15, healed: 2 });
-      expect(llmRequests).toHaveLength(2);
-      expect(upsertedItems).toHaveLength(2);
-      expect(upsertedItems.map((entry) => entry.itemId)).toEqual([501, 504]);
+      expect(result).toEqual({ checked: 15, healed: 1 });
+      expect(llmRequests).toHaveLength(1);
+      expect(upsertedItems).toHaveLength(1);
+      expect(upsertedItems.map((entry) => entry.itemId)).toEqual([501]);
       expect(upsertedItems[0].titleZh).toBe('修复后的第一条中文标题');
       expect(upsertedItems[0].summaryEn).toBe('Healed concise English engineering summary #1.');
-      expect(upsertedItems[1].titleZh).toBe('修复后的第二条中文标题');
-      expect(upsertedItems[1].summaryEn).toBe('Healed concise English engineering summary #2.');
       // 4-subscore synthesis: 9*3 + 8*2.5 + 8*2.5 + 8*1 + tractionBonus(points=180 => round(log10(901)*2.5)=7) = 82
       expect(upsertedItems[0].score).toBe(82);
-      // 1 SELECT + 2 * (1 LLM + 1 SQL upsert) = 5 subrequests spent on top of 10
-      expect(budget.consumed).toBe(15);
+      // 1 SELECT + 1 * (1 LLM + 1 SQL upsert) = 3 subrequests spent on top of 10
+      expect(budget.consumed).toBe(13);
     } finally {
       fetchSpy.mockRestore();
     }

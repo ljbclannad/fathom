@@ -669,6 +669,41 @@ export function buildDigestSystemPrompt(analysisLanguage?: string | null): strin
   );
 }
 
+export const MAX_DIGEST_LLM_SUMMARY_CHARS = 220;
+const MAX_DIGEST_LLM_TITLE_CHARS = 160;
+
+export function buildDigestLlmUserPrompt(
+  digestDate: string,
+  hours: number,
+  itemCount: number,
+  mustReadCount: number,
+  topSlice: DigestCandidate[],
+  analysisLanguage?: string | null
+): string {
+  const ctxLines: string[] = [
+    `Digest Date: ${digestDate}, Window: ${hours}h, Total Items: ${itemCount}, Must-Read Count: ${mustReadCount}`,
+    '',
+  ];
+  for (const c of topSlice) {
+    const { displayTitle, displayOneLiner } = resolveDigestCandidateDisplay(c, analysisLanguage);
+    const cleanTitle = truncateText(
+      displayTitle.replace(/\s+/g, ' ').trim(),
+      MAX_DIGEST_LLM_TITLE_CHARS
+    );
+    const cleanSummary = truncateText(
+      displayOneLiner.replace(/\s+/g, ' ').trim(),
+      MAX_DIGEST_LLM_SUMMARY_CHARS
+    );
+    ctxLines.push(`- Title: ${cleanTitle}`);
+    ctxLines.push(`  URL: ${c.canonicalUrl}`);
+    ctxLines.push(`  Pack: ${c.packCode} | Verdict: ${c.verdict} | Score: ${c.score}`);
+    if (cleanSummary) {
+      ctxLines.push(`  Summary: ${cleanSummary}`);
+    }
+  }
+  return ctxLines.join('\n');
+}
+
 async function generateDigestMarkdownWithLlm(
   env: WorkerEnv,
   digestDate: string,
@@ -681,24 +716,14 @@ async function generateDigestMarkdownWithLlm(
   const baseUrl = (env.FATHOM_LLM_BASE_URL?.trim() || DEFAULT_LLM_BASE_URL).replace(/\/+$/, '');
   const model = env.FATHOM_LLM_MODEL?.trim() || DEFAULT_LLM_MODEL;
 
-  const ctxLines: string[] = [
-    `Digest Date: ${digestDate}, Window: ${hours}h, Total Items: ${itemCount}, Must-Read Count: ${mustReadCount}`,
-    '',
-  ];
-  for (const c of topSlice) {
-    const { displayTitle, originalTitle, displayOneLiner, displayHighlights } =
-      resolveDigestCandidateDisplay(c, env.FATHOM_ANALYSIS_LANGUAGE);
-    ctxLines.push(`- Title: ${displayTitle}`);
-    if (originalTitle && originalTitle !== displayTitle) {
-      ctxLines.push(`  Original Title: ${originalTitle}`);
-    }
-    ctxLines.push(`  URL: ${c.canonicalUrl}`);
-    ctxLines.push(`  Pack: ${c.packCode} | Verdict: ${c.verdict} | Score: ${c.score}`);
-    if (displayOneLiner) ctxLines.push(`  One-liner: ${displayOneLiner}`);
-    if (displayHighlights.length > 0) {
-      ctxLines.push(`  Highlights: ${displayHighlights.join('; ')}`);
-    }
-  }
+  const userPrompt = buildDigestLlmUserPrompt(
+    digestDate,
+    hours,
+    itemCount,
+    mustReadCount,
+    topSlice,
+    env.FATHOM_ANALYSIS_LANGUAGE
+  );
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -716,7 +741,7 @@ async function generateDigestMarkdownWithLlm(
         },
         {
           role: 'user',
-          content: ctxLines.join('\n'),
+          content: userPrompt,
         },
       ],
     }),

@@ -27,6 +27,7 @@ import {
   analyzeItemHeuristically,
   applyNicheDomainCap,
   buildSystemPrompt,
+  buildUserPrompt,
   computeCalibratedScore,
   computeTractionBonus,
   extractInformativeSnippet,
@@ -34,10 +35,17 @@ import {
   isFrontierModelLaunch,
   isHandsOnBenchmarkReview,
   isNicheRegionalDomainRepo,
+  MAX_LLM_RAW_CONTENT_CHARS,
+  MAX_LLM_RAW_SUMMARY_CHARS,
+  MAX_LLM_SKILL_MD_CHARS,
   normalizeAnalysisLanguage,
   parseLlmVerificationPayload,
 } from '../src/analyzer/verifier';
-import { buildDigestSystemPrompt } from '../src/analyzer/qaAndDigest';
+import {
+  buildDigestLlmUserPrompt,
+  buildDigestSystemPrompt,
+  MAX_DIGEST_LLM_SUMMARY_CHARS,
+} from '../src/analyzer/qaAndDigest';
 
 describe('RSS 2.0 & Atom 1.0 XML parsing', () => {
   it('parses RSS 2.0 feeds with CDATA, HTML stripping, dc:creator, and content:encoded', () => {
@@ -1420,5 +1428,119 @@ describe('Short-RSS enrichment & frontier model / benchmark scoring safeguards',
     );
     expect(nicheRes.score).toBe(70);
     expect(nicheRes.verdict).toBe('skim');
+  });
+
+  it('slims oversized rawContent (<=3000), skillMdContent (<=1500), rawSummary (<=800), and digest inputs (<=220) cleanly', () => {
+    const badgeSpam =
+      '<!-- banner -->\n<div align="center"><img src="https://img.shields.io/badge/ci-pass-green" />' +
+      '[![Build](https://img.shields.io/badge/build-passing-brightgreen)](https://example.com/ci)</div>\n' +
+      '<script>alert("noise")</script><style>.x{color:red}</style>\n';
+    const rawContent =
+      badgeSpam +
+      'HEAD_MARKER: Core architecture overview.\n' +
+      'This line describes concrete multi-agent runtime isolation and deterministic scheduling. '.repeat(260) +
+      '\nTAIL_MARKER: Final benchmark numbers and production deployment notes.';
+    const rawSummary =
+      '<p>Summary intro with <b>HTML</b> noise.</p> ' +
+      'Concise engineering description sentence. '.repeat(60);
+    const skillMdContent =
+      '# Agent Skill Specification\n' +
+      '![badge](https://img.shields.io/badge/skill-v1-blue)\n' +
+      'Execute deterministic workspace checks and return structured verification JSON. '.repeat(150);
+
+    expect(rawContent.length).toBeGreaterThan(20_000);
+    expect(skillMdContent.length).toBeGreaterThan(10_000);
+    expect(rawSummary.length).toBeGreaterThan(2_000);
+
+    const item = {
+      id: 2001,
+      canonicalUrl: 'https://github.com/acme/bloated-agent-repo',
+      contentType: 'skill',
+      provenance: 'github_radar',
+      title: 'acme/bloated-agent-repo — Oversized README & SKILL.md Test',
+      author: 'acme',
+      rawSummary,
+      rawContent,
+      metadata: {
+        stars: 1420,
+        forks: 180,
+        skill_md_content: skillMdContent,
+      },
+    };
+    const sec = scanSkillSecurity(skillMdContent, rawContent, true);
+    const prompt = buildUserPrompt(item, sec);
+
+    // Strip HTML boilerplate, script/style blocks, and badge spam
+    expect(prompt).not.toContain('img.shields.io');
+    expect(prompt).not.toContain('<script>');
+    expect(prompt).not.toContain('<style>');
+    expect(prompt).not.toContain('<!-- banner -->');
+
+    // skill_md_content MUST NOT be dumped raw inside Metadata JSON
+    const metaLine = prompt.split('\n').find((l) => l.startsWith('Metadata: ')) ?? '';
+    expect(metaLine).not.toContain('skill_md_content');
+    expect(metaLine).toContain('"stars":1420');
+
+    // Summary line strictly <= 800 chars
+    const summaryLine = prompt.split('\n').find((l) => l.startsWith('Summary: ')) ?? '';
+    const summaryBody = summaryLine.slice('Summary: '.length);
+    expect(summaryBody.length).toBeGreaterThan(0);
+    expect(summaryBody.length).toBeLessThanOrEqual(MAX_LLM_RAW_SUMMARY_CHARS);
+
+    // Content Excerpt strictly <= 3,000 chars and retains both head and tail markers
+    const contentStart = prompt.indexOf('Content Excerpt:\n') + 'Content Excerpt:\n'.length;
+    const skillHeaderIdx = prompt.indexOf('\nSKILL.md Excerpt:\n');
+    expect(skillHeaderIdx).toBeGreaterThan(contentStart);
+    const contentSection = prompt.slice(contentStart, skillHeaderIdx);
+    expect(contentSection.length).toBeLessThanOrEqual(MAX_LLM_RAW_CONTENT_CHARS);
+    expect(contentSection).toContain('HEAD_MARKER');
+    expect(contentSection).toContain('TAIL_MARKER');
+    expect(contentSection).toContain('...[truncated]...');
+
+    // SKILL.md Excerpt strictly <= 1,500 chars
+    const skillSection = prompt.slice(skillHeaderIdx + '\nSKILL.md Excerpt:\n'.length);
+    expect(skillSection.length).toBeGreaterThan(0);
+    expect(skillSection.length).toBeLessThanOrEqual(MAX_LLM_SKILL_MD_CHARS);
+
+    // Original item storage fields remain untouched
+    expect(item.rawContent.length).toBeGreaterThan(20_000);
+    expect(item.metadata.skill_md_content.length).toBeGreaterThan(10_000);
+
+    // Digest LLM prompt keeps each candidate concise (summary <= 220 chars, no raw content or bloated highlights)
+    const digestPrompt = buildDigestLlmUserPrompt(
+      '2026-12-17',
+      24,
+      12,
+      5,
+      [
+        {
+          itemId: 2001,
+          title: 'acme/bloated-agent-repo',
+          titleZh: '轻量精简 Agent 框架',
+          canonicalUrl: 'https://github.com/acme/bloated-agent-repo',
+          rawSummary: 'RAW_SUMMARY_FALLBACK_ONLY',
+          sourceName: 'GitHub Radar',
+          packCode: 'ai_agent',
+          score: 86,
+          verdict: 'must_read',
+          oneLiner: '这是一段非常冗长的摘要内容，用于验证每日简报传给大模型的文本会被严格截断在220字以内。'.repeat(12),
+          summaryZh: '这是一段非常冗长的摘要内容，用于验证每日简报传给大模型的文本会被严格截断在220字以内。'.repeat(12),
+          highlights: ['DO_NOT_DUMP_LONG_HIGHLIGHTS '.repeat(20)],
+          highlightsZh: ['不应该输出超长亮点 '.repeat(20)],
+          securityReport: null,
+          effectiveTime: '2026-12-17T08:00:00Z',
+        },
+      ],
+      'zh-CN'
+    );
+    expect(digestPrompt).toContain('- Title: 轻量精简 Agent 框架');
+    expect(digestPrompt).toContain('URL: https://github.com/acme/bloated-agent-repo');
+    expect(digestPrompt).toContain('Score: 86');
+    expect(digestPrompt).not.toContain('Highlights:');
+    expect(digestPrompt).not.toContain('HEAD_MARKER');
+    const digestSummaryLine = digestPrompt.split('\n').find((l) => l.startsWith('  Summary: ')) ?? '';
+    expect(digestSummaryLine.slice('  Summary: '.length).length).toBeLessThanOrEqual(
+      MAX_DIGEST_LLM_SUMMARY_CHARS
+    );
   });
 });

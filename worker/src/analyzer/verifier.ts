@@ -54,6 +54,13 @@ const NICHE_DOMAIN_SCORE_THRESHOLD = 72;
 const NICHE_DOMAIN_SCORE_CAP = 70;
 const SKIP_MAX_SCORE = 54;
 const MAX_BILINGUAL_HIGHLIGHTS = 3;
+export const MAX_LLM_RAW_CONTENT_CHARS = 3000;
+export const LLM_RAW_CONTENT_HEAD_CHARS = 2400;
+export const LLM_RAW_CONTENT_TAIL_CHARS = 600;
+export const MAX_LLM_SKILL_MD_CHARS = 1500;
+export const MAX_LLM_RAW_SUMMARY_CHARS = 800;
+const MAX_LLM_METADATA_STRING_CHARS = 500;
+const PROMPT_TRUNCATION_SEPARATOR = '\n...[truncated]...\n';
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 const OFFICIAL_LAB_NAME_REGEX =
@@ -1201,21 +1208,172 @@ export function buildSystemPrompt(analysisLanguage?: string | null): string {
   );
 }
 
-function buildUserPrompt(item: VerifiableItem, securityReport: SecurityReport): string {
-  const rawExcerpt = item.rawContent || item.rawSummary || '';
-  const excerpt = rawExcerpt.length > 4500 ? rawExcerpt.slice(0, 4500) : rawExcerpt;
+export function stripHtmlAndBadgeNoise(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let text = raw.replace(/\r\n?/g, '\n');
+  // Strip HTML comments and non-content blocks
+  text = text.replace(/<!--[\s\S]*?-->/g, ' ');
+  text = text.replace(/<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  // Strip linked markdown badges [![alt](img)](link) and standalone markdown images/badges ![alt](img)
+  text = text.replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, ' ');
+  text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  // Preserve line breaks for block-level HTML tags, then strip remaining HTML tags
+  text = text.replace(
+    /<\/?(?:p|div|br|tr|li|h[1-6]|section|article|header|footer|table|thead|tbody|blockquote|pre|hr)\b[^>]*>/gi,
+    '\n'
+  );
+  text = text.replace(/<[^>]+>/g, ' ');
+  // Decode common HTML entities
+  text = text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+  // Normalize horizontal whitespace per line and collapse excessive blank lines
+  text = text
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n');
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function findCleanBackwardCut(text: string, limit: number): number {
+  if (text.length <= limit) return text.length;
+  const minCut = Math.floor(limit * 0.8);
+  const slice = text.slice(0, limit);
+  const lastNewline = slice.lastIndexOf('\n');
+  if (lastNewline >= minCut) return lastNewline;
+  for (let i = limit - 1; i >= minCut; i--) {
+    const ch = slice[i];
+    if (ch === '。' || ch === '！' || ch === '？') {
+      return i + 1;
+    }
+    if ((ch === '.' || ch === '!' || ch === '?') && (i + 1 === limit || /\s/.test(slice[i + 1]))) {
+      return i + 1;
+    }
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace >= minCut) return lastSpace;
+  return limit;
+}
+
+function findCleanForwardStart(text: string, maxSkip: number): number {
+  const limit = Math.min(text.length, maxSkip);
+  const firstNewline = text.indexOf('\n');
+  if (firstNewline >= 0 && firstNewline < limit) {
+    return firstNewline + 1;
+  }
+  for (let i = 0; i < limit; i++) {
+    const ch = text[i];
+    if (ch === '。' || ch === '！' || ch === '？') {
+      return i + 1;
+    }
+    if ((ch === '.' || ch === '!' || ch === '?') && i + 1 < text.length && /\s/.test(text[i + 1])) {
+      return i + 2;
+    }
+  }
+  const firstSpace = text.indexOf(' ');
+  if (firstSpace >= 0 && firstSpace < limit) {
+    return firstSpace + 1;
+  }
+  return 0;
+}
+
+export function truncatePromptText(raw: string | null | undefined, maxChars: number): string {
+  const cleaned = stripHtmlAndBadgeNoise(raw);
+  if (!cleaned || maxChars <= 0) return '';
+  if (cleaned.length <= maxChars) return cleaned;
+  if (maxChars === 1) return '…';
+  const budget = maxChars - 1;
+  const cut = findCleanBackwardCut(cleaned, budget);
+  const head = cleaned.slice(0, cut).trimEnd();
+  return `${head}…`.slice(0, maxChars);
+}
+
+export function truncatePromptContentHeadTail(
+  raw: string | null | undefined,
+  maxChars: number = MAX_LLM_RAW_CONTENT_CHARS,
+  headChars: number = LLM_RAW_CONTENT_HEAD_CHARS,
+  tailChars: number = LLM_RAW_CONTENT_TAIL_CHARS
+): string {
+  const cleaned = stripHtmlAndBadgeNoise(raw);
+  if (!cleaned || maxChars <= 0) return '';
+  if (cleaned.length <= maxChars) return cleaned;
+
+  const sep = PROMPT_TRUNCATION_SEPARATOR;
+  if (maxChars <= sep.length + 20) {
+    return truncatePromptText(cleaned, maxChars);
+  }
+
+  const headBudget = Math.max(0, Math.min(headChars, maxChars) - sep.length);
+  const tailBudget = Math.max(0, Math.min(tailChars, maxChars - headBudget - sep.length));
+  if (tailBudget <= 0) {
+    return truncatePromptText(cleaned, maxChars);
+  }
+
+  const headCut = findCleanBackwardCut(cleaned, headBudget);
+  const head = cleaned.slice(0, headCut).trimEnd();
+
+  const tailRaw = cleaned.slice(cleaned.length - tailBudget);
+  const tailStart = findCleanForwardStart(tailRaw, Math.floor(tailBudget * 0.2));
+  const tail = tailRaw.slice(tailStart).trimStart();
+
+  const combined = `${head}${sep}${tail}`;
+  return combined.length <= maxChars ? combined : combined.slice(0, maxChars);
+}
+
+function sanitizeMetadataForPrompt(
+  metadata: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!metadata) return {};
+  const lean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(metadata)) {
+    if (key === 'skill_md_content') {
+      continue;
+    }
+    if (typeof value === 'string') {
+      lean[key] =
+        value.length > MAX_LLM_METADATA_STRING_CHARS
+          ? truncatePromptText(value, MAX_LLM_METADATA_STRING_CHARS)
+          : value;
+    } else {
+      lean[key] = value;
+    }
+  }
+  return lean;
+}
+
+export function buildUserPrompt(item: VerifiableItem, securityReport: SecurityReport): string {
+  const meta = item.metadata ?? {};
+  const rawSkillMd = typeof meta.skill_md_content === 'string' ? meta.skill_md_content : '';
+  const summary = truncatePromptText(item.rawSummary ?? '', MAX_LLM_RAW_SUMMARY_CHARS);
+  const rawSource = item.rawContent && item.rawContent.trim() ? item.rawContent : item.rawSummary ?? '';
+  const excerpt = truncatePromptContentHeadTail(
+    rawSource,
+    MAX_LLM_RAW_CONTENT_CHARS,
+    LLM_RAW_CONTENT_HEAD_CHARS,
+    LLM_RAW_CONTENT_TAIL_CHARS
+  );
+  const skillMdExcerpt = truncatePromptText(rawSkillMd, MAX_LLM_SKILL_MD_CHARS);
+  const leanMeta = sanitizeMetadataForPrompt(meta);
+
   const lines = [
     `Title: ${item.title}`,
     `URL: ${item.canonicalUrl}`,
     `Content Type: ${item.contentType}`,
     `Provenance: ${item.provenance}`,
     `Author: ${item.author}`,
-    `Metadata: ${JSON.stringify(item.metadata ?? {})}`,
+    `Metadata: ${JSON.stringify(leanMeta)}`,
     `Deterministic Security Scan: risk_level=${securityReport.risk_level}, has_skill_md=${securityReport.has_skill_md}, findings=${securityReport.findings.length}`,
-    `Summary: ${item.rawSummary ?? ''}`,
+    `Summary: ${summary}`,
     'Content Excerpt:',
     excerpt,
   ];
+  if (skillMdExcerpt) {
+    lines.push('SKILL.md Excerpt:', skillMdExcerpt);
+  }
   if (excerpt.length < 250) {
     lines.push(
       'Note: Feed excerpt is brief; evaluate importance using title, provenance, and URL without penalizing major model launches for short RSS teasers.'

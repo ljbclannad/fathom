@@ -13,6 +13,7 @@ import org.springframework.web.client.RestClient;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -843,5 +844,90 @@ class FallbackVerificationAnalyzerTest {
         ItemAnalysisEntity nicheRes = analyzer.parseLlmResponse(mexicanLaw, cleanSec, nestedNode, "deepseek-chat");
         assertThat(nicheRes.getScore()).isLessThanOrEqualTo(72).isEqualTo(70);
         assertThat(nicheRes.getVerdict()).isEqualTo("skim");
+    }
+
+    @Test
+    void buildPromptStripsHtmlAndBadgesAndTruncatesOversizedInputsToBudget() {
+        FathomProperties props = new FathomProperties();
+        VerificationAnalyzer analyzer = new VerificationAnalyzer(
+                props,
+                org.springframework.web.client.RestClient.create(),
+                new ObjectMapper(),
+                new SkillSecurityScanner()
+        );
+
+        String badgeSpam = "<!-- banner -->\n"
+                + "<div align=\"center\"><img src=\"https://img.shields.io/badge/ci-pass-green\" />"
+                + "[![Build](https://img.shields.io/badge/build-passing-brightgreen)](https://example.com/ci)</div>\n"
+                + "<script>alert('noise')</script><style>.x{color:red}</style>\n";
+        String rawContent = badgeSpam
+                + "HEAD_MARKER: Core architecture overview.\n"
+                + "This line describes concrete multi-agent runtime isolation and deterministic scheduling. ".repeat(260)
+                + "\nTAIL_MARKER: Final benchmark numbers and production deployment notes.";
+        String rawSummary = "<p>Summary intro with <b>HTML</b> noise.</p> "
+                + "Concise engineering description sentence. ".repeat(60);
+        String skillMd = "# Agent Skill Specification\n"
+                + "![badge](https://img.shields.io/badge/skill-v1-blue)\n"
+                + "Execute deterministic workspace checks and return structured verification JSON. ".repeat(150);
+
+        assertThat(rawContent.length()).isGreaterThan(20_000);
+        assertThat(skillMd.length()).isGreaterThan(10_000);
+        assertThat(rawSummary.length()).isGreaterThan(2_000);
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("stars", 1420);
+        meta.put("forks", 180);
+        meta.put("skill_md_content", skillMd);
+
+        ItemEntity item = new ItemEntity();
+        item.setId(2001L);
+        item.setCanonicalUrl("https://github.com/acme/bloated-agent-repo");
+        item.setContentType("skill");
+        item.setProvenance("github_radar");
+        item.setTitle("acme/bloated-agent-repo — Oversized README & SKILL.md Test");
+        item.setAuthor("acme");
+        item.setRawSummary(rawSummary);
+        item.setRawContent(rawContent);
+        item.setMetadataJson(meta);
+
+        var sec = new SkillSecurityScanner().scan(skillMd, rawContent, true);
+        String prompt = analyzer.buildPrompt(item, sec);
+
+        // Strips HTML boilerplate, script/style blocks, and badge spam
+        assertThat(prompt).doesNotContain("img.shields.io");
+        assertThat(prompt).doesNotContain("<script>");
+        assertThat(prompt).doesNotContain("<style>");
+        assertThat(prompt).doesNotContain("<!-- banner -->");
+
+        // skill_md_content is omitted from Metadata JSON
+        String metaLine = Arrays.stream(prompt.split("\n"))
+                .filter(l -> l.startsWith("Metadata: "))
+                .findFirst()
+                .orElse("");
+        assertThat(metaLine).doesNotContain("skill_md_content").contains("\"stars\":1420");
+
+        // Summary line <= 800 chars
+        String summaryLine = Arrays.stream(prompt.split("\n"))
+                .filter(l -> l.startsWith("Summary: "))
+                .findFirst()
+                .orElse("");
+        String summaryBody = summaryLine.substring("Summary: ".length());
+        assertThat(summaryBody.length()).isPositive().isLessThanOrEqualTo(VerificationAnalyzer.MAX_LLM_RAW_SUMMARY_CHARS);
+
+        // Content Excerpt <= 3,000 chars and retains both head and tail markers
+        int contentStart = prompt.indexOf("Content Excerpt:\n") + "Content Excerpt:\n".length();
+        int skillHeaderIdx = prompt.indexOf("\nSKILL.md Excerpt:\n");
+        assertThat(skillHeaderIdx).isGreaterThan(contentStart);
+        String contentSection = prompt.substring(contentStart, skillHeaderIdx);
+        assertThat(contentSection.length()).isLessThanOrEqualTo(VerificationAnalyzer.MAX_LLM_RAW_CONTENT_CHARS);
+        assertThat(contentSection).contains("HEAD_MARKER").contains("TAIL_MARKER").contains("...[truncated]...");
+
+        // SKILL.md Excerpt <= 1,500 chars
+        String skillSection = prompt.substring(skillHeaderIdx + "\nSKILL.md Excerpt:\n".length()).trim();
+        assertThat(skillSection.length()).isPositive().isLessThanOrEqualTo(VerificationAnalyzer.MAX_LLM_SKILL_MD_CHARS);
+
+        // Original stored fields remain untouched
+        assertThat(item.getRawContent().length()).isGreaterThan(20_000);
+        assertThat(String.valueOf(item.getMetadataJson().get("skill_md_content")).length()).isGreaterThan(10_000);
     }
 }

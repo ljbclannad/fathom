@@ -38,6 +38,29 @@ public class VerificationAnalyzer {
     private static final int NICHE_DOMAIN_SCORE_CAP = 70;
     private static final int SKIP_MAX_SCORE = 54;
 
+    public static final int MAX_LLM_RAW_CONTENT_CHARS = 3000;
+    public static final int LLM_RAW_CONTENT_HEAD_CHARS = 2400;
+    public static final int LLM_RAW_CONTENT_TAIL_CHARS = 600;
+    public static final int MAX_LLM_SKILL_MD_CHARS = 1500;
+    public static final int MAX_LLM_RAW_SUMMARY_CHARS = 800;
+    private static final int MAX_LLM_METADATA_STRING_CHARS = 500;
+    private static final String PROMPT_TRUNCATION_SEPARATOR = "\n...[truncated]...\n";
+
+    private static final Pattern HTML_COMMENT_PATTERN = Pattern.compile("<!--[\\s\\S]*?-->");
+    private static final Pattern NON_CONTENT_HTML_BLOCK_PATTERN = Pattern.compile(
+            "<(script|style|svg)\\b[^>]*>[\\s\\S]*?</\\1>",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern LINKED_BADGE_PATTERN = Pattern.compile(
+            "\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\([^)]*\\)"
+    );
+    private static final Pattern BLOCK_HTML_TAG_PATTERN = Pattern.compile(
+            "</?(?:p|div|br|tr|li|h[1-6]|section|article|header|footer|table|thead|tbody|blockquote|pre|hr)\\b[^>]*>",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern HORIZONTAL_WHITESPACE_PATTERN = Pattern.compile("[ \\t]{2,}");
+    private static final Pattern EXCESS_NEWLINES_PATTERN = Pattern.compile("\\n{3,}");
+
     private static final Pattern OFFICIAL_LAB_NAME_PATTERN = Pattern.compile(
             "\\b(?:openai|anthropic|deepmind|gemini|deepseek|qwen|hugging\\s*face)\\b",
             Pattern.CASE_INSENSITIVE
@@ -1038,12 +1061,183 @@ public class VerificationAnalyzer {
         return normalizeAnalysisLanguage(language).toLowerCase(Locale.ROOT).startsWith("en");
     }
 
-    String buildPrompt(ItemEntity item, SecurityReport securityReport) {
-        String excerpt = item.getRawContent() != null ? item.getRawContent() : item.getRawSummary();
-        if (excerpt != null && excerpt.length() > 4500) {
-            excerpt = excerpt.substring(0, 4500);
+    public static String stripHtmlAndBadgeNoise(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
         }
-        String briefExcerptNote = (excerpt == null || excerpt.length() < 250)
+        String text = raw.replace("\r\n", "\n").replace("\r", "\n");
+        text = HTML_COMMENT_PATTERN.matcher(text).replaceAll(" ");
+        text = NON_CONTENT_HTML_BLOCK_PATTERN.matcher(text).replaceAll(" ");
+        text = LINKED_BADGE_PATTERN.matcher(text).replaceAll(" ");
+        text = MD_IMAGE_PATTERN.matcher(text).replaceAll(" ");
+        text = BLOCK_HTML_TAG_PATTERN.matcher(text).replaceAll("\n");
+        text = HTML_TAG_PATTERN.matcher(text).replaceAll(" ");
+        text = text.replace("&nbsp;", " ")
+                .replace("&NBSP;", " ")
+                .replace("&amp;", "&")
+                .replace("&AMP;", "&")
+                .replace("&lt;", "<")
+                .replace("&LT;", "<")
+                .replace("&gt;", ">")
+                .replace("&GT;", ">")
+                .replace("&quot;", "\"")
+                .replace("&QUOT;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&APOS;", "'");
+        String[] lines = text.split("\n", -1);
+        StringBuilder normalized = new StringBuilder(text.length());
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                normalized.append('\n');
+            }
+            normalized.append(HORIZONTAL_WHITESPACE_PATTERN.matcher(lines[i]).replaceAll(" ").trim());
+        }
+        return EXCESS_NEWLINES_PATTERN.matcher(normalized.toString()).replaceAll("\n\n").trim();
+    }
+
+    private static int findCleanBackwardCut(String text, int limit) {
+        if (text.length() <= limit) {
+            return text.length();
+        }
+        int minCut = (int) Math.floor(limit * 0.8);
+        int lastNewline = text.lastIndexOf('\n', limit - 1);
+        if (lastNewline >= minCut) {
+            return lastNewline;
+        }
+        for (int i = limit - 1; i >= minCut; i--) {
+            char ch = text.charAt(i);
+            if (ch == '。' || ch == '！' || ch == '？') {
+                return i + 1;
+            }
+            if ((ch == '.' || ch == '!' || ch == '?')
+                    && (i + 1 == limit || Character.isWhitespace(text.charAt(i + 1)))) {
+                return i + 1;
+            }
+        }
+        int lastSpace = text.lastIndexOf(' ', limit - 1);
+        if (lastSpace >= minCut) {
+            return lastSpace;
+        }
+        return limit;
+    }
+
+    private static int findCleanForwardStart(String text, int maxSkip) {
+        int limit = Math.min(text.length(), maxSkip);
+        int firstNewline = text.indexOf('\n');
+        if (firstNewline >= 0 && firstNewline < limit) {
+            return firstNewline + 1;
+        }
+        for (int i = 0; i < limit; i++) {
+            char ch = text.charAt(i);
+            if (ch == '。' || ch == '！' || ch == '？') {
+                return i + 1;
+            }
+            if ((ch == '.' || ch == '!' || ch == '?')
+                    && i + 1 < text.length()
+                    && Character.isWhitespace(text.charAt(i + 1))) {
+                return i + 2;
+            }
+        }
+        int firstSpace = text.indexOf(' ');
+        if (firstSpace >= 0 && firstSpace < limit) {
+            return firstSpace + 1;
+        }
+        return 0;
+    }
+
+    public static String truncatePromptText(String raw, int maxChars) {
+        String cleaned = stripHtmlAndBadgeNoise(raw);
+        if (cleaned.isEmpty() || maxChars <= 0) {
+            return "";
+        }
+        if (cleaned.length() <= maxChars) {
+            return cleaned;
+        }
+        if (maxChars == 1) {
+            return "…";
+        }
+        int budget = maxChars - 1;
+        int cut = findCleanBackwardCut(cleaned, budget);
+        String head = cleaned.substring(0, cut).stripTrailing();
+        String result = head + "…";
+        return result.length() <= maxChars ? result : result.substring(0, maxChars);
+    }
+
+    public static String truncatePromptContentHeadTail(String raw, int maxChars, int headChars, int tailChars) {
+        String cleaned = stripHtmlAndBadgeNoise(raw);
+        if (cleaned.isEmpty() || maxChars <= 0) {
+            return "";
+        }
+        if (cleaned.length() <= maxChars) {
+            return cleaned;
+        }
+        String sep = PROMPT_TRUNCATION_SEPARATOR;
+        if (maxChars <= sep.length() + 20) {
+            return truncatePromptText(cleaned, maxChars);
+        }
+        int headBudget = Math.max(0, Math.min(headChars, maxChars) - sep.length());
+        int tailBudget = Math.max(0, Math.min(tailChars, maxChars - headBudget - sep.length()));
+        if (tailBudget <= 0) {
+            return truncatePromptText(cleaned, maxChars);
+        }
+        int headCut = findCleanBackwardCut(cleaned, headBudget);
+        String head = cleaned.substring(0, headCut).stripTrailing();
+
+        String tailRaw = cleaned.substring(cleaned.length() - tailBudget);
+        int tailStart = findCleanForwardStart(tailRaw, (int) Math.floor(tailBudget * 0.2));
+        String tail = tailRaw.substring(tailStart).stripLeading();
+
+        String combined = head + sep + tail;
+        return combined.length() <= maxChars ? combined : combined.substring(0, maxChars);
+    }
+
+    private Map<String, Object> sanitizeMetadataForPrompt(Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> lean = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : metadata.entrySet()) {
+            if ("skill_md_content".equals(entry.getKey())) {
+                continue;
+            }
+            Object value = entry.getValue();
+            if (value instanceof String s && s.length() > MAX_LLM_METADATA_STRING_CHARS) {
+                lean.put(entry.getKey(), truncatePromptText(s, MAX_LLM_METADATA_STRING_CHARS));
+            } else {
+                lean.put(entry.getKey(), value);
+            }
+        }
+        return lean;
+    }
+
+    private String serializePromptMetadata(Map<String, Object> metadata) {
+        Map<String, Object> lean = sanitizeMetadataForPrompt(metadata);
+        try {
+            return objectMapper.writeValueAsString(lean);
+        } catch (Exception e) {
+            return lean.toString();
+        }
+    }
+
+    String buildPrompt(ItemEntity item, SecurityReport securityReport) {
+        Map<String, Object> meta = item.getMetadataJson() != null ? item.getMetadataJson() : Map.of();
+        String rawSkillMd = meta.get("skill_md_content") != null ? String.valueOf(meta.get("skill_md_content")) : "";
+        String summary = truncatePromptText(item.getRawSummary(), MAX_LLM_RAW_SUMMARY_CHARS);
+        String rawSource = (item.getRawContent() != null && !item.getRawContent().isBlank())
+                ? item.getRawContent()
+                : item.getRawSummary();
+        String excerpt = truncatePromptContentHeadTail(
+                rawSource,
+                MAX_LLM_RAW_CONTENT_CHARS,
+                LLM_RAW_CONTENT_HEAD_CHARS,
+                LLM_RAW_CONTENT_TAIL_CHARS
+        );
+        String skillMdExcerpt = truncatePromptText(rawSkillMd, MAX_LLM_SKILL_MD_CHARS);
+        String skillMdSection = skillMdExcerpt.isEmpty()
+                ? ""
+                : "\nSKILL.md Excerpt:\n" + skillMdExcerpt;
+        String briefExcerptNote = excerpt.length() < 250
                 ? "\nNote: Feed excerpt is brief; evaluate importance using title, provenance, and URL without penalizing major model launches for short RSS teasers."
                 : "";
         return """
@@ -1056,19 +1250,20 @@ public class VerificationAnalyzer {
                 Deterministic Security Scan: risk_level=%s, has_skill_md=%s, findings=%d
                 Summary: %s
                 Content Excerpt:
-                %s%s
+                %s%s%s
                 """.formatted(
                 item.getTitle(),
                 item.getCanonicalUrl(),
                 item.getContentType(),
                 item.getProvenance(),
                 item.getAuthor(),
-                item.getMetadataJson(),
+                serializePromptMetadata(meta),
                 securityReport.getRiskLevel(),
                 securityReport.isHasSkillMd(),
                 securityReport.getFindings().size(),
-                item.getRawSummary(),
-                excerpt == null ? "" : excerpt,
+                summary,
+                excerpt,
+                skillMdSection,
                 briefExcerptNote
         );
     }

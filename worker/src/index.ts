@@ -6,6 +6,7 @@ import { attachUser, authRoutes } from './auth';
 import {
   cleanupOldSkipNoise,
   DEFAULT_CRON_SUBREQUEST_LIMIT,
+  DEFAULT_SELF_HEAL_MAX_ITEMS,
   healTopRecentBilingualGaps,
   resolveCronBatchSize,
   resolveCronMaxNewItems,
@@ -529,7 +530,12 @@ export default {
           console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
         }
         try {
-          await healTopRecentBilingualGaps(getSql(env), env, budget, 2);
+          await healTopRecentBilingualGaps(
+            getSql(env),
+            env,
+            budget,
+            DEFAULT_SELF_HEAL_MAX_ITEMS
+          );
         } catch (err) {
           console.warn('[fathom-worker] Scheduled bilingual self-heal failed (best-effort):', err);
         }

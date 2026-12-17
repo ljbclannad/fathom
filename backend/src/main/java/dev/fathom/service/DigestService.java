@@ -35,6 +35,8 @@ import java.util.stream.Collectors;
 public class DigestService {
 
     private static final Logger log = LoggerFactory.getLogger(DigestService.class);
+    public static final int MAX_DIGEST_LLM_SUMMARY_CHARS = 220;
+    private static final int MAX_DIGEST_LLM_TITLE_CHARS = 160;
 
     public record DigestCandidate(
             ItemEntity item,
@@ -292,6 +294,61 @@ public class DigestService {
         return selected;
     }
 
+    private static String truncateConcise(String value, int maxChars) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        String collapsed = value.replaceAll("\\s+", " ").trim();
+        if (collapsed.length() <= maxChars) {
+            return collapsed;
+        }
+        return collapsed.substring(0, Math.max(1, maxChars - 1)) + "…";
+    }
+
+    String buildDigestLlmUserPrompt(LocalDate digestDate,
+                                    int hours,
+                                    int itemCount,
+                                    int mustReadCount,
+                                    List<DigestCandidate> topSlice) {
+        boolean zh = properties.getAnalysisLanguage() == null
+                || properties.getAnalysisLanguage().isBlank()
+                || properties.getAnalysisLanguage().trim().toLowerCase(Locale.ROOT).startsWith("zh");
+        StringBuilder context = new StringBuilder();
+        context.append("Digest Date: ").append(digestDate)
+                .append(", Window: ").append(hours)
+                .append("h, Total Items: ").append(itemCount)
+                .append(", Must-Read Count: ").append(mustReadCount).append("\n\n");
+
+        for (DigestCandidate c : topSlice) {
+            String title = c.item().getTitle();
+            String summary = c.item().getRawSummary();
+            if (c.analysis() != null) {
+                if (zh && c.analysis().getTitleZh() != null && !c.analysis().getTitleZh().isBlank()) {
+                    title = c.analysis().getTitleZh();
+                } else if (!zh && c.analysis().getTitleEn() != null && !c.analysis().getTitleEn().isBlank()) {
+                    title = c.analysis().getTitleEn();
+                }
+                if (zh && c.analysis().getSummaryZh() != null && !c.analysis().getSummaryZh().isBlank()) {
+                    summary = c.analysis().getSummaryZh();
+                } else if (!zh && c.analysis().getSummaryEn() != null && !c.analysis().getSummaryEn().isBlank()) {
+                    summary = c.analysis().getSummaryEn();
+                } else if (c.analysis().getOneLiner() != null && !c.analysis().getOneLiner().isBlank()) {
+                    summary = c.analysis().getOneLiner();
+                }
+            }
+            context.append("- Title: ").append(truncateConcise(title, MAX_DIGEST_LLM_TITLE_CHARS)).append("\n");
+            context.append("  URL: ").append(c.item().getCanonicalUrl()).append("\n");
+            context.append("  Pack: ").append(c.packCode())
+                    .append(" | Verdict: ").append(c.verdict())
+                    .append(" | Score: ").append(c.score()).append("\n");
+            String conciseSummary = truncateConcise(summary, MAX_DIGEST_LLM_SUMMARY_CHARS);
+            if (!conciseSummary.isEmpty()) {
+                context.append("  Summary: ").append(conciseSummary).append("\n");
+            }
+        }
+        return context.toString();
+    }
+
     private String generateMarkdownWithLlm(LocalDate digestDate,
                                            int hours,
                                            int itemCount,
@@ -300,32 +357,14 @@ public class DigestService {
         String baseUrl = properties.getLlm().getBaseUrl().replaceAll("/+$", "");
         String endpoint = baseUrl + "/chat/completions";
 
-        StringBuilder context = new StringBuilder();
-        context.append("Digest Date: ").append(digestDate)
-                .append(", Window: ").append(hours)
-                .append("h, Total Items: ").append(itemCount)
-                .append(", Must-Read Count: ").append(mustReadCount).append("\n\n");
-
-        for (DigestCandidate c : topSlice) {
-            context.append("- Title: ").append(c.item().getTitle()).append("\n");
-            context.append("  URL: ").append(c.item().getCanonicalUrl()).append("\n");
-            context.append("  Pack: ").append(c.packCode())
-                    .append(" | Verdict: ").append(c.verdict())
-                    .append(" | Score: ").append(c.score()).append("\n");
-            if (c.analysis() != null) {
-                context.append("  One-liner: ").append(c.analysis().getOneLiner()).append("\n");
-                if (c.analysis().getHighlightsJson() != null && !c.analysis().getHighlightsJson().isEmpty()) {
-                    context.append("  Highlights: ").append(String.join("; ", c.analysis().getHighlightsJson())).append("\n");
-                }
-            }
-        }
+        String userPrompt = buildDigestLlmUserPrompt(digestDate, hours, itemCount, mustReadCount, topSlice);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", properties.getLlm().getModel());
         body.put("temperature", 0.3);
         body.put("messages", List.of(
                 Map.of("role", "system", "content", buildDigestSystemPrompt()),
-                Map.of("role", "user", "content", context.toString())
+                Map.of("role", "user", "content", userPrompt)
         ));
 
         JsonNode response = restClient.post()

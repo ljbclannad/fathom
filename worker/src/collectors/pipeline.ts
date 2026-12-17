@@ -41,9 +41,9 @@ export const DEFAULT_CRON_MAX_NEW_ITEMS = 5;
 export const DEFAULT_MAX_NEW_PER_SOURCE = 3;
 export const DEFAULT_CRON_SUBREQUEST_LIMIT = 36;
 export const MIN_SUBREQUESTS_FOR_NEW_ITEM = 3;
-export const DEFAULT_SELF_HEAL_MAX_ITEMS = 2;
+export const DEFAULT_SELF_HEAL_MAX_ITEMS = 1;
 export const SELF_HEAL_TOP_WINDOW = 100;
-export const SELF_HEAL_MIN_SCORE = 70;
+export const SELF_HEAL_MIN_SCORE = 80;
 export const SELF_HEAL_MIN_START_BUDGET = 6;
 export const SELF_HEAL_MIN_ITEM_BUDGET = 4;
 
@@ -673,9 +673,9 @@ export async function runFetchCycle(
 }
 
 /**
- * Bounded scheduled self-heal guard for the top 100 non-skip high-score (score >= 70 or unanalyzed)
- * signals from the past 7 days. Repairs up to `Math.min(maxHeal, 2)` items missing `title_zh` or
- * `summary_en` without starving source fetching or exceeding Cloudflare Worker subrequest budgets.
+ * Bounded scheduled self-heal guard for the top 100 non-skip high-score (score >= 80)
+ * signals from the past 7 days. Repairs at most `Math.min(maxHeal, 1)` item missing `title_zh` or
+ * `summary_en` without starving source fetching or burning tokens on medium/low signals.
  * When 0 items are missing, costs only 1 tiny SQL query and 0 LLM calls.
  */
 export async function healTopRecentBilingualGaps(
@@ -686,7 +686,7 @@ export async function healTopRecentBilingualGaps(
 ): Promise<BilingualSelfHealResult> {
   const effectiveMaxHeal = Math.max(
     0,
-    Math.min(Math.trunc(Number.isFinite(maxHeal) ? maxHeal : DEFAULT_SELF_HEAL_MAX_ITEMS), 2)
+    Math.min(Math.trunc(Number.isFinite(maxHeal) ? maxHeal : DEFAULT_SELF_HEAL_MAX_ITEMS), 1)
   );
   if (
     !env.FATHOM_LLM_API_KEY?.trim() ||
@@ -713,10 +713,10 @@ export async function healTopRecentBilingualGaps(
           a.summary_en,
           COALESCE(i.published_at, i.fetched_at) AS effective_at
         FROM items i
-        LEFT JOIN item_analyses a ON a.item_id = i.id
+        INNER JOIN item_analyses a ON a.item_id = i.id
         WHERE COALESCE(i.published_at, i.fetched_at) >= NOW() - INTERVAL '7 days'
-          AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
-          AND (a.id IS NULL OR COALESCE(a.score, 0) >= $2)
+          AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
+          AND COALESCE(a.score, 0) >= $2
         ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
         LIMIT $1
       )
