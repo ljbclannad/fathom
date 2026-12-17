@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
@@ -52,8 +52,11 @@ import type { ItemCard } from '../types';
 import { VerdictBadge } from './Badges';
 import { FathomMascot } from './FathomMascot';
 import { ResonanceBoostPill, ResonanceRelatedList } from './ResonancePanel';
-import { SharePosterDialog } from './SharePosterDialog';
 import { SourceAvatar } from './SourceAvatar';
+
+const SharePosterDialog = lazy(() =>
+  import('./SharePosterDialog').then((m) => ({ default: m.SharePosterDialog })),
+);
 import {
   Button,
   buttonVariants,
@@ -1126,12 +1129,16 @@ export function SplitPreviewPane({
         )}
       </div>
 
-      <SharePosterDialog
-        open={shareOpen}
-        onOpenChange={setShareOpen}
-        mode="item"
-        item={active}
-      />
+      {shareOpen && (
+        <Suspense fallback={null}>
+          <SharePosterDialog
+            open={shareOpen}
+            onOpenChange={setShareOpen}
+            mode="item"
+            item={active}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

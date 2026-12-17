@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
@@ -60,7 +60,10 @@ import {
   VerdictBadge,
 } from '../components/Badges';
 import { ResonanceBoostPill, ResonanceRelatedList } from '../components/ResonancePanel';
-import { SharePosterDialog } from '../components/SharePosterDialog';
+
+const SharePosterDialog = lazy(() =>
+  import('../components/SharePosterDialog').then((m) => ({ default: m.SharePosterDialog })),
+);
 import {
   Badge,
   badgeVariants,
@@ -1258,12 +1261,16 @@ export function ItemDetailPage() {
         </aside>
       </div>
 
-      <SharePosterDialog
-        open={shareOpen}
-        onOpenChange={setShareOpen}
-        mode="item"
-        item={item}
-      />
+      {shareOpen && (
+        <Suspense fallback={null}>
+          <SharePosterDialog
+            open={shareOpen}
+            onOpenChange={setShareOpen}
+            mode="item"
+            item={item}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

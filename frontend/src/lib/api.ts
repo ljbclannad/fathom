@@ -25,6 +25,8 @@ import type {
   WeeklyTopResponse,
 } from '../types';
 
+import { buildCuratedRssUrl, type BuildCuratedRssUrlOptions } from './rss';
+
 const TOKEN_STORAGE_KEY = 'fathom_auth_token';
 const LEGACY_TOKEN_STORAGE_KEY = 'fathom_admin_token';
 
@@ -189,11 +191,15 @@ export const api = {
 
   opmlExportUrl: () => `${API_BASE}/sources/opml/export`,
 
-  curatedFeedUrl: (pack?: string) => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const base = /^https?:\/\//i.test(API_BASE) ? API_BASE : `${origin}${API_BASE}`;
-    const qs = pack && pack !== 'all' ? `?pack=${encodeURIComponent(pack)}` : '';
-    return `${base}/feed.xml${qs}`;
+  curatedFeedUrl: (packOrOptions?: string | BuildCuratedRssUrlOptions) => {
+    const options: BuildCuratedRssUrlOptions =
+      typeof packOrOptions === 'string'
+        ? { pack: packOrOptions }
+        : (packOrOptions ?? {});
+    return buildCuratedRssUrl({
+      apiBase: API_BASE,
+      ...options,
+    });
   },
 
   cleanupSources: (olderThanDays = 30) =>

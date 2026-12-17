@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,14 +15,16 @@ import {
   Loader2,
   MessageSquare,
   RotateCcw,
+  Rss,
   Search,
   SlidersHorizontal,
   Sparkles,
   Star,
   X,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import {
   formatCompactRelativeDate,
@@ -30,6 +32,7 @@ import {
   formatShortDate,
 } from '../lib/packs';
 import { useReadState } from '../lib/readState';
+import { buildCuratedRssUrl, localeToRssLang, normalizeRssQuery } from '../lib/rss';
 import { usePageMeta } from '../lib/usePageMeta';
 import {
   extractDisplayDomain,
@@ -47,7 +50,28 @@ import type { ItemCard } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
 import { ResonanceBadgeChip, ResonanceRelatedList } from '../components/ResonancePanel';
 import { SourceAvatar } from '../components/SourceAvatar';
-import { SplitPreviewPane } from '../components/SplitPreviewPane';
+
+const SplitPreviewPane = lazy(() =>
+  import('../components/SplitPreviewPane').then((m) => ({ default: m.SplitPreviewPane })),
+);
+
+function SplitPreviewFallback() {
+  return (
+    <div className="flex h-full flex-col gap-4 p-6" aria-busy="true">
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-4 w-44" />
+        <Skeleton className="h-7 w-24 rounded-md" />
+      </div>
+      <Skeleton className="h-6 w-4/5" />
+      <div className="space-y-2 pt-2">
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-11/12" />
+        <Skeleton className="h-4 w-3/4" />
+      </div>
+      <Skeleton className="mt-2 h-36 w-full rounded-xl" />
+    </div>
+  );
+}
 import {
   badgeVariants,
   Button,
@@ -241,6 +265,41 @@ export function RadarFeedPage() {
     }
   });
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [rssCopied, setRssCopied] = useState(false);
+  const rssCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rssCopyTimerRef.current !== null) {
+        window.clearTimeout(rssCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const normalizedRssQuery = normalizeRssQuery(search);
+  const hasCustomRssScope = pack !== 'all' || Boolean(normalizedRssQuery);
+
+  const handleCopyRadarRss = async () => {
+    const url = buildCuratedRssUrl({
+      apiBase: API_BASE,
+      lang: localeToRssLang(locale),
+      pack,
+      q: normalizedRssQuery,
+    });
+    const ok = await copyTextToClipboard(url);
+    if (!ok) return;
+    setRssCopied(true);
+    setBannerMessage(
+      t(hasCustomRssScope ? 'rss.customCopiedNotice' : 'rss.curatedCopiedNotice', { url }),
+    );
+    if (rssCopyTimerRef.current !== null) {
+      window.clearTimeout(rssCopyTimerRef.current);
+    }
+    rssCopyTimerRef.current = window.setTimeout(() => {
+      setRssCopied(false);
+      rssCopyTimerRef.current = null;
+    }, 2000);
+  };
 
   const dismissGuide = () => {
     setGuideDismissed(true);
@@ -926,7 +985,7 @@ export function RadarFeedPage() {
           )}
         </div>
 
-        {/* Right: Admin Re-analyze + Sort Select + Filter Popover Button */}
+        {/* Right: Admin Re-analyze + Contextual RSS Copy + Sort Select + Filter Popover Button */}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {isAdmin && (
             <Button
@@ -950,6 +1009,40 @@ export function RadarFeedPage() {
               </span>
             </Button>
           )}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void handleCopyRadarRss()}
+            title={
+              rssCopied
+                ? hasCustomRssScope
+                  ? t('rss.customCopied')
+                  : t('rss.curatedCopied')
+                : hasCustomRssScope
+                  ? t('rss.customTitle')
+                  : t('rss.curatedTitle')
+            }
+            aria-label={hasCustomRssScope ? t('rss.customTitle') : t('rss.curatedTitle')}
+            data-testid="radar-copy-rss-btn"
+            className={cn(
+              'h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground md:h-7',
+              rssCopied &&
+                'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400',
+            )}
+          >
+            {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
+            <span className={cn(rssCopied || hasCustomRssScope ? 'hidden sm:inline' : 'hidden lg:inline')}>
+              {rssCopied
+                ? hasCustomRssScope
+                  ? t('rss.customCopied')
+                  : t('rss.curatedCopied')
+                : hasCustomRssScope
+                  ? t('rss.customBtn')
+                  : 'RSS'}
+            </span>
+          </Button>
 
           <div className="inline-flex items-center gap-1">
             <ArrowDownWideNarrow
@@ -1641,14 +1734,16 @@ export function RadarFeedPage() {
             {/* Right Instant Preview Pane (~58%, visible on >= 1280px) */}
             {isDesktopSplit && (
               <div className="hidden min-w-0 flex-1 border-l border-border xl:block">
-                <SplitPreviewPane
-                  item={selectedItem}
-                  prefetchEnabled={viewMode === 'split' && isDesktopSplit}
-                  onToggleBookmark={handleToggleBookmark}
-                  onToggleRead={handleToggleRead}
-                  activeTag={activeTag}
-                  onTagClick={setTagFilter}
-                />
+                <Suspense fallback={<SplitPreviewFallback />}>
+                  <SplitPreviewPane
+                    item={selectedItem}
+                    prefetchEnabled={viewMode === 'split' && isDesktopSplit}
+                    onToggleBookmark={handleToggleBookmark}
+                    onToggleRead={handleToggleRead}
+                    activeTag={activeTag}
+                    onTagClick={setTagFilter}
+                  />
+                </Suspense>
               </div>
             )}
           </div>

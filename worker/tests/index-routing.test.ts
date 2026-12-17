@@ -291,4 +291,52 @@ describe('worker entrypoint routing & middleware', () => {
       sqlSpy.mockRestore();
     }
   });
+
+  it('attaches consistent browser security headers on Worker-served HTML routes (/weekly and /items/:id)', async () => {
+    const env = createTestEnv({
+      ASSETS: {
+        fetch: vi.fn(async () => {
+          return new Response(
+            '<!doctype html><html><head><title>Fathom</title></head><body><div id="root"></div></body></html>',
+            {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }
+          );
+        }),
+      } as unknown as Fetcher,
+    });
+
+    const query = vi.fn(async () => []);
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+    try {
+      const weeklyRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/weekly'),
+        env
+      );
+      expect(weeklyRes.status).toBe(200);
+      expect(weeklyRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(weeklyRes.headers.get('X-Frame-Options')).toBe('DENY');
+      expect(weeklyRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+      expect(weeklyRes.headers.get('Permissions-Policy')).toBe(
+        'camera=(), microphone=(), geolocation=()'
+      );
+
+      const itemRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/736'),
+        env
+      );
+      expect(itemRes.status).toBe(200);
+      expect(itemRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(itemRes.headers.get('X-Frame-Options')).toBe('DENY');
+      expect(itemRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+      expect(itemRes.headers.get('Permissions-Policy')).toBe(
+        'camera=(), microphone=(), geolocation=()'
+      );
+    } finally {
+      sqlSpy.mockRestore();
+    }
+  });
 });

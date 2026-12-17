@@ -70,6 +70,22 @@ function statusCodeToError(status: number): string {
   }
 }
 
+export const HTML_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
+function applyHtmlSecurityHeaders(headers: Headers): Headers {
+  for (const [key, value] of Object.entries(HTML_SECURITY_HEADERS)) {
+    if (!headers.has(key)) {
+      headers.set(key, value);
+    }
+  }
+  return headers;
+}
+
 export const app = new Hono<AppEnv>();
 
 // CORS for /api/* supporting same-origin and comma-separated FATHOM_CORS_ALLOWED_ORIGINS
@@ -261,7 +277,7 @@ app.get('/weekly', async (c) => {
     try {
       const cached = await edgeCache.match(cacheKey);
       if (cached) {
-        const headers = new Headers(cached.headers);
+        const headers = applyHtmlSecurityHeaders(new Headers(cached.headers));
         headers.set('X-Fathom-Cache', 'HIT');
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
@@ -310,6 +326,7 @@ app.get('/weekly', async (c) => {
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
       'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
+      ...HTML_SECURITY_HEADERS,
     },
   });
 
@@ -376,6 +393,7 @@ app.get('/items/:id', async (c) => {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=300',
+      ...HTML_SECURITY_HEADERS,
     },
   });
 });

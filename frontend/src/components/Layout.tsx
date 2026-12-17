@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -29,11 +29,12 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { getPackLabel, STARTER_PACKS } from '../lib/packs';
+import { buildCuratedRssUrl, localeToRssLang, normalizeRssQuery } from '../lib/rss';
 import { formatShortSourceName } from '../lib/signals';
 import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
@@ -41,8 +42,13 @@ import { useWorkbench, type ViewMode } from '../lib/workbench';
 import type { SourceStat, UserProfile } from '../types';
 import { FathomMark } from './FathomMark';
 import { FathomMascot } from './FathomMascot';
-import { QuickIngestModal } from './QuickIngestModal';
-import { ShortcutsModal } from './ShortcutsModal';
+
+const QuickIngestModal = lazy(() =>
+  import('./QuickIngestModal').then((m) => ({ default: m.QuickIngestModal })),
+);
+const ShortcutsModal = lazy(() =>
+  import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+);
 import {
   Badge,
   Button,
@@ -151,12 +157,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const activeRssQuery = isRadarRoute ? normalizeRssQuery(search) : null;
+  const hasCustomRssScope = activePack !== 'all' || Boolean(activeRssQuery);
+
   const handleCopyCuratedRss = async () => {
-    const url = api.curatedFeedUrl(activePack);
+    const url = buildCuratedRssUrl({
+      apiBase: API_BASE,
+      lang: localeToRssLang(locale),
+      pack: activePack,
+      q: activeRssQuery,
+    });
     const ok = await copyTextToClipboard(url);
     if (!ok) return;
     setRssCopied(true);
-    setBannerMessage(t('rss.curatedCopiedNotice', { url }));
+    setBannerMessage(
+      t(hasCustomRssScope ? 'rss.customCopiedNotice' : 'rss.curatedCopiedNotice', { url }),
+    );
     if (rssCopyTimerRef.current !== null) {
       window.clearTimeout(rssCopyTimerRef.current);
     }
@@ -775,8 +791,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     rssCopied &&
                       'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-400',
                   )}
-                  title={rssCopied ? t('rss.curatedCopied') : t('rss.curatedTitle')}
-                  aria-label={t('rss.curatedTitle')}
+                  title={
+                    rssCopied
+                      ? hasCustomRssScope
+                        ? t('rss.customCopied')
+                        : t('rss.curatedCopied')
+                      : hasCustomRssScope
+                        ? t('rss.customTitle')
+                        : t('rss.curatedTitle')
+                  }
+                  aria-label={hasCustomRssScope ? t('rss.customTitle') : t('rss.curatedTitle')}
                 >
                   {rssCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
                 </Button>
@@ -1121,8 +1145,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
           currentUser={user}
         />
       )}
-      {ingestOpen && <QuickIngestModal onClose={() => setIngestOpen(false)} />}
-      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {ingestOpen && (
+        <Suspense fallback={null}>
+          <QuickIngestModal onClose={() => setIngestOpen(false)} />
+        </Suspense>
+      )}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

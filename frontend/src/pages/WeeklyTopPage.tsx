@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -46,8 +46,11 @@ import {
   ResonanceBadgeChip,
   ResonanceRelatedList,
 } from '../components/ResonancePanel';
-import { SharePosterDialog } from '../components/SharePosterDialog';
 import { SourceAvatar } from '../components/SourceAvatar';
+
+const SharePosterDialog = lazy(() =>
+  import('../components/SharePosterDialog').then((m) => ({ default: m.SharePosterDialog })),
+);
 import {
   Badge,
   Button,
@@ -390,25 +393,29 @@ export function WeeklyTopPage() {
       )}
 
       {/* Weekly Poster Modal */}
-      {weekly && (
-        <SharePosterDialog
-          open={weeklyPosterOpen}
-          onOpenChange={setWeeklyPosterOpen}
-          mode="weekly"
-          weekly={weekly}
-        />
+      {weekly && weeklyPosterOpen && (
+        <Suspense fallback={null}>
+          <SharePosterDialog
+            open={weeklyPosterOpen}
+            onOpenChange={setWeeklyPosterOpen}
+            mode="weekly"
+            weekly={weekly}
+          />
+        </Suspense>
       )}
 
       {/* Single-Item Share Card Modal */}
       {shareItem && (
-        <SharePosterDialog
-          open={Boolean(shareItem)}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setShareItem(null);
-          }}
-          mode="item"
-          item={shareItem}
-        />
+        <Suspense fallback={null}>
+          <SharePosterDialog
+            open={Boolean(shareItem)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setShareItem(null);
+            }}
+            mode="item"
+            item={shareItem}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,10 +19,18 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
+import {
+  buildCuratedRssUrl,
+  DEFAULT_RSS_MIN_SCORE,
+  localeToRssLang,
+  MAX_RSS_QUERY_LENGTH,
+  normalizeRssQuery,
+  type RssLang,
+} from '../lib/rss';
 import { usePageMeta } from '../lib/usePageMeta';
 import {
   formatDateTime,
@@ -94,26 +102,81 @@ export function SourcesPage() {
   const [rssCopied, setRssCopied] = useState(false);
   const rssCopyTimerRef = useRef<number | null>(null);
 
+  // Custom Keyword RSS Builder state
+  const [rssKeyword, setRssKeyword] = useState('');
+  const [rssMinScore, setRssMinScore] = useState<number>(DEFAULT_RSS_MIN_SCORE);
+  const [rssLang, setRssLang] = useState<RssLang>(() => localeToRssLang(locale));
+  const [builderCopied, setBuilderCopied] = useState(false);
+  const builderCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setRssLang(localeToRssLang(locale));
+  }, [locale]);
+
   useEffect(() => {
     return () => {
       if (rssCopyTimerRef.current !== null) {
         window.clearTimeout(rssCopyTimerRef.current);
       }
+      if (builderCopyTimerRef.current !== null) {
+        window.clearTimeout(builderCopyTimerRef.current);
+      }
     };
   }, []);
 
+  const customRssUrl = useMemo(
+    () =>
+      buildCuratedRssUrl({
+        apiBase: API_BASE,
+        lang: rssLang,
+        pack: packFilter,
+        q: rssKeyword,
+        minScore: rssMinScore,
+      }),
+    [rssLang, packFilter, rssKeyword, rssMinScore],
+  );
+
+  const hasCustomBuilderOptions =
+    packFilter !== 'all' ||
+    Boolean(normalizeRssQuery(rssKeyword)) ||
+    rssMinScore !== DEFAULT_RSS_MIN_SCORE ||
+    rssLang !== 'zh';
+
   const handleCopyCuratedRss = async () => {
-    const url = api.curatedFeedUrl(packFilter);
+    const hasPackScope = packFilter !== 'all';
+    const url = buildCuratedRssUrl({
+      apiBase: API_BASE,
+      lang: localeToRssLang(locale),
+      pack: packFilter,
+    });
     const ok = await copyTextToClipboard(url);
     if (!ok) return;
     setRssCopied(true);
-    setNotice(t('rss.curatedCopiedNotice', { url }));
+    setNotice(t(hasPackScope ? 'rss.customCopiedNotice' : 'rss.curatedCopiedNotice', { url }));
     if (rssCopyTimerRef.current !== null) {
       window.clearTimeout(rssCopyTimerRef.current);
     }
     rssCopyTimerRef.current = window.setTimeout(() => {
       setRssCopied(false);
       rssCopyTimerRef.current = null;
+    }, 2000);
+  };
+
+  const handleCopyCustomBuilderRss = async () => {
+    const ok = await copyTextToClipboard(customRssUrl);
+    if (!ok) return;
+    setBuilderCopied(true);
+    setNotice(
+      t(hasCustomBuilderOptions ? 'rss.customCopiedNotice' : 'rss.curatedCopiedNotice', {
+        url: customRssUrl,
+      }),
+    );
+    if (builderCopyTimerRef.current !== null) {
+      window.clearTimeout(builderCopyTimerRef.current);
+    }
+    builderCopyTimerRef.current = window.setTimeout(() => {
+      setBuilderCopied(false);
+      builderCopyTimerRef.current = null;
     }, 2000);
   };
 
@@ -294,7 +357,13 @@ export function SourcesPage() {
             ) : (
               <Rss className="size-3.5 text-muted-foreground" />
             )}
-            <span>{rssCopied ? t('rss.curatedCopied') : t('rss.curatedBtn')}</span>
+            <span>
+              {rssCopied
+                ? packFilter !== 'all'
+                  ? t('rss.customCopied')
+                  : t('rss.curatedCopied')
+                : t('rss.curatedBtn')}
+            </span>
           </Button>
 
           <a
@@ -662,6 +731,180 @@ export function SourcesPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Custom Keyword & Bilingual Curated RSS Builder */}
+      <Card className="gap-3 py-4 shadow-xs" data-testid="custom-rss-builder">
+        <CardHeader className="block px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Rss className="size-4 text-foreground" />
+              <CardTitle className="text-sm font-semibold tracking-tight text-foreground">
+                {t('rss.builderTitle')}
+              </CardTitle>
+            </div>
+            {packFilter !== 'all' && (
+              <Badge variant="secondary" className="h-5 px-2 py-0 text-[11px] font-medium">
+                {getPackShortLabel(packFilter, locale)}
+              </Badge>
+            )}
+          </div>
+          <CardDescription className="mt-1 text-xs leading-relaxed">
+            {t('rss.builderDesc')}
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-3 px-5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+            <div className="space-y-1 sm:col-span-5">
+              <label
+                htmlFor="rss-builder-keyword"
+                className="block text-[11px] font-medium text-muted-foreground"
+              >
+                {t('rss.builderKeywordLabel')}
+              </label>
+              <Input
+                id="rss-builder-keyword"
+                type="text"
+                maxLength={MAX_RSS_QUERY_LENGTH}
+                value={rssKeyword}
+                onChange={(e) => setRssKeyword(e.target.value)}
+                placeholder={t('rss.builderKeywordPlaceholder')}
+                className="h-8 bg-background text-xs"
+              />
+            </div>
+
+            <div className="space-y-1 sm:col-span-3">
+              <label
+                htmlFor="rss-builder-pack"
+                className="block text-[11px] font-medium text-muted-foreground"
+              >
+                {t('rss.builderPackLabel')}
+              </label>
+              <select
+                id="rss-builder-pack"
+                value={packFilter}
+                onChange={(e) => setPackFilter(e.target.value)}
+                className={cn(SELECT_CLASS, 'h-8 text-xs')}
+              >
+                <option value="all" className="bg-popover text-popover-foreground">
+                  {t('sources.allPacks')}
+                </option>
+                {STARTER_PACKS.map((p) => (
+                  <option
+                    key={p.code}
+                    value={p.code}
+                    className="bg-popover text-popover-foreground"
+                  >
+                    {getPackShortLabel(p.code, locale)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:col-span-4">
+              <div className="space-y-1">
+                <label
+                  htmlFor="rss-builder-min-score"
+                  className="block text-[11px] font-medium text-muted-foreground"
+                >
+                  {t('rss.builderMinScoreLabel')}
+                </label>
+                <select
+                  id="rss-builder-min-score"
+                  value={rssMinScore}
+                  onChange={(e) => setRssMinScore(Number(e.target.value))}
+                  className={cn(SELECT_CLASS, 'h-8 font-mono text-xs tabular-nums')}
+                >
+                  {[75, 80, 85].map((score) => (
+                    <option
+                      key={score}
+                      value={score}
+                      className="bg-popover text-popover-foreground"
+                    >
+                      {t('rss.builderMinScoreOption', { score })}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  {t('rss.builderLangLabel')}
+                </span>
+                <div
+                  role="group"
+                  aria-label={t('rss.builderLangLabel')}
+                  className="grid h-8 grid-cols-2 items-center rounded-md border border-input bg-muted/60 p-0.5"
+                >
+                  {(['zh', 'en'] as const).map((code) => {
+                    const active = rssLang === code;
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setRssLang(code)}
+                        aria-pressed={active}
+                        className={cn(
+                          'inline-flex h-full items-center justify-center rounded-[5px] text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                          active
+                            ? 'bg-background text-foreground shadow-xs dark:bg-input/40'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {code === 'zh' ? t('rss.builderLangZh') : t('rss.builderLangEn')}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-2 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-1 items-center gap-2 px-1.5">
+              <code
+                aria-label={t('rss.builderPreviewAria')}
+                title={customRssUrl}
+                data-testid="custom-rss-preview-url"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+              >
+                {customRssUrl}
+              </code>
+              <a
+                href={customRssUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={t('rss.builderOpenTitle')}
+                aria-label={t('rss.builderOpenTitle')}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+              >
+                <ExternalLink className="size-3.5" />
+              </a>
+            </div>
+            <Button
+              type="button"
+              variant={builderCopied ? 'outline' : 'default'}
+              size="sm"
+              onClick={() => void handleCopyCustomBuilderRss()}
+              data-testid="custom-rss-copy-btn"
+              className={cn(
+                'h-8 shrink-0 px-3 text-xs',
+                builderCopied &&
+                  'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-700 hover:bg-emerald-500/[0.12] hover:text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-400',
+              )}
+            >
+              {builderCopied ? <Check className="size-3.5" /> : <Rss className="size-3.5" />}
+              <span>
+                {builderCopied
+                  ? hasCustomBuilderOptions
+                    ? t('rss.customCopied')
+                    : t('rss.curatedCopied')
+                  : t('rss.builderCopyBtn')}
+              </span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Starter Pack Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
