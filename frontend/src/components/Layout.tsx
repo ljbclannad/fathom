@@ -36,7 +36,6 @@ import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { useWorkbench, type ViewMode } from '../lib/workbench';
 import type { UserProfile } from '../types';
-import { FathomMark } from './FathomMark';
 import { FathomMascot } from './FathomMascot';
 import { SearchBox } from './SearchBox';
 
@@ -287,9 +286,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50"
           title="Fathom"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-800 text-white shadow-xs ring-1 ring-black/10 dark:from-zinc-100 dark:to-zinc-200 dark:text-zinc-950 dark:ring-white/15">
-            <FathomMark className="h-[18px] w-[18px]" />
-          </span>
+          <FathomMascot
+            variant="radar"
+            size="xs"
+            alt={collapsed ? 'Fathom' : ''}
+            className="dark:shadow-sm"
+          />
           {!collapsed && (
             <span className="truncate text-[15px] font-semibold tracking-tight text-sidebar-foreground">
               Fathom
@@ -607,12 +609,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
             <div className="flex items-center justify-between gap-2 px-1.5 py-1">
               <div className="flex min-w-0 items-center gap-2">
-                <FathomMascot
-                  variant="radar"
-                  size="sm"
-                  className="!h-6 !w-6 !rounded-md !p-0.5"
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-emerald-500/80 dark:bg-emerald-400/80"
+                  aria-hidden="true"
                 />
-                <span className="truncate text-xs font-medium tracking-tight text-sidebar-foreground/85">
+                <span className="truncate text-xs font-medium tracking-tight text-muted-foreground">
                   Fathom
                 </span>
               </div>

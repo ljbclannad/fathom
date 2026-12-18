@@ -1,5 +1,5 @@
 export type FathomMascotVariant = 'radar' | 'reading';
-export type FathomMascotSize = 'sm' | 'md' | 'lg';
+export type FathomMascotSize = 'xs' | 'sm' | 'md' | 'lg';
 
 interface FathomMascotProps {
   variant: FathomMascotVariant;
@@ -9,6 +9,7 @@ interface FathomMascotProps {
 }
 
 const SIZE_CLASSES: Record<FathomMascotSize, string> = {
+  xs: 'size-8 rounded-lg p-0.5',
   sm: 'h-12 w-12 rounded-xl p-1',
   md: 'h-24 w-24 rounded-2xl p-2',
   lg: 'h-32 w-32 rounded-2xl p-2.5',
