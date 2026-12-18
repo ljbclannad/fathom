@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -18,6 +18,7 @@ import {
   FileCode2,
   GitFork,
   Languages,
+  Lightbulb,
   Link2,
   Loader2,
   LogIn,
@@ -38,6 +39,7 @@ import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { formatDateTime } from '../lib/packs';
 import { useReadState } from '../lib/readState';
+import { resolveBackTarget } from '../lib/navigation';
 import { truncateMetaDescription, usePageMeta } from '../lib/usePageMeta';
 import {
   buildTranslateUrl,
@@ -95,6 +97,8 @@ interface QaEntry {
 
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
+  const backTarget = resolveBackTarget(location.state);
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
   const { isItemRead, markItemRead } = useReadState();
@@ -329,7 +333,7 @@ export function ItemDetailPage() {
             </div>
           </div>
         </Card>
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_430px]">
           <Card className="gap-4 p-6 shadow-xs">
             <div className="flex gap-2">
               <Skeleton className="h-5 w-16" />
@@ -375,11 +379,12 @@ export function ItemDetailPage() {
         <p className="text-sm font-semibold text-foreground">{t('detail.notFound')}</p>
         <div>
           <Link
-            to="/"
+            to={backTarget.to}
+            data-testid="detail-back-link"
             className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'gap-1.5')}
           >
             <ArrowLeft className="size-3.5" />
-            <span>{t('detail.backToRadar')}</span>
+            <span>{t(backTarget.labelKey)}</span>
           </Link>
         </div>
       </Card>
@@ -470,14 +475,15 @@ export function ItemDetailPage() {
       {/* Reader Header Controls */}
       <Card className="flex-row flex-wrap items-center justify-between gap-3 px-4 py-3 shadow-xs">
         <Link
-          to="/"
+          to={backTarget.to}
+          data-testid="detail-back-link"
           className={cn(
             buttonVariants({ variant: 'ghost', size: 'sm' }),
             '-ml-2 min-h-[36px] gap-1.5 text-muted-foreground hover:text-foreground md:min-h-0',
           )}
         >
           <ArrowLeft className="size-4" />
-          <span>{t('detail.backToRadar')}</span>
+          <span>{t(backTarget.labelKey)}</span>
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -622,7 +628,7 @@ export function ItemDetailPage() {
       </Card>
 
       {/* Split Two-Column Reader & Intelligence Panel */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_430px]">
         {/* Left Column: Reader + GitHub Metrics + SKILL.md Inspector */}
         <section className="min-w-0 space-y-4">
           <Card className="min-w-0 gap-0 p-4 shadow-xs sm:p-7">
@@ -939,6 +945,24 @@ export function ItemDetailPage() {
                   <p className="font-medium leading-relaxed text-foreground">{singleSummary}</p>
                 )}
 
+                {/* Flagship Prominent "What You Can Use It For" Callout (before technical highlights) */}
+                {item.analysis.fitScenarios && (
+                  <div
+                    data-testid="detail-use-case-callout"
+                    className="rounded-xl border border-emerald-200/80 border-l-4 border-l-emerald-500 bg-emerald-50/60 p-4 sm:p-5 dark:border-emerald-800/50 dark:border-l-emerald-400 dark:bg-emerald-950/25"
+                  >
+                    <h3 className="flex items-center gap-2 text-xs font-semibold tracking-tight text-emerald-800 dark:text-emerald-300">
+                      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
+                        <Lightbulb className="size-3.5" aria-hidden="true" />
+                      </span>
+                      <span>{t('detail.fitScenariosProminent')}</span>
+                    </h3>
+                    <p className="mt-2.5 text-[15px] font-medium leading-relaxed text-foreground sm:text-base">
+                      {item.analysis.fitScenarios}
+                    </p>
+                  </div>
+                )}
+
                 <Separator />
 
                 <div>
@@ -948,11 +972,11 @@ export function ItemDetailPage() {
                   {summaryLang === 'both' ? (
                     <div className="mt-2 space-y-2.5">
                       {bothPrimaryHighlights.length > 0 && (
-                        <ul className="space-y-1.5 text-xs leading-relaxed text-foreground">
+                        <ul className="space-y-1.5 text-xs leading-relaxed text-foreground/85">
                           {bothPrimaryHighlights.map((h, idx) => (
                             <li key={`zh-${idx}`} className="flex items-start gap-2">
                               <span
-                                className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
+                                className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/70"
                                 aria-hidden="true"
                               />
                               <span>{h}</span>
@@ -975,11 +999,11 @@ export function ItemDetailPage() {
                       )}
                     </div>
                   ) : (
-                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-foreground">
+                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-foreground/85">
                       {singleHighlights.map((h, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span
-                            className="mt-2 size-1 shrink-0 rounded-full bg-foreground/70"
+                            className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/70"
                             aria-hidden="true"
                           />
                           <span>{h}</span>
@@ -988,17 +1012,6 @@ export function ItemDetailPage() {
                     </ul>
                   )}
                 </div>
-
-                {item.analysis.fitScenarios && (
-                  <div className="rounded-md border border-border bg-muted/45 p-3">
-                    <h3 className="text-xs font-semibold text-muted-foreground">
-                      {t('detail.fitScenarios')}
-                    </h3>
-                    <p className="mt-1 text-xs leading-relaxed text-foreground">
-                      {item.analysis.fitScenarios}
-                    </p>
-                  </div>
-                )}
 
                 {item.analysis.tags?.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -27,6 +27,7 @@ import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n, type Locale } from '../lib/i18n';
+import { buildItemLinkState } from '../lib/navigation';
 import { usePageMeta } from '../lib/usePageMeta';
 import { formatDateTime, formatRelativeDate, getPackShortLabel } from '../lib/packs';
 import { buildCuratedRssUrl, localeToRssLang } from '../lib/rss';
@@ -111,6 +112,12 @@ function DigestScorePill({ score, title }: { score: number; title: string }) {
 export function DigestPage() {
   const { isAdmin, requireAdmin } = useAuth();
   const { locale, t } = useI18n();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const itemLinkState = useMemo(
+    () => buildItemLinkState(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
   usePageMeta({
     title:
       locale === 'zh-CN'
@@ -638,7 +645,11 @@ export function DigestPage() {
                           return (
                             <li
                               key={`${activeDigest.id}-${top.itemId}`}
-                              className="group transition-colors hover:bg-accent/45"
+                              onClick={() => {
+                                if (window.getSelection()?.toString()) return;
+                                navigate(`/items/${top.itemId}`, { state: itemLinkState });
+                              }}
+                              className="group cursor-pointer transition-colors hover:bg-accent/45"
                             >
                               <div className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-start sm:gap-3 sm:px-4">
                                 <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -650,7 +661,9 @@ export function DigestPage() {
                                   <div className="min-w-0 flex-1">
                                     <Link
                                       to={`/items/${top.itemId}`}
-                                      className="fathom-link block text-sm font-semibold leading-snug text-foreground"
+                                      state={itemLinkState}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="fathom-link block text-sm font-semibold leading-snug text-foreground group-hover:text-emerald-700 dark:group-hover:text-emerald-400"
                                     >
                                       {displayTitle}
                                     </Link>
@@ -690,6 +703,8 @@ export function DigestPage() {
                                 <div className="flex shrink-0 items-center justify-end gap-1 pl-10 sm:pl-0 sm:pt-0.5">
                                   <Link
                                     to={`/items/${top.itemId}`}
+                                    state={itemLinkState}
+                                    onClick={(e) => e.stopPropagation()}
                                     className="inline-flex h-7 items-center rounded-md border border-border/70 bg-background px-2.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:border-foreground/30 hover:bg-accent"
                                   >
                                     {t('digest.deepReadCue')}
@@ -699,6 +714,7 @@ export function DigestPage() {
                                       href={externalUrl}
                                       target="_blank"
                                       rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
                                       className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                                       title={t('digest.openOriginalTitle')}
                                       aria-label={`${t('digest.openOriginalTitle')}: ${displayTitle}`}

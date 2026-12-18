@@ -438,67 +438,130 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Primary Navigation */}
+      {/* Primary Navigation (3 balanced semantic groups) */}
       <nav
-        className={cn('shrink-0 space-y-0.5', collapsed ? 'px-1.5 py-2' : 'px-2 py-2')}
+        className={cn('shrink-0', collapsed ? 'space-y-1 px-1.5 py-2' : 'space-y-2.5 px-2 py-2')}
         aria-label={t('nav.primaryNavAria')}
       >
-        <RailNavItem
-          icon={<Inbox className="size-4 shrink-0" />}
-          label={t('nav.radar')}
-          badge={isAuthenticated ? stats?.unreadItems : undefined}
-          active={isAllSignalsActive}
-          collapsed={collapsed}
-          onClick={() => navigate('/')}
-        />
-        <RailNavItem
-          icon={<Sparkles className="size-4 shrink-0" />}
-          label={t('nav.mustRead')}
-          badge={stats?.mustReadUnread && stats.mustReadUnread > 0 ? stats.mustReadUnread : undefined}
-          badgeTone="green"
-          active={isMustReadActive}
-          collapsed={collapsed}
-          onClick={() => navigate('/?verdict=must_read')}
-        />
-        <RailNavItem
-          icon={<Newspaper className="size-4 shrink-0" />}
-          label={t('nav.digest')}
-          active={isDigestRoute}
-          collapsed={collapsed}
-          onClick={() => navigate('/digest')}
-        />
-        <RailNavItem
-          icon={<Trophy className="size-4 shrink-0" />}
-          label={t('nav.weekly')}
-          active={isWeeklyRoute}
-          collapsed={collapsed}
-          onClick={() => navigate('/weekly')}
-        />
-        <RailNavItem
-          icon={<Compass className="size-4 shrink-0" />}
-          label={t('nav.models')}
-          badge={t('nav.modelsNewBadge')}
-          badgeTone="green"
-          active={isModelsRoute}
-          collapsed={collapsed}
-          onClick={() => navigate('/models')}
-        />
-        <RailNavItem
-          icon={<Bookmark className="size-4 shrink-0" />}
-          label={t('nav.library')}
-          badge={isAuthenticated ? stats?.bookmarkedItems : undefined}
-          active={isLibraryRoute}
-          collapsed={collapsed}
-          onClick={() => navigate('/library')}
-        />
-        <RailNavItem
-          icon={<Rss className="size-4 shrink-0" />}
-          label={t('nav.sources')}
-          badge={totalSourceCount > 0 ? totalSourceCount : undefined}
-          active={isSourcesRoute}
-          collapsed={collapsed}
-          onClick={() => navigate('/sources')}
-        />
+        {/* Group 1: Tech Radar */}
+        <div className="space-y-0.5">
+          {!collapsed && (
+            <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+              {t('nav.groupRadar')}
+            </div>
+          )}
+          <RailNavItem
+            icon={<Inbox className="size-4 shrink-0" />}
+            label={t('nav.radar')}
+            badge={isAuthenticated ? stats?.unreadItems : undefined}
+            active={isAllSignalsActive}
+            collapsed={collapsed}
+            onClick={() => navigate('/')}
+          />
+          <RailNavItem
+            icon={<Sparkles className="size-4 shrink-0" />}
+            label={t('nav.mustRead')}
+            badge={stats?.mustReadUnread && stats.mustReadUnread > 0 ? stats.mustReadUnread : undefined}
+            badgeTone="green"
+            active={isMustReadActive}
+            collapsed={collapsed}
+            onClick={() => navigate('/?verdict=must_read')}
+          />
+          <RailNavItem
+            icon={<Newspaper className="size-4 shrink-0" />}
+            label={t('nav.digest')}
+            active={isDigestRoute}
+            collapsed={collapsed}
+            onClick={() => navigate('/digest')}
+          />
+          <RailNavItem
+            icon={<Trophy className="size-4 shrink-0" />}
+            label={t('nav.weekly')}
+            active={isWeeklyRoute}
+            collapsed={collapsed}
+            onClick={() => navigate('/weekly')}
+          />
+        </div>
+
+        <Separator className="bg-sidebar-border/70" />
+
+        {/* Group 2: Quick Guide (Restrained native 2-line entry for /models) */}
+        <div className="space-y-1">
+          {!collapsed && (
+            <div className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
+              {t('nav.groupQuickGuide')}
+            </div>
+          )}
+          {collapsed ? (
+            <RailNavItem
+              icon={<Compass className="size-4 shrink-0" />}
+              label={t('nav.models')}
+              badge={t('nav.modelsNewBadge')}
+              badgeTone="green"
+              active={isModelsRoute}
+              collapsed={collapsed}
+              onClick={() => navigate('/models')}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('/models')}
+              aria-current={isModelsRoute ? 'page' : undefined}
+              data-testid="sidebar-models-entry"
+              className={cn(
+                'group flex w-full flex-col gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50',
+                isModelsRoute
+                  ? 'border-foreground/25 bg-background shadow-xs ring-1 ring-foreground/10 dark:border-zinc-700 dark:bg-zinc-800/90'
+                  : 'border-border/80 bg-background hover:bg-accent/60 dark:bg-zinc-900/90 dark:hover:bg-zinc-800/75',
+              )}
+            >
+              <span className="flex w-full items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
+                    {t('nav.models')}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-muted-foreground">
+                  {t('nav.modelsNewBadge')}
+                </span>
+              </span>
+              <span className="truncate pl-3.5 text-[11px] leading-snug text-muted-foreground">
+                {t('nav.modelsSublabel')}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <Separator className="bg-sidebar-border/70" />
+
+        {/* Group 3: Personal & Feeds */}
+        <div className="space-y-0.5">
+          {!collapsed && (
+            <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+              {t('nav.groupPersonal')}
+            </div>
+          )}
+          <RailNavItem
+            icon={<Bookmark className="size-4 shrink-0" />}
+            label={t('nav.library')}
+            badge={isAuthenticated ? stats?.bookmarkedItems : undefined}
+            active={isLibraryRoute}
+            collapsed={collapsed}
+            onClick={() => navigate('/library')}
+          />
+          <RailNavItem
+            icon={<Rss className="size-4 shrink-0" />}
+            label={t('nav.sources')}
+            badge={totalSourceCount > 0 ? totalSourceCount : undefined}
+            active={isSourcesRoute}
+            collapsed={collapsed}
+            onClick={() => navigate('/sources')}
+          />
+        </div>
       </nav>
 
       {/* Collapsible Starter Pack Feed Tree */}

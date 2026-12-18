@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -16,6 +16,7 @@ import {
   FileCode2,
   Flame,
   Languages,
+  Lightbulb,
   Link2,
   Loader2,
   LogIn,
@@ -32,6 +33,7 @@ import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard, formatMarkdownCitation } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
+import { buildItemLinkState } from '../lib/navigation';
 import { formatDateTime } from '../lib/packs';
 import { useReadState } from '../lib/readState';
 import {
@@ -99,6 +101,8 @@ export function SplitPreviewPane({
 }) {
   const { isAuthenticated, isAdmin, requireAdmin, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  const location = useLocation();
+  const itemLinkState = buildItemLinkState(location.pathname, location.search);
   const { isItemRead, markItemRead } = useReadState();
   const [contentTab, setContentTab] = useState<'reader' | 'skill'>('reader');
   const [summaryLang, setSummaryLang] = useState<'zh' | 'en' | 'both'>(
@@ -504,6 +508,7 @@ export function SplitPreviewPane({
 
         <Link
           to={`/items/${item.id}`}
+          state={itemLinkState}
           className={cn(buttonVariants({ variant: 'default', size: 'xs' }), 'h-7 shrink-0 gap-1.5 px-3')}
         >
           <Maximize2 className="size-3" />
@@ -518,7 +523,11 @@ export function SplitPreviewPane({
           <header className="space-y-2.5">
             <div className="space-y-1">
               <h2 className="text-xl font-semibold leading-snug tracking-tight text-foreground">
-                <Link to={`/items/${item.id}`} className="fathom-link text-foreground">
+                <Link
+                  to={`/items/${item.id}`}
+                  state={itemLinkState}
+                  className="text-foreground transition-colors hover:text-emerald-700 hover:underline hover:underline-offset-4 dark:hover:text-emerald-400"
+                >
                   {primaryTitle}
                 </Link>
               </h2>
@@ -723,8 +732,26 @@ export function SplitPreviewPane({
                 )}
               </CardHeader>
 
-              {(hasAnyHighlights || (hasSecurityAlert && security)) && (
+              {(Boolean(active.analysis.fitScenarios) || hasAnyHighlights || (hasSecurityAlert && security)) && (
                 <CardContent className="space-y-3.5 px-5 pb-5 pt-0">
+                  {active.analysis.fitScenarios && (
+                    <div
+                      data-testid="preview-use-case-callout"
+                      className="rounded-xl border border-emerald-200/80 border-l-4 border-l-emerald-500 bg-emerald-50/60 p-3.5 sm:p-4 dark:border-emerald-800/50 dark:border-l-emerald-400 dark:bg-emerald-950/25"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold tracking-tight text-emerald-800 dark:text-emerald-300">
+                        <Lightbulb
+                          className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        <span>{t('detail.fitScenariosProminent')}</span>
+                      </div>
+                      <p className="mt-1.5 text-sm font-medium leading-relaxed text-foreground">
+                        {active.analysis.fitScenarios}
+                      </p>
+                    </div>
+                  )}
+
                   {hasAnyHighlights && (
                     <>
                       <Separator className="bg-border/70" />
@@ -801,6 +828,7 @@ export function SplitPreviewPane({
                       </span>
                       <Link
                         to={`/items/${item.id}`}
+                        state={itemLinkState}
                         className="fathom-link shrink-0 text-[11px] font-medium"
                       >
                         {t('preview.fullReaderBtn')}
@@ -1111,6 +1139,7 @@ export function SplitPreviewPane({
 
             <Link
               to={`/items/${item.id}`}
+              state={itemLinkState}
               className={cn(
                 buttonVariants({ variant: 'outline', size: 'xs' }),
                 'h-7 shrink-0 gap-1.5 px-2.5',

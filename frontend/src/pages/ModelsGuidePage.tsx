@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Gift,
   LayoutGrid,
+  Lightbulb,
   Link2,
   RotateCcw,
   Search,
@@ -23,6 +24,7 @@ import {
 import { api } from '../lib/api';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n, type Locale, type TranslationKey } from '../lib/i18n';
+import { buildItemLinkState, type ItemNavigationState } from '../lib/navigation';
 import { usePageMeta } from '../lib/usePageMeta';
 import { cn } from '../lib/utils';
 import type {
@@ -33,7 +35,20 @@ import type {
 } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
 import { ModelVendorLogo } from '../components/ModelVendorLogo';
-import { Badge, Button, buttonVariants, Card, Input, Skeleton } from '../components/ui';
+import {
+  Badge,
+  Button,
+  buttonVariants,
+  Card,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Skeleton,
+} from '../components/ui';
 
 const PUBLIC_MODELS_URL = 'https://radar.manbangbang.com/models';
 
@@ -153,7 +168,14 @@ function buildFriendlyPitch(
 
 export function ModelsGuidePage() {
   const { locale, t } = useI18n();
-  const [viewMode, setViewMode] = useState<ModelsViewMode>('cards');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const itemLinkState = useMemo(
+    () => buildItemLinkState(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+  const [viewMode, setViewMode] = useState<ModelsViewMode>('table');
+  const [selectedModel, setSelectedModel] = useState<ConsumerModelCard | null>(null);
   const [scenario, setScenario] = useState<ScenarioSelection>('all');
   const [directCnOnly, setDirectCnOnly] = useState(false);
   const [freeOnly, setFreeOnly] = useState(false);
@@ -259,6 +281,14 @@ export function ModelsGuidePage() {
     }, 1800);
   };
 
+  const handleOpenModelDetail = (model: ConsumerModelCard) => {
+    if (model.relatedItemId !== null) {
+      navigate(`/items/${model.relatedItemId}`, { state: itemLinkState });
+      return;
+    }
+    setSelectedModel(model);
+  };
+
   usePageMeta({
     title:
       locale === 'zh-CN'
@@ -312,21 +342,6 @@ export function ModelsGuidePage() {
             >
               <button
                 type="button"
-                onClick={() => setViewMode('cards')}
-                aria-pressed={viewMode === 'cards'}
-                data-testid="models-view-cards"
-                className={cn(
-                  'inline-flex h-full items-center gap-1.5 rounded-[6px] border border-transparent px-2.5 text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                  viewMode === 'cards'
-                    ? 'bg-background text-foreground shadow-xs dark:border-input dark:bg-input/30'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <LayoutGrid className="size-3.5" />
-                <span>{t('models.viewCards')}</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setViewMode('table')}
                 aria-pressed={viewMode === 'table'}
                 data-testid="models-view-table"
@@ -339,6 +354,21 @@ export function ModelsGuidePage() {
               >
                 <Table2 className="size-3.5" />
                 <span>{t('models.viewTable')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                aria-pressed={viewMode === 'cards'}
+                data-testid="models-view-cards"
+                className={cn(
+                  'inline-flex h-full items-center gap-1.5 rounded-[6px] border border-transparent px-2.5 text-xs font-medium transition-[color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  viewMode === 'cards'
+                    ? 'bg-background text-foreground shadow-xs dark:border-input dark:bg-input/30'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <LayoutGrid className="size-3.5" />
+                <span>{t('models.viewCards')}</span>
               </button>
             </div>
 
@@ -596,19 +626,37 @@ export function ModelsGuidePage() {
               key={model.slug}
               model={model}
               locale={locale}
+              itemLinkState={itemLinkState}
               copied={copiedSlug === model.slug}
               onCopyPitch={() => void handleCopyPitch(model)}
+              onOpenDetail={() => handleOpenModelDetail(model)}
             />
           ))}
         </section>
       ) : (
-        <ModelsComparisonTable models={models} locale={locale} />
+        <ModelsComparisonTable
+          models={models}
+          locale={locale}
+          itemLinkState={itemLinkState}
+          onOpenDetail={handleOpenModelDetail}
+        />
       )}
 
       {/* Friendly Disclaimer Footer */}
       <footer className="px-1 pb-2 pt-1 text-center text-xs leading-relaxed text-muted-foreground">
         {t('models.disclaimer')}
       </footer>
+
+      {/* In-page Consumer Model Detail Dialog (for models without a linked technical deep-dive item) */}
+      {selectedModel && (
+        <ModelDetailDialog
+          model={selectedModel}
+          locale={locale}
+          copied={copiedSlug === selectedModel.slug}
+          onCopyPitch={() => void handleCopyPitch(selectedModel)}
+          onClose={() => setSelectedModel(null)}
+        />
+      )}
     </div>
   );
 }
@@ -616,13 +664,17 @@ export function ModelsGuidePage() {
 function ModelConsumerCard({
   model,
   locale,
+  itemLinkState,
   copied,
   onCopyPitch,
+  onOpenDetail,
 }: {
   model: ConsumerModelCard;
   locale: Locale;
+  itemLinkState: ItemNavigationState;
   copied: boolean;
   onCopyPitch: () => void;
+  onOpenDetail: () => void;
 }) {
   const { t } = useI18n();
   const isZh = locale === 'zh-CN';
@@ -639,9 +691,21 @@ function ModelConsumerCard({
   return (
     <article
       data-model-slug={model.slug}
-      className="flex h-full flex-col rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-sm"
+      tabIndex={0}
+      onClick={() => {
+        if (window.getSelection()?.toString()) return;
+        onOpenDetail();
+      }}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpenDetail();
+        }
+      }}
+      className="group flex h-full cursor-pointer flex-col rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-foreground/25 hover:shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      {/* Header Row: Vendor Emblem + Name + Meta + Compact Status Pills */}
+      {/* Header Row: Vendor Emblem + Clickable Name + Meta + Compact Status Pills */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <ModelVendorLogo
@@ -651,7 +715,7 @@ function ModelConsumerCard({
             size="md"
           />
           <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold leading-snug tracking-tight text-foreground">
+            <h3 className="truncate text-base font-semibold leading-snug tracking-tight text-foreground transition-colors group-hover:text-emerald-700 group-hover:underline group-hover:underline-offset-2 dark:group-hover:text-emerald-400">
               {model.name}
             </h3>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -694,7 +758,16 @@ function ModelConsumerCard({
 
       {/* Structured Plain-Language Sections */}
       <div className="mt-4 flex-1 space-y-3.5">
-        {/* Section 1: What it does + 3 Highlights */}
+        {/* Section 1: Prominent Use Case / Best For Callout */}
+        <div className="rounded-xl border border-emerald-200/75 border-l-[3px] border-l-emerald-500 bg-emerald-50/55 px-3.5 py-2.5 dark:border-emerald-800/45 dark:border-l-emerald-400 dark:bg-emerald-950/20">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+            <Lightbulb className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <span>{t('models.section.bestForTitle')}</span>
+          </div>
+          <p className="mt-1 text-[13px] font-medium leading-relaxed text-foreground">{bestFor}</p>
+        </div>
+
+        {/* Section 2: What it does + 3 Highlights */}
         <div className="space-y-2">
           <div className="text-[11px] font-semibold tracking-wide text-muted-foreground">
             {t('models.section.whatItDoes')}
@@ -715,7 +788,7 @@ function ModelConsumerCard({
           )}
         </div>
 
-        {/* Section 2: Balanced 2-Column Mini-Grid (How to Use + Pricing) */}
+        {/* Section 3: Balanced 2-Column Mini-Grid (How to Use + Pricing) */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div className="flex flex-col justify-between rounded-xl border border-border/60 bg-muted/35 p-3 dark:bg-zinc-900/50">
             <div className="space-y-1">
@@ -753,14 +826,6 @@ function ModelConsumerCard({
             </p>
           </div>
         </div>
-
-        {/* Section 3: Best For */}
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          <span className="font-medium text-foreground/80">
-            {t('models.section.bestForLabel')}
-          </span>
-          <span>{bestFor}</span>
-        </p>
       </div>
 
       {/* Footer Action Bar */}
@@ -770,6 +835,7 @@ function ModelConsumerCard({
             href={model.officialUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
             className={cn(
               buttonVariants({ variant: 'default', size: 'sm' }),
               'h-8 gap-1.5 px-3 text-xs',
@@ -783,7 +849,10 @@ function ModelConsumerCard({
             type="button"
             variant="outline"
             size="sm"
-            onClick={onCopyPitch}
+            onClick={(e) => {
+              e.stopPropagation();
+              onCopyPitch();
+            }}
             className={cn(
               'h-8 gap-1.5 px-3 text-xs',
               copied &&
@@ -799,14 +868,28 @@ function ModelConsumerCard({
           </Button>
         </div>
 
-        {model.relatedItemId !== null && (
+        {model.relatedItemId !== null ? (
           <Link
             to={`/items/${model.relatedItemId}`}
+            state={itemLinkState}
+            onClick={(e) => e.stopPropagation()}
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <span>{t('models.action.deepDive')}</span>
             <ArrowRight className="size-3.5" />
           </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenDetail();
+            }}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span>{t('models.action.viewDetails')}</span>
+            <ArrowRight className="size-3.5" />
+          </button>
         )}
       </div>
     </article>
@@ -816,17 +899,148 @@ function ModelConsumerCard({
 function ModelsComparisonTable({
   models,
   locale,
+  itemLinkState,
+  onOpenDetail,
 }: {
   models: ConsumerModelCard[];
   locale: Locale;
+  itemLinkState: ItemNavigationState;
+  onOpenDetail: (model: ConsumerModelCard) => void;
 }) {
   const { t } = useI18n();
   const isZh = locale === 'zh-CN';
 
   return (
     <Card className="overflow-hidden rounded-2xl p-0 shadow-xs" data-testid="models-comparison-table">
-      <div className="fathom-scroll w-full overflow-x-auto">
-        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+      {/* Mobile (< md): Clean Stacked Compact List Rows with 0px Horizontal Overflow */}
+      <div className="divide-y divide-border/70 md:hidden" data-testid="models-mobile-list">
+        {models.map((model) => {
+          const tagline = isZh ? model.taglineZh : model.taglineEn;
+          const bestFor = isZh ? model.bestForZh : model.bestForEn;
+          const priceSummary = isZh ? model.priceSummaryZh : model.priceSummaryEn;
+          const pricingBadge = getPricingBadgeMeta(model.pricingTier);
+
+          return (
+            <div
+              key={model.slug}
+              data-model-slug={model.slug}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if (window.getSelection()?.toString()) return;
+                onOpenDetail(model);
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenDetail(model);
+                }
+              }}
+              className="group cursor-pointer space-y-2.5 px-3.5 py-3.5 transition-colors hover:bg-muted/45 active:bg-muted/60 outline-none focus-visible:bg-muted/50"
+            >
+              {/* Row 1: Logo + Name + Vendor/Date + Compact Access Pill */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <ModelVendorLogo
+                    slug={model.slug}
+                    vendor={model.vendor}
+                    fallbackBadge={model.vendorBadge}
+                    size="sm"
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[14px] font-semibold leading-snug text-foreground transition-colors group-hover:text-emerald-700 group-hover:underline group-hover:underline-offset-2 dark:group-hover:text-emerald-400">
+                        {model.name}
+                      </span>
+                      {model.isNew && (
+                        <span className="inline-flex h-4 items-center rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-1.5 text-[10px] font-semibold leading-none text-blue-700 dark:border-blue-400/25 dark:bg-blue-400/12 dark:text-blue-300">
+                          {t('models.badge.newShort')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {model.vendor} · {formatReleasedMonth(model.releasedAt, locale)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  <span
+                    className={cn(
+                      'inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium leading-none',
+                      model.accessType === 'direct_cn'
+                        ? 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300'
+                        : 'border-amber-500/25 bg-amber-500/[0.08] text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-300',
+                    )}
+                  >
+                    {model.accessType === 'direct_cn'
+                      ? t('models.badge.directCn')
+                      : t('models.badge.overseas')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Row 2: Plain-language Hook & Use Case */}
+              <div className="space-y-1">
+                <p className="text-[13px] font-medium leading-snug text-foreground">{tagline}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                    {t('models.section.bestForLabel')}
+                  </span>
+                  {bestFor}
+                </p>
+              </div>
+
+              {/* Row 3: Pricing + Quick Entry */}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-[10px] font-medium leading-none',
+                      pricingBadge.className,
+                    )}
+                  >
+                    {t(pricingBadge.labelKey)}
+                  </span>
+                  <span className="truncate text-[11px] font-medium text-muted-foreground">
+                    {priceSummary}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <a
+                    href={model.officialUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className={cn(
+                      buttonVariants({ variant: 'outline', size: 'xs' }),
+                      'h-7 gap-1 px-2 text-[11px]',
+                    )}
+                  >
+                    <span>{t('models.action.openOfficialShort')}</span>
+                    <ExternalLink className="size-3" />
+                  </a>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground">
+                    <span>
+                      {model.relatedItemId !== null
+                        ? t('models.action.deepDive')
+                        : t('models.action.viewDetails')}
+                    </span>
+                    <ArrowRight className="size-3" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop / Tablet (md+): Full Interactive Comparison Table */}
+      <div className="fathom-scroll hidden w-full overflow-x-auto md:block">
+        <table className="w-full min-w-[740px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-border bg-muted/45 text-[11px] font-semibold text-muted-foreground">
               <th className="px-4 py-3 font-semibold">{t('models.table.model')}</th>
@@ -846,7 +1060,20 @@ function ModelsComparisonTable({
               return (
                 <tr
                   key={model.slug}
-                  className="align-top transition-colors hover:bg-muted/25"
+                  data-model-slug={model.slug}
+                  tabIndex={0}
+                  onClick={() => {
+                    if (window.getSelection()?.toString()) return;
+                    onOpenDetail(model);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onOpenDetail(model);
+                    }
+                  }}
+                  className="group cursor-pointer align-top transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none"
                 >
                   {/* Column 1: Model */}
                   <td className="w-[210px] px-4 py-3.5">
@@ -860,7 +1087,9 @@ function ModelsComparisonTable({
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-foreground">{model.name}</span>
+                          <span className="font-semibold text-foreground transition-colors group-hover:text-emerald-700 group-hover:underline group-hover:underline-offset-2 dark:group-hover:text-emerald-400">
+                            {model.name}
+                          </span>
                           {model.isNew && (
                             <span className="inline-flex h-4 items-center rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-1.5 text-[10px] font-semibold leading-none text-blue-700 dark:border-blue-400/25 dark:bg-blue-400/12 dark:text-blue-300">
                               {t('models.badge.newShort')}
@@ -878,7 +1107,9 @@ function ModelsComparisonTable({
                   <td className="max-w-[280px] px-4 py-3.5">
                     <p className="font-medium leading-relaxed text-foreground">{tagline}</p>
                     <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                      {t('models.section.bestForLabel')}
+                      <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                        {t('models.section.bestForLabel')}
+                      </span>
                       {bestFor}
                     </p>
                   </td>
@@ -932,6 +1163,7 @@ function ModelsComparisonTable({
                         href={model.officialUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
                         className={cn(
                           buttonVariants({ variant: 'outline', size: 'xs' }),
                           'h-7 gap-1 px-2.5 text-xs',
@@ -940,14 +1172,21 @@ function ModelsComparisonTable({
                         <span>{t('models.action.openOfficialShort')}</span>
                         <ExternalLink className="size-3" />
                       </a>
-                      {model.relatedItemId !== null && (
+                      {model.relatedItemId !== null ? (
                         <Link
                           to={`/items/${model.relatedItemId}`}
+                          state={itemLinkState}
+                          onClick={(e) => e.stopPropagation()}
                           className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                         >
                           <span>{t('models.action.deepDive')}</span>
                           <ArrowRight className="size-3" />
                         </Link>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground transition-colors group-hover:text-foreground">
+                          <span>{t('models.action.viewDetails')}</span>
+                          <ArrowRight className="size-3" />
+                        </span>
                       )}
                     </div>
                   </td>
@@ -958,6 +1197,202 @@ function ModelsComparisonTable({
         </table>
       </div>
     </Card>
+  );
+}
+
+function ModelDetailDialog({
+  model,
+  locale,
+  copied,
+  onCopyPitch,
+  onClose,
+}: {
+  model: ConsumerModelCard;
+  locale: Locale;
+  copied: boolean;
+  onCopyPitch: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const isZh = locale === 'zh-CN';
+  const tagline = isZh ? model.taglineZh : model.taglineEn;
+  const whatItDoes = isZh ? model.whatItDoesZh : model.whatItDoesEn;
+  const highlights = isZh ? model.highlightsZh : model.highlightsEn;
+  const howToUse = isZh ? model.howToUseZh : model.howToUseEn;
+  const priceSummary = isZh ? model.priceSummaryZh : model.priceSummaryEn;
+  const priceDetail = isZh ? model.priceDetailZh : model.priceDetailEn;
+  const bestFor = isZh ? model.bestForZh : model.bestForEn;
+  const releasedLabel = formatReleasedMonth(model.releasedAt, locale);
+  const pricingBadge = getPricingBadgeMeta(model.pricingTier);
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        className="fathom-scroll max-h-[85vh] max-w-xl gap-4 overflow-y-auto rounded-2xl p-5 sm:p-6"
+        closeLabel={t('models.dialog.closeLabel')}
+        data-testid="model-detail-dialog"
+      >
+        <DialogHeader className="space-y-3 pr-7 text-left">
+          <div className="flex items-start gap-3">
+            <ModelVendorLogo
+              slug={model.slug}
+              vendor={model.vendor}
+              fallbackBadge={model.vendorBadge}
+              size="md"
+            />
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="text-lg font-bold leading-snug tracking-tight text-foreground">
+                {model.name}
+              </DialogTitle>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {model.vendor} · {releasedLabel}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {model.isNew && (
+                  <span className="inline-flex h-5 items-center rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-2 text-[11px] font-medium leading-none text-blue-700 dark:border-blue-400/25 dark:bg-blue-400/12 dark:text-blue-300">
+                    {t('models.badge.new')}
+                  </span>
+                )}
+                <span
+                  className={cn(
+                    'inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-medium leading-none',
+                    model.accessType === 'direct_cn'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300'
+                      : 'border-amber-500/25 bg-amber-500/[0.08] text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-300',
+                  )}
+                >
+                  {model.accessType === 'direct_cn'
+                    ? t('models.badge.directCn')
+                    : t('models.badge.overseas')}
+                </span>
+                <span
+                  className={cn(
+                    'inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-medium leading-none',
+                    pricingBadge.className,
+                  )}
+                >
+                  {t(pricingBadge.labelKey)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <DialogDescription className="text-sm font-medium leading-relaxed text-foreground">
+            {tagline}
+          </DialogDescription>
+        </DialogHeader>
+
+        {/* Flagship Prominent "What You Can Use It For" Callout */}
+        <div
+          data-testid="model-dialog-use-case"
+          className="rounded-xl border border-emerald-200/80 border-l-4 border-l-emerald-500 bg-emerald-50/60 p-4 sm:p-5 dark:border-emerald-800/50 dark:border-l-emerald-400 dark:bg-emerald-950/25"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-tight text-emerald-800 dark:text-emerald-300">
+            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
+              <Lightbulb className="size-3.5" aria-hidden="true" />
+            </span>
+            <span>{t('models.section.bestForTitle')}</span>
+          </div>
+          <p className="mt-2.5 text-[15px] font-medium leading-relaxed text-foreground sm:text-base">
+            {bestFor}
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-foreground/85">{whatItDoes}</p>
+        </div>
+
+        {/* Highlights */}
+        {highlights.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-muted-foreground">
+              {t('models.section.highlights')}
+            </div>
+            <ul className="space-y-1.5">
+              {highlights.map((point, index) => (
+                <li
+                  key={index}
+                  className="flex items-start gap-2.5 text-[13px] leading-relaxed text-foreground/90"
+                >
+                  <span className="mt-[7px] size-1.5 shrink-0 rounded-full bg-emerald-500/80 dark:bg-emerald-400/80" />
+                  <span className="min-w-0 flex-1">{point}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* How to Use + Pricing */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col justify-between rounded-xl border border-border/70 bg-muted/35 p-3.5 dark:bg-zinc-900/55">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-muted-foreground">
+                {t('models.section.howToUse')}
+              </div>
+              <p className="text-[13px] leading-relaxed text-foreground/90">{howToUse}</p>
+            </div>
+            {model.platforms.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1">
+                {model.platforms.map((platform) => {
+                  const key = getPlatformLabelKey(platform);
+                  return (
+                    <span
+                      key={platform}
+                      className="inline-flex h-5 items-center rounded-md border border-border/70 bg-background/85 px-2 text-[11px] font-medium text-muted-foreground dark:bg-zinc-800/85"
+                    >
+                      {key ? t(key) : platform}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-border/70 bg-muted/35 p-3.5 dark:bg-zinc-900/55">
+            <div className="text-xs font-semibold text-muted-foreground">
+              {t('models.section.pricing')}
+            </div>
+            <p className="mt-1.5 text-sm font-semibold leading-snug text-foreground">
+              {priceSummary}
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{priceDetail}</p>
+          </div>
+        </div>
+
+        <DialogFooter className="border-t border-border/70 pt-3.5 sm:justify-between">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onCopyPitch}
+            className={cn(
+              'gap-1.5',
+              copied &&
+                'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-700 dark:text-emerald-400',
+            )}
+          >
+            {copied ? (
+              <Check className="size-3.5" />
+            ) : (
+              <Copy className="size-3.5 text-muted-foreground" />
+            )}
+            <span>{copied ? t('common.copied') : t('models.action.copyPitch')}</span>
+          </Button>
+
+          <a
+            href={model.officialUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'gap-1.5')}
+          >
+            <span>{t('models.action.openOfficial')}</span>
+            <ExternalLink className="size-3.5" />
+          </a>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

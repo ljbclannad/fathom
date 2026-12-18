@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownWideNarrow,
@@ -33,6 +33,7 @@ import {
 } from '../lib/packs';
 import { useReadState } from '../lib/readState';
 import { buildCuratedRssUrl, localeToRssLang, normalizeRssQuery } from '../lib/rss';
+import { buildItemLinkState, type ItemNavigationState } from '../lib/navigation';
 import { usePageMeta } from '../lib/usePageMeta';
 import {
   extractDisplayDomain,
@@ -187,7 +188,12 @@ const RISKS = ['low', 'medium', 'high'] as const;
 
 export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
+  const itemLinkState = useMemo(
+    () => buildItemLinkState(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, loginModalOpen } = useAuth();
   const { locale, t } = useI18n();
   usePageMeta({
@@ -690,7 +696,7 @@ export function RadarFeedPage() {
         }
         e.preventDefault();
         markItemRead(activeItem.id, true);
-        navigate(`/items/${activeItem.id}`);
+        navigate(`/items/${activeItem.id}`, { state: itemLinkState });
         return;
       }
 
@@ -728,6 +734,7 @@ export function RadarFeedPage() {
     isItemRead,
     markItemRead,
     navigate,
+    itemLinkState,
     isAuthenticated,
     requireAuth,
     toggleNoteMutation,
@@ -1504,26 +1511,79 @@ export function RadarFeedPage() {
         </div>
       )}
 
-      {/* Super-slim Dismissible Newbie Quick Guide Bar (hidden on mobile < sm to maximize first-screen cards) */}
+      {/* Super-slim Dismissible Newbie Quick Guide Bar (Desktop md+ & Mobile < md) */}
       {!guideDismissed && (
-        <div className="hidden items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[12px] text-muted-foreground sm:flex sm:px-4">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Sparkles
-              className="size-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
-              aria-hidden="true"
-            />
-            <span className="min-w-0 leading-snug sm:truncate">{t('feed.newbieGuide')}</span>
-          </div>
-          <button
-            type="button"
-            onClick={dismissGuide}
-            aria-label={t('feed.newbieGuideDismissAria')}
-            title={t('feed.newbieGuideDismissAria')}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        <>
+          <div
+            data-testid="desktop-guide-bar"
+            className="hidden items-center justify-between gap-2.5 border-b border-border/70 bg-muted/35 px-3 py-1.5 text-[12px] text-muted-foreground md:flex md:px-4"
           >
-            <X className="size-3.5" />
-          </button>
-        </div>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Sparkles
+                className="size-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 truncate leading-snug">{t('feed.newbieGuide')}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Link
+                to="/models"
+                data-testid="desktop-guide-models-cta"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-background px-2.5 text-[11.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-foreground/25 hover:bg-accent"
+              >
+                <span>{t('feed.guideModelsCta')}</span>
+              </Link>
+              <button
+                type="button"
+                onClick={dismissGuide}
+                aria-label={t('feed.newbieGuideDismissAria')}
+                title={t('feed.newbieGuideDismissAria')}
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Dismissible Mobile Notice Card (< md) */}
+          <div
+            data-testid="mobile-models-guide-bar"
+            className="flex items-center justify-between gap-2.5 border-b border-border/70 bg-muted/35 px-3 py-2 md:hidden"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+                <span className="truncate text-xs font-semibold leading-snug text-foreground">
+                  {t('feed.mobileModelsTitle')}
+                </span>
+              </div>
+              <p className="mt-0.5 truncate pl-3 text-[11px] leading-snug text-muted-foreground">
+                {t('feed.mobileModelsSub')}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Link
+                to="/models"
+                data-testid="mobile-guide-models-cta"
+                className="inline-flex h-7 shrink-0 items-center rounded-full border border-border bg-background px-2.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+              >
+                {t('feed.mobileModelsCta')}
+              </Link>
+              <button
+                type="button"
+                onClick={dismissGuide}
+                aria-label={t('feed.newbieGuideDismissAria')}
+                title={t('feed.newbieGuideDismissAria')}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
@@ -1817,6 +1877,7 @@ export function RadarFeedPage() {
                   <div key={primary.id}>
                     <SplitListRow
                       item={primary}
+                      itemLinkState={itemLinkState}
                       olderReleasesCount={olderReleases.length}
                       releasesExpanded={expanded}
                       onToggleReleases={() => toggleExpandedReleases(primary.id)}
@@ -1834,13 +1895,13 @@ export function RadarFeedPage() {
                         }
                         markItemRead(primary.id, true);
                         if (window.innerWidth < 1280) {
-                          navigate(`/items/${primary.id}`);
+                          navigate(`/items/${primary.id}`, { state: itemLinkState });
                         }
                       }}
                       onMarkRead={() => markItemRead(primary.id, true)}
                       onDoubleClick={() => {
                         markItemRead(primary.id, true);
-                        navigate(`/items/${primary.id}`);
+                        navigate(`/items/${primary.id}`, { state: itemLinkState });
                       }}
                       setRef={(el) => registerItemRef(primary.id, el)}
                     />
@@ -1855,18 +1916,19 @@ export function RadarFeedPage() {
                       <FoldedReleasesDrawer
                         releases={olderReleases}
                         mode="split"
+                        itemLinkState={itemLinkState}
                         selectedItemId={selectedItem?.id ?? null}
                         onSelectSplitRelease={(older) => {
                           setSelectedIndex(idx);
                           setPreviewOverrideId(older.id);
                           markItemRead(older.id, true);
                           if (window.innerWidth < 1280) {
-                            navigate(`/items/${older.id}`);
+                            navigate(`/items/${older.id}`, { state: itemLinkState });
                           }
                         }}
                         onOpenRelease={(older) => {
                           markItemRead(older.id, true);
-                          navigate(`/items/${older.id}`);
+                          navigate(`/items/${older.id}`, { state: itemLinkState });
                         }}
                       />
                     )}
@@ -1959,6 +2021,7 @@ export function RadarFeedPage() {
                   <div key={primary.id}>
                     <CompactSignalRow
                       item={primary}
+                      itemLinkState={itemLinkState}
                       olderReleasesCount={olderReleases.length}
                       releasesExpanded={expanded}
                       onToggleReleases={() => toggleExpandedReleases(primary.id)}
@@ -1968,8 +2031,10 @@ export function RadarFeedPage() {
                       isRead={isItemRead(primary)}
                       selected={idx === selectedIndex}
                       onSelect={() => {
+                        if (window.getSelection()?.toString()) return;
                         setSelectedIndex(idx);
                         markItemRead(primary.id, true);
+                        navigate(`/items/${primary.id}`, { state: itemLinkState });
                       }}
                       onMarkRead={() => markItemRead(primary.id, true)}
                       setRef={(el) => registerItemRef(primary.id, el)}
@@ -1982,7 +2047,11 @@ export function RadarFeedPage() {
                       </div>
                     )}
                     {expanded && olderReleases.length > 0 && (
-                      <FoldedReleasesDrawer releases={olderReleases} mode="compact" />
+                      <FoldedReleasesDrawer
+                        releases={olderReleases}
+                        mode="compact"
+                        itemLinkState={itemLinkState}
+                      />
                     )}
                   </div>
                 );
@@ -2001,6 +2070,7 @@ export function RadarFeedPage() {
                   <CardSignalRow
                     key={primary.id}
                     item={primary}
+                    itemLinkState={itemLinkState}
                     olderReleases={olderReleases}
                     releasesExpanded={expanded}
                     onToggleReleases={() => toggleExpandedReleases(primary.id)}
@@ -2010,8 +2080,10 @@ export function RadarFeedPage() {
                     isRead={isItemRead(primary)}
                     selected={idx === selectedIndex}
                     onSelect={() => {
+                      if (window.getSelection()?.toString()) return;
                       setSelectedIndex(idx);
                       markItemRead(primary.id, true);
+                      navigate(`/items/${primary.id}`, { state: itemLinkState });
                     }}
                     onMarkRead={() => markItemRead(primary.id, true)}
                     setRef={(el) => registerItemRef(primary.id, el)}
@@ -2117,12 +2189,14 @@ function MoreReleasesQuietButton({
 function FoldedReleasesDrawer({
   releases,
   mode,
+  itemLinkState,
   selectedItemId,
   onSelectSplitRelease,
   onOpenRelease,
 }: {
   releases: ItemCard[];
   mode: 'split' | 'cards' | 'compact';
+  itemLinkState: ItemNavigationState;
   selectedItemId?: number | null;
   onSelectSplitRelease?: (item: ItemCard) => void;
   onOpenRelease?: (item: ItemCard) => void;
@@ -2191,6 +2265,7 @@ function FoldedReleasesDrawer({
           <Link
             key={rel.id}
             to={`/items/${rel.id}`}
+            state={itemLinkState}
             onClick={(e) => e.stopPropagation()}
             className="flex items-center gap-2.5 px-3 py-2 text-xs transition-colors hover:bg-accent/50"
           >
@@ -2221,6 +2296,7 @@ function FoldedReleasesDrawer({
 
 function SplitListRow({
   item,
+  itemLinkState,
   olderReleasesCount,
   releasesExpanded,
   onToggleReleases,
@@ -2236,6 +2312,7 @@ function SplitListRow({
   setRef,
 }: {
   item: ItemCard;
+  itemLinkState: ItemNavigationState;
   olderReleasesCount: number;
   releasesExpanded: boolean;
   onToggleReleases: () => void;
@@ -2335,14 +2412,22 @@ function SplitListRow({
         </div>
       </div>
 
-      {/* Headline */}
-      <h3
-        className={cn(
-          'mt-2.5 line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors',
-          isDimmed ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
-        )}
-      >
-        {localizedTitle}
+      {/* Headline (direct link to detail; clicking elsewhere on card selects into preview) */}
+      <h3 className="mt-2.5">
+        <Link
+          to={`/items/${item.id}`}
+          state={itemLinkState}
+          onClick={(e) => {
+            e.stopPropagation();
+            onMarkRead();
+          }}
+          className={cn(
+            'line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors hover:text-emerald-700 hover:underline hover:underline-offset-2 dark:hover:text-emerald-400',
+            isDimmed ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
+          )}
+        >
+          {localizedTitle}
+        </Link>
       </h3>
 
       {/* Summary Body */}
@@ -2391,6 +2476,7 @@ function SplitListRow({
           <>
             <Link
               to={`/items/${item.id}`}
+              state={itemLinkState}
               onClick={(e) => {
                 e.stopPropagation();
                 onMarkRead();
@@ -2402,6 +2488,7 @@ function SplitListRow({
             </Link>
             <Link
               to={`/items/${item.id}`}
+              state={itemLinkState}
               onClick={(e) => {
                 e.stopPropagation();
                 onMarkRead();
@@ -2414,6 +2501,7 @@ function SplitListRow({
         ) : (
           <Link
             to={`/items/${item.id}`}
+            state={itemLinkState}
             onClick={(e) => {
               e.stopPropagation();
               onMarkRead();
@@ -2430,6 +2518,7 @@ function SplitListRow({
 
 function CardSignalRow({
   item,
+  itemLinkState,
   olderReleases,
   releasesExpanded,
   onToggleReleases,
@@ -2445,6 +2534,7 @@ function CardSignalRow({
   onToggleRead,
 }: {
   item: ItemCard;
+  itemLinkState: ItemNavigationState;
   olderReleases: ItemCard[];
   releasesExpanded: boolean;
   onToggleReleases: () => void;
@@ -2483,7 +2573,7 @@ function CardSignalRow({
       data-read={isRead ? 'true' : 'false'}
       onClick={onSelect}
       className={cn(
-        'relative flex h-full flex-col gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-[opacity,background-color,border-color] duration-200',
+        'group relative flex h-full cursor-pointer flex-col gap-0 overflow-hidden rounded-xl border px-4 py-3.5 shadow-none transition-[opacity,background-color,border-color] duration-200',
         selected
           ? 'border-foreground/20 bg-zinc-100/85 ring-1 ring-foreground/10 shadow-xs dark:bg-zinc-800/85'
           : 'border-border/70 bg-card hover:border-border hover:bg-accent/25 dark:border-zinc-800/90 dark:hover:border-zinc-700',
@@ -2539,9 +2629,13 @@ function CardSignalRow({
         <h3 className="mt-2.5">
           <Link
             to={`/items/${item.id}`}
-            onClick={() => onMarkRead()}
+            state={itemLinkState}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkRead();
+            }}
             className={cn(
-              'fathom-link line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors',
+              'fathom-link line-clamp-2 text-[15px] leading-snug tracking-tight transition-colors group-hover:text-emerald-700 dark:group-hover:text-emerald-400',
               isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
             )}
           >
@@ -2641,6 +2735,7 @@ function CardSignalRow({
 
           <Link
             to={`/items/${item.id}`}
+            state={itemLinkState}
             onClick={(e) => {
               e.stopPropagation();
               onMarkRead();
@@ -2657,7 +2752,11 @@ function CardSignalRow({
       )}
 
       {releasesExpanded && olderReleases.length > 0 && (
-        <FoldedReleasesDrawer releases={olderReleases} mode="cards" />
+        <FoldedReleasesDrawer
+          releases={olderReleases}
+          mode="cards"
+          itemLinkState={itemLinkState}
+        />
       )}
     </Card>
   );
@@ -2665,6 +2764,7 @@ function CardSignalRow({
 
 function CompactSignalRow({
   item,
+  itemLinkState,
   olderReleasesCount,
   releasesExpanded,
   onToggleReleases,
@@ -2680,6 +2780,7 @@ function CompactSignalRow({
   onToggleRead,
 }: {
   item: ItemCard;
+  itemLinkState: ItemNavigationState;
   olderReleasesCount: number;
   releasesExpanded: boolean;
   onToggleReleases: () => void;
@@ -2714,7 +2815,7 @@ function CompactSignalRow({
       data-read={isRead ? 'true' : 'false'}
       onClick={onSelect}
       className={cn(
-        'group relative flex items-center gap-2.5 px-3.5 py-2.5 text-sm transition-[opacity,background-color,border-color] duration-200',
+        'group relative flex cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-sm transition-[opacity,background-color,border-color] duration-200',
         selected ? 'bg-accent/70' : 'hover:bg-muted/45',
         isRead && 'opacity-55 hover:opacity-95 bg-muted/20 dark:bg-zinc-900/40',
       )}
@@ -2738,9 +2839,13 @@ function CompactSignalRow({
         <div className="flex min-w-0 items-baseline gap-2">
           <Link
             to={`/items/${item.id}`}
-            onClick={() => onMarkRead()}
+            state={itemLinkState}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkRead();
+            }}
             className={cn(
-              'fathom-link truncate text-[13.5px] transition-colors',
+              'fathom-link truncate text-[13.5px] transition-colors group-hover:text-emerald-700 dark:group-hover:text-emerald-400',
               summary ? 'max-w-[55%] shrink-0 sm:max-w-[46%]' : 'min-w-0 flex-1',
               isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
             )}

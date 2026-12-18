@@ -1,6 +1,7 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight, ChevronDown, MessageSquare, Radio } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
+import { buildItemLinkState } from '../lib/navigation';
 import { formatCompactRelativeDate, formatDateTime, formatShortDate } from '../lib/packs';
 import { formatShortSourceName } from '../lib/signals';
 import { cn } from '../lib/utils';
@@ -178,6 +179,8 @@ export function ResonanceRelatedList({
   className?: string;
 }) {
   const { locale, t } = useI18n();
+  const location = useLocation();
+  const itemLinkState = buildItemLinkState(location.pathname, location.search);
   const relatedSignals = item.relatedSignals ?? [];
   if (relatedSignals.length === 0) return null;
 
@@ -272,6 +275,7 @@ export function ResonanceRelatedList({
                   </span>
                   <Link
                     to={`/items/${sig.id}`}
+                    state={itemLinkState}
                     onClick={(e) => e.stopPropagation()}
                     className="fathom-link min-w-0 flex-1 truncate text-xs font-medium text-foreground"
                     title={displayTitle}

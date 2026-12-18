@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -24,6 +24,7 @@ import {
   STARTER_PACKS,
 } from '../lib/packs';
 import { useReadState } from '../lib/readState';
+import { buildItemLinkState } from '../lib/navigation';
 import { usePageMeta } from '../lib/usePageMeta';
 import {
   buildWeeklyMarkdown,
@@ -431,6 +432,12 @@ function WeeklyRankCard({
   onShareCard: () => void;
 }) {
   const { locale, t } = useI18n();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const itemLinkState = useMemo(
+    () => buildItemLinkState(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
   const { isItemRead, markItemRead } = useReadState();
   const [relatedExpanded, setRelatedExpanded] = useState(false);
   const rankStr = String(rank).padStart(2, '0');
@@ -466,9 +473,13 @@ function WeeklyRankCard({
       <Card
         data-item-id={item.id}
         data-read={isRead ? 'true' : 'false'}
-        onClick={() => markItemRead(item.id, true)}
+        onClick={() => {
+          if (window.getSelection()?.toString()) return;
+          markItemRead(item.id, true);
+          navigate(`/items/${item.id}`, { state: itemLinkState });
+        }}
         className={cn(
-          'gap-0 p-4 shadow-xs transition-[opacity,background-color,border-color] duration-200 hover:border-foreground/20 sm:p-5',
+          'group cursor-pointer gap-0 p-4 shadow-xs transition-[opacity,background-color,border-color] duration-200 hover:border-foreground/25 sm:p-5',
           isRead && 'opacity-55 hover:opacity-95 bg-muted/20 dark:bg-zinc-900/40',
         )}
       >
@@ -532,9 +543,13 @@ function WeeklyRankCard({
             <div className="space-y-0.5">
               <Link
                 to={`/items/${item.id}`}
-                onClick={() => markItemRead(item.id, true)}
+                state={itemLinkState}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  markItemRead(item.id, true);
+                }}
                 className={cn(
-                  'block text-[15px] leading-snug tracking-tight transition-colors hover:text-emerald-700 dark:hover:text-emerald-400 sm:text-base',
+                  'block text-[15px] leading-snug tracking-tight transition-colors hover:text-emerald-700 hover:underline hover:underline-offset-2 group-hover:text-emerald-700 dark:hover:text-emerald-400 dark:group-hover:text-emerald-400 sm:text-base',
                   isRead ? 'font-medium text-muted-foreground' : 'font-semibold text-foreground',
                 )}
               >
@@ -632,6 +647,7 @@ function WeeklyRankCard({
 
                 <Link
                   to={`/items/${item.id}`}
+                  state={itemLinkState}
                   onClick={(e) => {
                     e.stopPropagation();
                     markItemRead(item.id, true);

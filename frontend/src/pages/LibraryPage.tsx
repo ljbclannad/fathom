@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Download, ExternalLink, Loader2, LogIn, Search } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
+import { buildItemLinkState } from '../lib/navigation';
 import { usePageMeta } from '../lib/usePageMeta';
 import { getPackLabel, getPackShortLabel, STARTER_PACKS } from '../lib/packs';
 import { getLocalizedSummary, getLocalizedTitle } from '../lib/signals';
@@ -32,6 +33,12 @@ const SELECT_CLASS =
 export function LibraryPage() {
   const { isAuthenticated, checking, openLoginModal } = useAuth();
   const { locale, t } = useI18n();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const itemLinkState = useMemo(
+    () => buildItemLinkState(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
   usePageMeta({
     title:
       locale === 'zh-CN'
@@ -207,7 +214,11 @@ export function LibraryPage() {
           {items.map((item) => (
             <Card
               key={item.id}
-              className="gap-0 p-5 shadow-xs transition-colors hover:border-foreground/25"
+              onClick={() => {
+                if (window.getSelection()?.toString()) return;
+                navigate(`/items/${item.id}`, { state: itemLinkState });
+              }}
+              className="group cursor-pointer gap-0 p-5 shadow-xs transition-colors hover:border-foreground/25"
             >
               <div className="flex items-start gap-4">
                 <ScoreDial score={item.analysis?.score} />
@@ -230,7 +241,9 @@ export function LibraryPage() {
                   <div className="flex items-start justify-between gap-3">
                     <Link
                       to={`/items/${item.id}`}
-                      className="fathom-link text-base font-semibold leading-snug tracking-tight text-foreground"
+                      state={itemLinkState}
+                      onClick={(e) => e.stopPropagation()}
+                      className="fathom-link text-base font-semibold leading-snug tracking-tight text-foreground group-hover:text-emerald-700 dark:group-hover:text-emerald-400"
                     >
                       {getLocalizedTitle(item, locale)}
                     </Link>
@@ -238,6 +251,7 @@ export function LibraryPage() {
                       href={item.canonicalUrl}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
                       className={cn(
                         buttonVariants({ variant: 'outline', size: 'icon-sm' }),
                         'size-7 shrink-0 text-muted-foreground hover:text-foreground',
