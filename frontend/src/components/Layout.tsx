@@ -287,7 +287,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/50"
           title="Fathom"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-zinc-900 to-zinc-800 text-white shadow-xs ring-1 ring-black/10 dark:from-zinc-100 dark:to-zinc-200 dark:text-zinc-950 dark:ring-white/15">
             <FathomMark className="h-[18px] w-[18px]" />
           </span>
           {!collapsed && (

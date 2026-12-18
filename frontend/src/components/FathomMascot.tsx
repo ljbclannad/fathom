@@ -30,7 +30,7 @@ export function FathomMascot({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center select-none bg-transparent dark:bg-[#f5f5f4] dark:ring-1 dark:ring-white/15 dark:shadow-[0_12px_28px_-14px_rgba(0,0,0,0.75)] ${SIZE_CLASSES[size]} ${className}`.trim()}
+      className={`inline-flex shrink-0 items-center justify-center select-none bg-gradient-to-br from-white via-sky-50/75 to-blue-50/80 ring-1 ring-slate-200/85 shadow-xs dark:from-zinc-100 dark:via-sky-50 dark:to-blue-100/90 dark:ring-white/20 dark:shadow-[0_12px_28px_-14px_rgba(0,0,0,0.75)] ${SIZE_CLASSES[size]} ${className}`.trim()}
     >
       <img
         src={src}
