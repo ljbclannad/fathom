@@ -148,7 +148,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         urlset: { url: Array<{ loc: string; lastmod?: string; changefreq: string; priority: string }> };
       };
       const urls = parsed.urlset.url;
-      expect(urls).toHaveLength(6); // 4 core routes + 2 unique items
+      expect(urls).toHaveLength(7); // 5 core routes + 2 unique items
 
       expect(urls[0].changefreq).toBe('hourly');
       expect(urls[0].priority).toBe('1.0');
@@ -159,21 +159,26 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(urls[1].priority).toBe('0.9');
       expect(urls[1].lastmod).toBe('2026-12-15T08:00:00.000Z');
 
-      expect(urls[2].loc).toContain('/digest');
-      expect(urls[2].changefreq).toBe('daily');
-      expect(urls[2].priority).toBe('0.8');
+      expect(urls[2].loc).toContain('/models');
+      expect(urls[2].changefreq).toBe('weekly');
+      expect(urls[2].priority).toBe('0.9');
+      expect(urls[2].lastmod).toBe('2026-12-18T00:00:00.000Z');
 
-      expect(urls[3].loc).toContain('/sources');
-      expect(urls[3].changefreq).toBe('weekly');
-      expect(urls[3].priority).toBe('0.6');
-      expect(urls[3].lastmod).toBeUndefined();
+      expect(urls[3].loc).toContain('/digest');
+      expect(urls[3].changefreq).toBe('daily');
+      expect(urls[3].priority).toBe('0.8');
 
-      expect(urls[4].loc).toContain('/items/736');
-      expect(urls[4].priority).toBe('0.8');
+      expect(urls[4].loc).toContain('/sources');
       expect(urls[4].changefreq).toBe('weekly');
+      expect(urls[4].priority).toBe('0.6');
+      expect(urls[4].lastmod).toBeUndefined();
 
-      expect(urls[5].loc).toContain('/items/735');
-      expect(urls[5].priority).toBe('0.7');
+      expect(urls[5].loc).toContain('/items/736');
+      expect(urls[5].priority).toBe('0.8');
+      expect(urls[5].changefreq).toBe('weekly');
+
+      expect(urls[6].loc).toContain('/items/735');
+      expect(urls[6].priority).toBe('0.7');
     });
 
     it('queries non-skip items with score >= 60 up to 500 and serves edge-cached GET /sitemap.xml', async () => {
@@ -220,6 +225,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const xml = await res1.text();
       expect(xml).toContain('<loc>https://radar.manbangbang.com/</loc>');
       expect(xml).toContain('<loc>https://radar.manbangbang.com/weekly</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/models</loc>');
       expect(xml).toContain('<loc>https://radar.manbangbang.com/items/801</loc>');
       expect(xml).toContain('<loc>https://radar.manbangbang.com/items/800</loc>');
       expect(query).toHaveBeenCalledTimes(1);
@@ -714,11 +720,13 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(md).toContain('## Core Pages');
       expect(md).toContain('- [Home Radar Feed (24h Top Signals)](https://radar.manbangbang.com/):');
       expect(md).toContain('- [Weekly Top 10 Must-Read](https://radar.manbangbang.com/weekly):');
+      expect(md).toContain('- [新模型速览 / New Models Quick Guide](https://radar.manbangbang.com/models):');
       expect(md).toContain('- [Daily Digest](https://radar.manbangbang.com/digest):');
       expect(md).toContain('- [Sources & OPML](https://radar.manbangbang.com/sources):');
       expect(md).toContain('## Machine-Readable Feeds & Discovery');
       expect(md).toContain('- [Curated RSS 2.0 Feed](https://radar.manbangbang.com/api/feed.xml):');
       expect(md).toContain('- [Dynamic XML Sitemap](https://radar.manbangbang.com/sitemap.xml):');
+      expect(md).toContain('- [Curated AI Models JSON API](https://radar.manbangbang.com/api/models):');
       expect(md).toContain('- [Weekly Top 10 JSON API](https://radar.manbangbang.com/api/digests/weekly):');
       expect(md).toContain('- [Public Signal Stream JSON API](https://radar.manbangbang.com/api/items?days=1&excludeSkip=true&limit=20):');
       expect(md).not.toContain('ljbclannad/fathom');

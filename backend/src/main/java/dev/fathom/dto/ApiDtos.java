@@ -201,6 +201,51 @@ public final class ApiDtos {
             List<ItemCardDto> items
     ) {}
 
+    public record ModelCategoryCountDto(
+            String code,
+            int count
+    ) {}
+
+    public record ModelCatalogItemDto(
+            String slug,
+            String name,
+            String vendor,
+            String vendorBadge,
+            String vendorColor,
+            String releasedAt,
+            boolean isNew,
+            String category,
+            List<String> categories,
+            String accessType,
+            boolean hasFreeTier,
+            String pricingTier,
+            String officialUrl,
+            List<String> platforms,
+            Long relatedItemId,
+            String taglineZh,
+            String taglineEn,
+            String whatItDoesZh,
+            String whatItDoesEn,
+            List<String> highlightsZh,
+            List<String> highlightsEn,
+            String howToUseZh,
+            String howToUseEn,
+            String priceSummaryZh,
+            String priceSummaryEn,
+            String priceDetailZh,
+            String priceDetailEn,
+            String bestForZh,
+            String bestForEn
+    ) {}
+
+    public record ModelCatalogResponseDto(
+            String updatedAt,
+            int total,
+            int newCount,
+            List<ModelCategoryCountDto> categories,
+            List<ModelCatalogItemDto> models
+    ) {}
+
     public record UpsertWebhookRequest(
             Long id,
             @NotBlank String name,

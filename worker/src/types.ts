@@ -344,6 +344,72 @@ export interface WeeklyTopResponse {
   items: ItemCard[];
 }
 
+export type ModelCategoryCode =
+  | 'chat'
+  | 'coding'
+  | 'image_video'
+  | 'voice_realtime'
+  | 'computer_use';
+
+export type ModelAccessType = 'direct_cn' | 'overseas';
+
+export type ModelPricingTier = 'free' | 'freemium' | 'paid';
+
+export type ModelPlatform = 'web' | 'mobile' | 'desktop' | 'api';
+
+export interface ModelCatalogItem {
+  slug: string;
+  name: string;
+  vendor: string;
+  vendorBadge: string;
+  vendorColor: string;
+  releasedAt: string;
+  isNew: boolean;
+  category: ModelCategoryCode;
+  categories: ModelCategoryCode[];
+  accessType: ModelAccessType;
+  hasFreeTier: boolean;
+  pricingTier: ModelPricingTier;
+  officialUrl: string;
+  platforms: ModelPlatform[];
+  relatedItemId: number | null;
+  taglineZh: string;
+  taglineEn: string;
+  whatItDoesZh: string;
+  whatItDoesEn: string;
+  highlightsZh: string[];
+  highlightsEn: string[];
+  howToUseZh: string;
+  howToUseEn: string;
+  priceSummaryZh: string;
+  priceSummaryEn: string;
+  priceDetailZh: string;
+  priceDetailEn: string;
+  bestForZh: string;
+  bestForEn: string;
+}
+
+export interface ModelCategoryCount {
+  code: ModelCategoryCode;
+  count: number;
+}
+
+export interface ModelCatalogQuery {
+  category?: string | null;
+  access?: string | null;
+  freeOnly?: string | boolean | null;
+  newOnly?: string | boolean | null;
+  q?: string | null;
+}
+
+export interface ModelCatalogResponse {
+  updatedAt: string;
+  total: number;
+  newCount: number;
+  categories: ModelCategoryCount[];
+  models: ModelCatalogItem[];
+}
+
 export type WebhookProvider = 'feishu' | 'generic' | 'slack' | 'discord';
 
 export interface WebhookItem {

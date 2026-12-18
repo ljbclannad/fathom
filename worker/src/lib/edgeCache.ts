@@ -80,13 +80,22 @@ export function resolveCachePolicy(
   if (path === '/api/digests' || path === '/api/digests/weekly') {
     return { maxAge: 60, sMaxAge: 300, swr: 600 };
   }
+  if (path === '/api/models') {
+    if (searchParams && searchParams.has('q')) {
+      const trimmedQ = (searchParams.get('q') ?? '').trim();
+      if (trimmedQ.length > MAX_CACHEABLE_SEARCH_QUERY_LENGTH) {
+        return null;
+      }
+    }
+    return { maxAge: 300, sMaxAge: 600, swr: 1200 };
+  }
   if (path === '/api/feed.xml') {
     return { maxAge: 300, sMaxAge: 300, swr: 600 };
   }
   if (path === '/sitemap.xml' || path === '/llms.txt') {
     return { maxAge: 600, sMaxAge: 3600, swr: 7200 };
   }
-  if (path === '/weekly') {
+  if (path === '/weekly' || path === '/models') {
     return { maxAge: 300, sMaxAge: 600, swr: 600 };
   }
 

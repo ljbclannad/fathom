@@ -10,7 +10,7 @@ routes = [
 directory = "../frontend/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/items/*", "/llms.txt", "/sitemap.xml", "/weekly"]
+run_worker_first = ["/api/*", "/items/*", "/llms.txt", "/sitemap.xml", "/weekly", "/models"]
 
 [triggers]
 crons = ["*/15 * * * *"]

@@ -1,5 +1,6 @@
+import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
 import { toIsoOrNull, type SqlClient } from './db';
-import type { ItemCard, WeeklyTopResponse } from './types';
+import type { ItemCard, ModelCatalogResponse, WeeklyTopResponse } from './types';
 
 export const DEFAULT_PUBLIC_BASE_URL = 'https://radar.manbangbang.com';
 export const SITEMAP_MAX_ITEMS = 500;
@@ -261,6 +262,12 @@ export function buildSitemapXml(
       loc: `${cleanBase}/weekly`,
       lastmod: newestIso,
       changefreq: 'daily',
+      priority: '0.9',
+    }),
+    renderUrlEntry({
+      loc: `${cleanBase}/models`,
+      lastmod: `${MODEL_CATALOG_UPDATED_AT}T00:00:00.000Z`,
+      changefreq: 'weekly',
       priority: '0.9',
     }),
     renderUrlEntry({
@@ -563,6 +570,106 @@ export function injectWeeklySeoHtml(
   return result;
 }
 
+// --- /models SEO Injection (Meta + ItemList JSON-LD + Semantic Pre-Render) ---
+
+export function buildModelsJsonLd(
+  catalog: ModelCatalogResponse,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL,
+  description?: string
+): Record<string, unknown> {
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const modelsUrl = `${cleanBase}/models`;
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: '新模型速览 — 2026 主流 AI 模型大白话指南',
+    ...(description ? { description } : {}),
+    url: modelsUrl,
+    numberOfItems: catalog.models.length,
+    itemListElement: catalog.models.map((model, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: `${model.name}（${model.vendor}）— ${model.taglineZh}`,
+      url: isSafeHttpUrl(model.officialUrl) ? model.officialUrl : modelsUrl,
+    })),
+  };
+}
+
+export function buildModelsSemanticHtml(
+  catalog: ModelCatalogResponse,
+  description: string
+): string {
+  const headerParts = [
+    '<a href="/">Fathom AI 信号雷达</a>',
+    `共收录 ${catalog.models.length} 款主流与新发模型`,
+    `更新于 ${escapeHtml(catalog.updatedAt)}`,
+  ];
+
+  const listItems = catalog.models
+    .map((model) => {
+      const accessLabel = model.accessType === 'direct_cn' ? '国内直连' : '需海外网络';
+      const newBadge = model.isNew ? '【新发布】' : '';
+      const officialLink = isSafeHttpUrl(model.officialUrl)
+        ? ` · <a href="${escapeHtml(model.officialUrl)}" rel="noopener noreferrer">官网入口</a>`
+        : '';
+      return [
+        `    <li>`,
+        `      <h2>${escapeHtml(`${newBadge}${model.name}（${model.vendor}）`)}</h2>`,
+        `      <p>${escapeHtml(`${accessLabel} · ${model.priceSummaryZh} · ${model.taglineZh}`)}</p>`,
+        `      <p>${escapeHtml(model.whatItDoesZh)}</p>`,
+        `      <p>怎么用：${escapeHtml(model.howToUseZh)}${officialLink}</p>`,
+        `    </li>`,
+      ].join('\n');
+    })
+    .join('\n');
+
+  const blocks = [
+    `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">`,
+    `  <p>${headerParts.join(' · ')}</p>`,
+    `  <h1>新模型速览 — 主流 AI 模型大白话指南</h1>`,
+    `  <p>${escapeHtml(description)}</p>`,
+    listItems ? `  <ol>\n${listItems}\n  </ol>` : '',
+    `  <p><a href="/">返回实时信号雷达</a> · <a href="/weekly">本周必读 Top 10</a> · <a href="/digest">每日简报</a></p>`,
+    `</main>`,
+  ].filter(Boolean);
+
+  return blocks.join('\n');
+}
+
+export function injectModelsSeoHtml(
+  html: string,
+  catalog: ModelCatalogResponse | null,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): string {
+  if (!catalog) {
+    return html;
+  }
+
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const canonicalUrl = `${cleanBase}/models`;
+  const title = '新模型速览（2026）— 主流 AI 模型能做什么、怎么用、什么价格 · Fathom';
+  const description = truncateDescription(
+    `一页看懂最新和最常用的 ${catalog.models.length} 款 AI 模型：能做什么、国内能不能直接用、怎么上手、免费还是付费，零术语大白话速查指南。`,
+    150
+  );
+
+  let result = replaceHeadMetaTags(html, {
+    title,
+    description,
+    canonicalUrl,
+    ogType: 'website',
+  });
+
+  const jsonLd = buildModelsJsonLd(catalog, cleanBase, description);
+  result = injectJsonLdIntoHead(result, jsonLd);
+
+  const semanticHtml = buildModelsSemanticHtml(catalog, description);
+  result = injectSemanticRootHtml(result, semanticHtml);
+
+  return result;
+}
+
 // --- Dynamic /llms.txt (llmstxt.org) ---
 
 const LLMS_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
@@ -649,12 +756,14 @@ export function buildLlmsTxt(
     '## Core Pages',
     `- [Home Radar Feed (24h Top Signals)](${cleanBase}/): Highest-scored AI engineering, coding agent, MCP, and open-source signals from the last 24 hours.`,
     `- [Weekly Top 10 Must-Read](${cleanBase}/weekly): Deduplicated top 10 highest-impact signals of the past 7 days with one-click Markdown & poster sharing.`,
+    `- [新模型速览 / New Models Quick Guide](${cleanBase}/models): Plain-language consumer guide to new and mainstream AI models — what each model does, how to access it, and pricing.`,
     `- [Daily Digest](${cleanBase}/digest): Automated daily bilingual synthesis of top verified signals.`,
     `- [Sources & OPML](${cleanBase}/sources): Directory of tracked sources (with OPML export).`,
     '',
     '## Machine-Readable Feeds & Discovery',
     `- [Curated RSS 2.0 Feed](${cleanBase}/api/feed.xml): High-signal curated RSS feed for Folo, Reeder, and RSS readers.`,
     `- [Dynamic XML Sitemap](${cleanBase}/sitemap.xml): Search-engine sitemap covering core pages and up to 500 high-score item analyses.`,
+    `- [Curated AI Models JSON API](${cleanBase}/api/models): Public JSON catalog of new and mainstream AI models with plain-language descriptions, access type, and pricing.`,
     `- [Weekly Top 10 JSON API](${cleanBase}/api/digests/weekly): Public JSON endpoint for this week's deduplicated Top 10 signals.`,
     `- [Public Signal Stream JSON API](${cleanBase}/api/items?days=1&excludeSkip=true&limit=20): Public JSON endpoint for top recent signals.`,
     '',

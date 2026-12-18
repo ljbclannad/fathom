@@ -13,6 +13,7 @@ import {
   runFetchCycle,
   SubrequestBudget,
 } from './collectors/pipeline';
+import { queryModelCatalog } from './lib/modelsCatalog';
 import { getSql } from './db';
 import {
   buildCanonicalCacheKey,
@@ -30,6 +31,7 @@ import { digestsRoutes, queryWeeklyTop } from './routes/digests';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  injectModelsSeoHtml,
   injectWeeklySeoHtml,
   mapCardToLlmsTxtItem,
   queryEnabledSourceCount,
@@ -41,6 +43,7 @@ import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
 import { itemRoutes } from './routes/items';
 import { libraryRoutes } from './routes/library';
+import { modelsRoutes } from './routes/models';
 import {
   itemActionRoutes,
   packsRoutes,
@@ -251,6 +254,7 @@ app.route('/api/items', itemRoutes);
 
 app.route('/api/library', libraryRoutes);
 app.route('/api/digests', digestsRoutes);
+app.route('/api/models', modelsRoutes);
 app.route('/api/webhooks', webhookRoutes);
 
 // Return JSON 404 for unknown /api/* paths rather than falling through to SPA HTML
@@ -392,6 +396,58 @@ app.get('/weekly', async (c) => {
   });
 
   if (edgeCache && seoSucceeded) {
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+  }
+
+  return response;
+});
+
+// Dynamic Consumer-Friendly New Models Quick Guide SEO HTML (meta + ItemList JSON-LD + semantic pre-render)
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
+app.get('/models', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
+  const catalog = queryModelCatalog();
+  const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+  const injectedHtml = injectModelsSeoHtml(baseHtml, catalog, baseUrl);
+
+  const cacheControl = isAuthenticatedReq ? 'private, no-store' : HTML_EDGE_CACHE_CONTROL;
+
+  const response = new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
+      ...HTML_SECURITY_HEADERS,
+    },
+  });
+
+  if (edgeCache) {
     await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
   }
 
