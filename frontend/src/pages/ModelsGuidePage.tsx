@@ -32,6 +32,7 @@ import type {
   ModelPricingTier,
 } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
+import { ModelVendorLogo } from '../components/ModelVendorLogo';
 import { Badge, Button, buttonVariants, Card, Input, Skeleton } from '../components/ui';
 
 const PUBLIC_MODELS_URL = 'https://radar.manbangbang.com/models';
@@ -52,23 +53,6 @@ const SCENARIO_OPTIONS: ReadonlyArray<{
   { id: 'computer_use', labelKey: 'models.category.computer_use' },
 ];
 
-const VENDOR_EMBLEM_STYLES: Record<string, string> = {
-  blue: 'bg-blue-500/12 text-blue-700 ring-blue-500/20 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25',
-  emerald:
-    'bg-emerald-500/12 text-emerald-700 ring-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:ring-emerald-400/25',
-  violet:
-    'bg-violet-500/12 text-violet-700 ring-violet-500/20 dark:bg-violet-400/15 dark:text-violet-300 dark:ring-violet-400/25',
-  indigo:
-    'bg-indigo-500/12 text-indigo-700 ring-indigo-500/20 dark:bg-indigo-400/15 dark:text-indigo-300 dark:ring-indigo-400/25',
-  amber:
-    'bg-amber-500/12 text-amber-700 ring-amber-500/25 dark:bg-amber-400/15 dark:text-amber-300 dark:ring-amber-400/25',
-  slate:
-    'bg-slate-500/12 text-slate-700 ring-slate-500/20 dark:bg-slate-400/15 dark:text-slate-200 dark:ring-slate-400/25',
-  sky: 'bg-sky-500/12 text-sky-700 ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25',
-  zinc: 'bg-zinc-500/12 text-zinc-800 ring-zinc-500/20 dark:bg-zinc-400/15 dark:text-zinc-200 dark:ring-zinc-400/25',
-  rose: 'bg-rose-500/12 text-rose-700 ring-rose-500/20 dark:bg-rose-400/15 dark:text-rose-300 dark:ring-rose-400/25',
-};
-
 const EN_MONTHS = [
   'Jan',
   'Feb',
@@ -83,13 +67,6 @@ const EN_MONTHS = [
   'Nov',
   'Dec',
 ];
-
-function getVendorEmblemClass(vendorColor: string): string {
-  return (
-    VENDOR_EMBLEM_STYLES[vendorColor] ??
-    'bg-muted text-foreground ring-border dark:bg-zinc-800 dark:text-zinc-200 dark:ring-zinc-700'
-  );
-}
 
 function formatReleasedMonth(releasedAt: string, locale: Locale): string {
   const match = /^(\d{4})-(\d{2})$/.exec(releasedAt.trim());
@@ -667,15 +644,12 @@ function ModelConsumerCard({
       {/* Header Row: Vendor Emblem + Name + Meta + Compact Status Pills */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <div
-            className={cn(
-              'flex size-10 shrink-0 items-center justify-center rounded-xl text-base font-bold ring-1',
-              getVendorEmblemClass(model.vendorColor),
-            )}
-            aria-hidden="true"
-          >
-            {model.vendorBadge}
-          </div>
+          <ModelVendorLogo
+            slug={model.slug}
+            vendor={model.vendor}
+            fallbackBadge={model.vendorBadge}
+            size="md"
+          />
           <div className="min-w-0">
             <h3 className="truncate text-base font-semibold leading-snug tracking-tight text-foreground">
               {model.name}
@@ -877,15 +851,13 @@ function ModelsComparisonTable({
                   {/* Column 1: Model */}
                   <td className="w-[210px] px-4 py-3.5">
                     <div className="flex items-start gap-2.5">
-                      <span
-                        className={cn(
-                          'mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ring-1',
-                          getVendorEmblemClass(model.vendorColor),
-                        )}
-                        aria-hidden="true"
-                      >
-                        {model.vendorBadge}
-                      </span>
+                      <ModelVendorLogo
+                        slug={model.slug}
+                        vendor={model.vendor}
+                        fallbackBadge={model.vendorBadge}
+                        size="sm"
+                        className="mt-0.5"
+                      />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-foreground">{model.name}</span>
