@@ -150,6 +150,10 @@ const zhCN = {
   'hero.fetching': '抓取中…',
 
   'feed.allTab': '全部',
+  'feed.channelsAria': '按频道主题筛选',
+  'feed.channelAiAgent': 'AI 智能体与技能',
+  'feed.channelAiEngineering': 'AI 工程前沿',
+  'feed.channelOssDesign': '开源新品与讨论',
   'feed.allSourcesOption': '全部订阅源',
   'feed.sourceOptionUnread': '{name} ({unread} 未读)',
   'feed.clearFeedFilter': '清除来源筛选',
@@ -880,6 +884,10 @@ const en: Record<TranslationKey, string> = {
   'hero.fetching': 'Fetching…',
 
   'feed.allTab': 'All',
+  'feed.channelsAria': 'Filter by channel',
+  'feed.channelAiAgent': 'AI Agents & Skills',
+  'feed.channelAiEngineering': 'AI Engineering',
+  'feed.channelOssDesign': 'Show HN & OSS',
   'feed.allSourcesOption': 'All sources',
   'feed.sourceOptionUnread': '{name} ({unread} unread)',
   'feed.clearFeedFilter': 'Clear source filter',

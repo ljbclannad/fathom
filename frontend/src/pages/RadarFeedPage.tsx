@@ -186,6 +186,20 @@ const CONTENT_TYPES = ['skill', 'harness', 'agent', 'repo', 'article'] as const;
 const VERDICTS = ['must_read', 'skim', 'skip'] as const;
 const RISKS = ['low', 'medium', 'high'] as const;
 
+const CHANNEL_TABS: ReadonlyArray<{
+  code: 'all' | 'ai_agent' | 'ai_engineering' | 'oss_design';
+  labelKey:
+    | 'feed.allTab'
+    | 'feed.channelAiAgent'
+    | 'feed.channelAiEngineering'
+    | 'feed.channelOssDesign';
+}> = [
+  { code: 'all', labelKey: 'feed.allTab' },
+  { code: 'ai_agent', labelKey: 'feed.channelAiAgent' },
+  { code: 'ai_engineering', labelKey: 'feed.channelAiEngineering' },
+  { code: 'oss_design', labelKey: 'feed.channelOssDesign' },
+];
+
 export function RadarFeedPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -797,6 +811,20 @@ export function RadarFeedPage() {
     setSearchParams(params);
   };
 
+  const setChannelPack = (nextPack: 'all' | 'ai_agent' | 'ai_engineering' | 'oss_design') => {
+    if (sourceId === null && pack === nextPack) return;
+    const params = new URLSearchParams(searchParams);
+    params.delete('sourceId');
+    if (nextPack === 'all') {
+      params.delete('pack');
+    } else {
+      params.set('pack', nextPack);
+    }
+    setSearchParams(params);
+  };
+
+  const activeChannelTab = sourceId !== null ? null : pack;
+
   const handleToggleHideSkip = () => {
     if (verdict === 'skip') {
       setHideSkip(true);
@@ -951,11 +979,52 @@ export function RadarFeedPage() {
     );
   };
 
-  // Unified Single Slim Control Bar + Filter Popover (with Trending Tags inside Popover)
+  // Unified Horizontal Channel Tabs + Single Slim Control Bar + Filter Popover
   const topControlChrome = (
-    <div className="shrink-0 bg-background">
+    <div className="w-full min-w-0 shrink-0 bg-background">
+      {/* Horizontal Channel Tabs (Desktop + Mobile flick-scrollable, 0px page overflow) */}
+      <div
+        data-testid="channel-tabs-bar"
+        className="w-full min-w-0 border-b border-border/70 bg-background"
+      >
+        <div
+          role="tablist"
+          aria-label={t('feed.channelsAria')}
+          className="no-scrollbar flex w-full min-w-0 flex-nowrap items-center gap-4 overflow-x-auto px-3 sm:gap-5 sm:px-4"
+        >
+          {CHANNEL_TABS.map((tab) => {
+            const isActive = activeChannelTab === tab.code;
+            return (
+              <button
+                key={tab.code}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                data-active={isActive ? 'true' : 'false'}
+                data-testid={`channel-tab-${tab.code}`}
+                onClick={() => setChannelPack(tab.code)}
+                className={cn(
+                  'relative inline-flex h-10 shrink-0 items-center whitespace-nowrap px-0.5 text-[13px] transition-colors outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50',
+                  isActive
+                    ? 'font-semibold text-foreground'
+                    : 'font-medium text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <span>{t(tab.labelKey)}</span>
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-foreground"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Mobile Search + Unread Toggle (since top header hides search on < md) */}
-      <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2 md:hidden">
+      <div className="flex items-center gap-2 border-b border-border/70 px-3 py-1.5 md:hidden">
         <SearchBox
           value={search}
           onChange={setSearch}
@@ -982,7 +1051,7 @@ export function RadarFeedPage() {
       </div>
 
       {/* Single Slim, Quiet Control Bar (guaranteed 1 single row on mobile < 640px) */}
-      <div className="flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 px-3 py-2 sm:flex-wrap sm:gap-2 sm:px-4">
+      <div className="flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 px-3 py-1.5 sm:flex-wrap sm:gap-2 sm:px-4">
         {/* Left: Compact Time-Window Select (< sm) | Segmented Time-Window Tabs (sm+) + Truthful View Count (xl+) + Active Tag Chip (sm+) */}
         <div className="flex min-w-0 items-center gap-2 sm:flex-wrap sm:gap-2.5">
           {/* Mobile (< 640px) Compact Time Window Select */}
@@ -1857,7 +1926,7 @@ export function RadarFeedPage() {
     const statusView = renderEmptyOrStatus();
 
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {topControlChrome}
 
         {statusView ? (
@@ -1997,7 +2066,7 @@ export function RadarFeedPage() {
   const statusView = renderEmptyOrStatus();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {topControlChrome}
 
       <div className="flex-1 bg-muted/20 p-4 dark:bg-zinc-950/40">

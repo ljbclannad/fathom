@@ -6,11 +6,8 @@ import {
   Bookmark,
   Check,
   CheckCheck,
-  ChevronDown,
-  ChevronRight,
   Columns2,
   Compass,
-  Folder,
   Inbox,
   LayoutGrid,
   List,
@@ -33,13 +30,12 @@ import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
-import { getPackLabel, STARTER_PACKS } from '../lib/packs';
 import { buildCuratedRssUrl, localeToRssLang, normalizeRssQuery } from '../lib/rss';
 import { formatShortSourceName } from '../lib/signals';
 import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { useWorkbench, type ViewMode } from '../lib/workbench';
-import type { SourceStat, UserProfile } from '../types';
+import type { UserProfile } from '../types';
 import { FathomMark } from './FathomMark';
 import { FathomMascot } from './FathomMascot';
 import { SearchBox } from './SearchBox';
@@ -64,25 +60,10 @@ import {
   Separator,
 } from './ui';
 
-const EXPANDED_PACKS_KEY = 'fathom_expanded_packs_v2';
-
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
-}
-
-function loadExpandedPacks(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(EXPANDED_PACKS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, boolean>;
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return {};
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -146,7 +127,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const activeVerdictParam = isRadarRoute ? searchParams.get('verdict') || 'all' : 'all';
   const activePack = activeSourceId !== null ? 'all' : activePackParam;
 
-  const [expandedPacks, setExpandedPacks] = useState<Record<string, boolean>>(loadExpandedPacks);
   const [rssCopied, setRssCopied] = useState(false);
   const rssCopyTimerRef = useRef<number | null>(null);
 
@@ -190,72 +170,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     retry: 1,
   });
 
-  const { data: sources = [] } = useQuery({
-    queryKey: ['sources', 'all'],
-    queryFn: () => api.listSources('all'),
-    staleTime: 5 * 60 * 1000,
-    retry: 1,
-  });
-
-  // Merge stats.bySource with enabled sources so all 34+ feeds appear under their pack folder
-  const feedsByPack = useMemo(() => {
-    const grouped = new Map<string, SourceStat[]>();
-    for (const pack of STARTER_PACKS) {
-      grouped.set(pack.code, []);
-    }
-
-    const byId = new Map<number, SourceStat>();
-    for (const s of stats?.bySource ?? []) {
-      byId.set(s.sourceId, s);
-    }
-    for (const src of sources) {
-      if (!byId.has(src.id) && src.enabled) {
-        byId.set(src.id, {
-          sourceId: src.id,
-          sourceName: src.name,
-          packCode: src.packCode,
-          total: 0,
-          unread: 0,
-        });
-      }
-    }
-
-    for (const entry of byId.values()) {
-      const list = grouped.get(entry.packCode) ?? [];
-      list.push(entry);
-      grouped.set(entry.packCode, list);
-    }
-
-    for (const [code, list] of grouped.entries()) {
-      list.sort((a, b) => {
-        if (b.unread !== a.unread) return b.unread - a.unread;
-        return a.sourceName.localeCompare(b.sourceName);
-      });
-      grouped.set(code, list);
-    }
-
-    return grouped;
-  }, [stats, sources]);
-
-  // Auto-expand the pack containing the currently selected source
-  useEffect(() => {
-    if (activeSourceId === null) return;
-    for (const [code, list] of feedsByPack.entries()) {
-      if (list.some((f) => f.sourceId === activeSourceId)) {
-        setExpandedPacks((prev) => (prev[code] ? prev : { ...prev, [code]: true }));
-        break;
-      }
-    }
-  }, [activeSourceId, feedsByPack]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(EXPANDED_PACKS_KEY, JSON.stringify(expandedPacks));
-    } catch {
-      // ignore
-    }
-  }, [expandedPacks]);
-
   // Close mobile drawer on route / filter change
   useEffect(() => {
     setMobileDrawerOpen(false);
@@ -289,15 +203,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN');
   };
 
-  const togglePackFolder = (code: string) => {
-    setExpandedPacks((prev) => ({ ...prev, [code]: !prev[code] }));
-  };
-
-  const getPackUnread = (code: string): number => {
-    const found = stats?.byPack?.find((p) => p.packCode === code);
-    return found?.unread ?? 0;
-  };
-
   // Compute active scope title & unread count for the Sticky Command Top Bar
   const activeScope = useMemo(() => {
     if (isDigestRoute) return { title: t('nav.digest'), unread: null as number | null };
@@ -305,13 +210,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
     if (isModelsRoute) return { title: t('nav.models'), unread: null as number | null };
     if (isLibraryRoute)
       return { title: t('nav.library'), unread: isAuthenticated ? (stats?.bookmarkedItems ?? null) : null };
-    if (isSourcesRoute) return { title: t('nav.sources'), unread: sources.length || null };
+    if (isSourcesRoute) return { title: t('nav.sources'), unread: stats?.bySource?.length || null };
     if (isDetailRoute) return { title: t('nav.readerScopeTitle'), unread: null };
 
     if (activeSourceId !== null) {
       const foundStat = stats?.bySource?.find((s) => s.sourceId === activeSourceId);
-      const foundSrc = sources.find((s) => s.id === activeSourceId);
-      const rawSourceName = foundStat?.sourceName || foundSrc?.name;
+      const rawSourceName = foundStat?.sourceName;
       return {
         title: rawSourceName
           ? formatShortSourceName(rawSourceName, locale)
@@ -320,17 +224,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
       };
     }
 
-    if (activeVerdictParam === 'must_read' && activePack === 'all') {
+    if (activeVerdictParam === 'must_read') {
       return {
         title: t('nav.mustRead'),
-        unread: isAuthenticated ? (stats?.mustReadUnread ?? null) : null,
+        unread: isAuthenticated && activePack === 'all' ? (stats?.mustReadUnread ?? null) : null,
       };
     }
 
     if (activePack !== 'all') {
       const packStat = stats?.byPack?.find((p) => p.packCode === activePack);
       return {
-        title: getPackLabel(activePack, locale),
+        title: t('nav.radar'),
         unread: isAuthenticated ? (packStat?.unread ?? null) : null,
       };
     }
@@ -351,7 +255,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     activeVerdictParam,
     activePack,
     stats,
-    sources,
     locale,
     t,
   ]);
@@ -363,12 +266,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
         ? t('feed.markPackRead')
         : t('feed.markAllRead');
 
-  const totalSourceCount = sources.length > 0 ? sources.length : (stats?.bySource?.length ?? 0);
+  const totalSourceCount = stats?.bySource?.length ?? 0;
 
-  const isAllSignalsActive =
-    isRadarRoute && activeSourceId === null && activePack === 'all' && activeVerdictParam !== 'must_read';
-  const isMustReadActive =
-    isRadarRoute && activeSourceId === null && activePack === 'all' && activeVerdictParam === 'must_read';
+  const isAllSignalsActive = isRadarRoute && activeVerdictParam !== 'must_read';
+  const isMustReadActive = isRadarRoute && activeVerdictParam === 'must_read';
 
   const isDesktopSplitViewport = isRadarRoute && viewMode === 'split';
 
@@ -438,9 +339,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Primary Navigation (3 balanced semantic groups) */}
+      {/* Primary Navigation (3 balanced semantic groups, scrolls cleanly if viewport is short) */}
       <nav
-        className={cn('shrink-0', collapsed ? 'space-y-1 px-1.5 py-2' : 'space-y-2.5 px-2 py-2')}
+        className={cn(
+          'fathom-scroll min-h-0 flex-1 overflow-y-auto',
+          collapsed ? 'space-y-1 px-1.5 py-2' : 'space-y-2.5 px-2 py-2',
+        )}
         aria-label={t('nav.primaryNavAria')}
       >
         {/* Group 1: Tech Radar */}
@@ -563,148 +467,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
           />
         </div>
       </nav>
-
-      {/* Collapsible Starter Pack Feed Tree */}
-      {!collapsed ? (
-        <div className="fathom-scroll min-h-0 flex-1 overflow-y-auto border-t border-sidebar-border/70 px-2 py-3">
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              {t('nav.feedsTreeTitle')}
-            </span>
-            {totalSourceCount > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {totalSourceCount}
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            {STARTER_PACKS.map((pack) => {
-              const packFeeds = feedsByPack.get(pack.code) ?? [];
-              const isExpanded = Boolean(expandedPacks[pack.code]);
-              const isPackActive =
-                isRadarRoute && activeSourceId === null && activePack === pack.code;
-              const packUnread = getPackUnread(pack.code);
-              const packCount = isAuthenticated ? packUnread : packFeeds.length;
-
-              return (
-                <div key={pack.code}>
-                  <div
-                    className={cn(
-                      'group flex items-center gap-1 rounded-md border px-1.5 py-1.5 text-[13px] transition-colors',
-                      isPackActive
-                        ? 'border-border/60 bg-background font-medium text-foreground shadow-xs dark:border-zinc-700/60 dark:bg-zinc-800/75'
-                        : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        togglePackFolder(pack.code);
-                      }}
-                      className={cn(
-                        'inline-flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
-                        isPackActive
-                          ? 'text-foreground/80 hover:text-foreground'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                      aria-label={
-                        isExpanded ? t('nav.collapsePackAria') : t('nav.expandPackAria')
-                      }
-                      aria-expanded={isExpanded}
-                    >
-                      {isExpanded ? (
-                        <ChevronDown className="size-3.5" />
-                      ) : (
-                        <ChevronRight className="size-3.5" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/?pack=${encodeURIComponent(pack.code)}`)}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Folder
-                          className={cn(
-                            'size-3.5 shrink-0',
-                            isPackActive
-                              ? 'text-foreground'
-                              : 'text-muted-foreground group-hover:text-foreground',
-                          )}
-                        />
-                        <span className="truncate font-medium">
-                          {getPackLabel(pack.code, locale)}
-                        </span>
-                      </span>
-                      {packCount > 0 && (
-                        <span
-                          className={cn(
-                            'shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
-                            isPackActive
-                              ? 'bg-muted text-foreground'
-                              : 'text-muted-foreground/75',
-                          )}
-                        >
-                          {packCount}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-
-                  {isExpanded && (
-                    <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-2">
-                      {packFeeds.length === 0 ? (
-                        <div className="px-2 py-1 text-[11px] text-muted-foreground">
-                          {t('nav.feedsEmpty')}
-                        </div>
-                      ) : (
-                        packFeeds.map((feed) => {
-                          const isFeedActive = isRadarRoute && activeSourceId === feed.sourceId;
-                          return (
-                            <button
-                              key={feed.sourceId}
-                              type="button"
-                              onClick={() => navigate(`/?sourceId=${feed.sourceId}`)}
-                              title={feed.sourceName}
-                              className={cn(
-                                'flex w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/50',
-                                isFeedActive
-                                  ? 'border-border/60 bg-background font-medium text-foreground shadow-xs dark:border-zinc-700/60 dark:bg-zinc-800/75'
-                                  : 'border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground dark:hover:bg-sidebar-accent',
-                              )}
-                            >
-                              <span className="truncate">
-                                {formatShortSourceName(feed.sourceName, locale)}
-                              </span>
-                              {isAuthenticated && feed.unread > 0 && (
-                                <span
-                                  className={cn(
-                                    'shrink-0 font-mono text-[11px] tabular-nums',
-                                    isFeedActive
-                                      ? 'text-foreground'
-                                      : 'text-muted-foreground',
-                                  )}
-                                >
-                                  {feed.unread}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1" />
-      )}
 
       {/* Rail Footer: Compact Primary Actions + Account Status + Mascot Companion */}
       <div className={cn('shrink-0 border-t border-sidebar-border/70', collapsed ? 'p-1.5' : 'p-2')}>
@@ -1178,7 +940,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         {isRadarRoute ? (
           <main
             className={cn(
-              'flex min-h-0 flex-1 flex-col',
+              'flex min-h-0 min-w-0 flex-1 flex-col',
               isDesktopSplitViewport && 'xl:overflow-hidden',
             )}
           >
