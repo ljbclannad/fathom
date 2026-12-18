@@ -25,6 +25,9 @@ const DigestPage = lazy(() =>
 const WeeklyTopPage = lazy(() =>
   import('./pages/WeeklyTopPage').then((m) => ({ default: m.WeeklyTopPage })),
 );
+const ModelsGuidePage = lazy(() =>
+  import('./pages/ModelsGuidePage').then((m) => ({ default: m.ModelsGuidePage })),
+);
 
 function RoutePageFallback() {
   return (
@@ -72,6 +75,7 @@ export default function App() {
                         <Route path="/library" element={<LibraryPage />} />
                         <Route path="/digest" element={<DigestPage />} />
                         <Route path="/weekly" element={<WeeklyTopPage />} />
+                        <Route path="/models" element={<ModelsGuidePage />} />
                         <Route path="*" element={<Navigate to="/" replace />} />
                       </Routes>
                     </Suspense>

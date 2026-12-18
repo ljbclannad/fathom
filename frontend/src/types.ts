@@ -321,3 +321,69 @@ export interface WeeklyTopResponse {
   packBreakdown: WeeklyPackCount[];
   items: ItemCard[];
 }
+
+export type ModelCategoryCode =
+  | 'chat'
+  | 'coding'
+  | 'image_video'
+  | 'voice_realtime'
+  | 'computer_use';
+
+export type ModelAccessType = 'direct_cn' | 'overseas';
+
+export type ModelPricingTier = 'free' | 'freemium' | 'paid' | 'preview';
+
+export type ModelPlatform = 'web' | 'mobile' | 'desktop' | 'api' | string;
+
+export interface ConsumerModelCard {
+  slug: string;
+  name: string;
+  vendor: string;
+  vendorBadge: string;
+  vendorColor: string;
+  releasedAt: string;
+  isNew: boolean;
+  category: string;
+  categories: string[];
+  accessType: ModelAccessType;
+  hasFreeTier: boolean;
+  pricingTier: ModelPricingTier;
+  officialUrl: string;
+  platforms: ModelPlatform[];
+  relatedItemId: number | null;
+  taglineZh: string;
+  taglineEn: string;
+  whatItDoesZh: string;
+  whatItDoesEn: string;
+  highlightsZh: string[];
+  highlightsEn: string[];
+  howToUseZh: string;
+  howToUseEn: string;
+  priceSummaryZh: string;
+  priceSummaryEn: string;
+  priceDetailZh: string;
+  priceDetailEn: string;
+  bestForZh: string;
+  bestForEn: string;
+}
+
+export interface ModelsCatalogCategoryCount {
+  code: string;
+  count: number;
+}
+
+export interface ModelsCatalogResponse {
+  updatedAt: string;
+  total: number;
+  newCount: number;
+  categories: ModelsCatalogCategoryCount[];
+  models: ConsumerModelCard[];
+}
+
+export interface ModelsQueryParams {
+  category?: 'all' | ModelCategoryCode;
+  access?: 'all' | ModelAccessType;
+  freeOnly?: boolean;
+  newOnly?: boolean;
+  q?: string;
+}

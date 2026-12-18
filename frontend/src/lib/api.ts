@@ -10,6 +10,8 @@ import type {
   LoginResponse,
   MarkReadRequest,
   MarkReadResponse,
+  ModelsCatalogResponse,
+  ModelsQueryParams,
   Note,
   OpmlImportResponse,
   PackSummary,
@@ -378,6 +380,28 @@ export const api = {
     request<WebhookTestResult>(`/webhooks/${id}/test`, {
       method: 'POST',
     }),
+
+  fetchModels: (params?: ModelsQueryParams) => {
+    const search = new URLSearchParams();
+    if (params?.category && params.category !== 'all') {
+      search.set('category', params.category);
+    }
+    if (params?.access && params.access !== 'all') {
+      search.set('access', params.access);
+    }
+    if (params?.freeOnly) {
+      search.set('freeOnly', 'true');
+    }
+    if (params?.newOnly) {
+      search.set('newOnly', 'true');
+    }
+    const trimmedQ = params?.q?.trim().slice(0, 80);
+    if (trimmedQ) {
+      search.set('q', trimmedQ);
+    }
+    const qs = search.toString();
+    return request<ModelsCatalogResponse>(`/models${qs ? `?${qs}` : ''}`);
+  },
 };
 
 export function fetchWeeklyTop(params?: {
@@ -386,4 +410,8 @@ export function fetchWeeklyTop(params?: {
   pack?: string | null;
 }): Promise<WeeklyTopResponse> {
   return api.fetchWeeklyTop(params);
+}
+
+export function fetchModels(params?: ModelsQueryParams): Promise<ModelsCatalogResponse> {
+  return api.fetchModels(params);
 }

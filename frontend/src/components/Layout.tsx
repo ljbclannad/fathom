@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  Compass,
   Folder,
   Inbox,
   LayoutGrid,
@@ -133,6 +134,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const isDetailRoute = location.pathname.startsWith('/items/');
   const isDigestRoute = location.pathname === '/digest';
   const isWeeklyRoute = location.pathname === '/weekly';
+  const isModelsRoute = location.pathname === '/models';
   const isLibraryRoute = location.pathname === '/library';
   const isSourcesRoute = location.pathname === '/sources';
 
@@ -300,6 +302,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const activeScope = useMemo(() => {
     if (isDigestRoute) return { title: t('nav.digest'), unread: null as number | null };
     if (isWeeklyRoute) return { title: t('nav.weekly'), unread: null as number | null };
+    if (isModelsRoute) return { title: t('nav.models'), unread: null as number | null };
     if (isLibraryRoute)
       return { title: t('nav.library'), unread: isAuthenticated ? (stats?.bookmarkedItems ?? null) : null };
     if (isSourcesRoute) return { title: t('nav.sources'), unread: sources.length || null };
@@ -339,6 +342,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   }, [
     isDigestRoute,
     isWeeklyRoute,
+    isModelsRoute,
     isLibraryRoute,
     isSourcesRoute,
     isDetailRoute,
@@ -469,6 +473,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
           active={isWeeklyRoute}
           collapsed={collapsed}
           onClick={() => navigate('/weekly')}
+        />
+        <RailNavItem
+          icon={<Compass className="size-4 shrink-0" />}
+          label={t('nav.models')}
+          badge={t('nav.modelsNewBadge')}
+          badgeTone="green"
+          active={isModelsRoute}
+          collapsed={collapsed}
+          onClick={() => navigate('/models')}
         />
         <RailNavItem
           icon={<Bookmark className="size-4 shrink-0" />}
@@ -1113,7 +1126,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <div
               className={cn(
                 'mx-auto w-full px-4 py-6 sm:px-6',
-                isDetailRoute ? 'max-w-6xl' : 'max-w-5xl',
+                isDetailRoute || isModelsRoute ? 'max-w-6xl' : 'max-w-5xl',
               )}
             >
               {children}
@@ -1155,13 +1168,14 @@ function RailNavItem({
 }: {
   icon: React.ReactNode;
   label: string;
-  badge?: number;
+  badge?: number | string;
   badgeTone?: 'neutral' | 'green';
   active: boolean;
   collapsed: boolean;
   onClick: () => void;
 }) {
-  const showBadge = typeof badge === 'number' && badge > 0;
+  const showBadge = typeof badge === 'number' ? badge > 0 : Boolean(badge);
+  const isStringBadge = typeof badge === 'string';
 
   return (
     <button
@@ -1195,7 +1209,9 @@ function RailNavItem({
         <Badge
           variant={badgeTone === 'green' ? 'success' : 'secondary'}
           className={cn(
-            'h-5 px-1.5 py-0 font-mono text-[11px] leading-none tabular-nums',
+            isStringBadge
+              ? 'h-[18px] rounded-full px-1.5 py-0 text-[10px] font-semibold leading-none tracking-wide'
+              : 'h-5 px-1.5 py-0 font-mono text-[11px] leading-none tabular-nums',
             badgeTone !== 'green' &&
               (active
                 ? 'border-border/60 bg-muted text-foreground'
