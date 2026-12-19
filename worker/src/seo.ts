@@ -1,10 +1,13 @@
 import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
 import { toIsoOrNull, type SqlClient } from './db';
+import { TRACTION_RANK_SQL } from './routes/items';
 import type { ItemCard, ModelCatalogResponse, WeeklyTopResponse } from './types';
 
 export const DEFAULT_PUBLIC_BASE_URL = 'https://radar.manbangbang.com';
 export const SITEMAP_MAX_ITEMS = 500;
 export const SITEMAP_MIN_SCORE = 60;
+export const HOME_SSR_LIMIT = 20;
+export const HOME_SSR_MIN_24H_ITEMS = 8;
 
 const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 
@@ -55,6 +58,55 @@ export interface LlmsTxtStats {
   totalSources: number;
   totalWeeklySignals: number;
   mustReadWeekly: number;
+}
+
+export interface HomeSeoItem {
+  id: number;
+  title: string;
+  titleZh: string | null;
+  titleEn: string | null;
+  summaryZh: string | null;
+  summaryEn: string | null;
+  oneLiner: string | null;
+  rawSummary: string | null;
+  sourceName: string | null;
+  score: number | null;
+  publishedAt: string | null;
+}
+
+export interface HomeSeoData {
+  items: HomeSeoItem[];
+  windowDays: number | null;
+}
+
+const BENIGN_HOME_QUERY_PARAMS = new Set([
+  'fbclid',
+  'gclid',
+  'msclkid',
+  'ref',
+  'spm',
+]);
+
+/**
+ * Returns true when a GET / request represents the default homepage view
+ * (no search/filter query parameters that alter the feed). Benign referral/tracking
+ * params such as utm_* or ref are allowed and normalized to the canonical "/" cache key.
+ */
+export function isDefaultHomeSeoRequest(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  for (const key of parsed.searchParams.keys()) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith('utm_') || BENIGN_HOME_QUERY_PARAMS.has(lower)) {
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 export function stripTrailingSlashes(url: string): string {
@@ -665,6 +717,259 @@ export function injectModelsSeoHtml(
   result = injectJsonLdIntoHead(result, jsonLd);
 
   const semanticHtml = buildModelsSemanticHtml(catalog, description);
+  result = injectSemanticRootHtml(result, semanticHtml);
+
+  return result;
+}
+
+// --- Home `/` SEO Pre-Render (Lean DB Query + ItemList JSON-LD + Semantic Pre-Render) ---
+
+function normalizeHomeText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function mapHomeSeoRow(row: Record<string, unknown>): HomeSeoItem {
+  const rawScore = row.score;
+  const score =
+    rawScore !== null && rawScore !== undefined && rawScore !== '' && Number.isFinite(Number(rawScore))
+      ? Math.round(Number(rawScore))
+      : null;
+
+  return {
+    id: Number(row.id),
+    title: String(row.title ?? ''),
+    titleZh: normalizeHomeText(row.title_zh),
+    titleEn: normalizeHomeText(row.title_en),
+    summaryZh: normalizeHomeText(row.summary_zh),
+    summaryEn: normalizeHomeText(row.summary_en),
+    oneLiner: normalizeHomeText(row.one_liner),
+    rawSummary: normalizeHomeText(row.raw_summary),
+    sourceName: normalizeHomeText(row.source_name),
+    score,
+    publishedAt: toIsoOrNull(row.published_at),
+  };
+}
+
+function resolveHomeHeadline(item: HomeSeoItem): string {
+  return item.titleZh?.trim() || item.title.trim() || item.titleEn?.trim() || `Signal #${item.id}`;
+}
+
+function resolveHomeSummary(item: HomeSeoItem): string {
+  return (
+    item.summaryZh?.trim() ||
+    item.oneLiner?.trim() ||
+    item.summaryEn?.trim() ||
+    item.rawSummary?.trim() ||
+    ''
+  );
+}
+
+function mergeUniqueHomeItems(
+  primary: HomeSeoItem[],
+  supplement: HomeSeoItem[],
+  limit: number
+): HomeSeoItem[] {
+  const seen = new Set<number>();
+  const merged: HomeSeoItem[] = [];
+  for (const item of [...primary, ...supplement]) {
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 || seen.has(item.id)) {
+      continue;
+    }
+    seen.add(item.id);
+    merged.push(item);
+    if (merged.length >= limit) {
+      break;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Fetches top homepage signals matching the default Radar Feed view:
+ * last 24h prioritized, excluding `skip` noise, ordered by score DESC + traction tie-breaker.
+ * Falls back to 7d (and all-time if 7d is still sparse) only when 24h yields fewer than HOME_SSR_MIN_24H_ITEMS.
+ * Selects only lightweight columns (never raw_content or skill_md_content) with 0 LLM calls.
+ */
+export async function queryHomeSeoItems(
+  sql: SqlClient,
+  limit = HOME_SSR_LIMIT
+): Promise<HomeSeoData> {
+  const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 50));
+  const minThreshold = Math.min(safeLimit, HOME_SSR_MIN_24H_ITEMS);
+
+  const runWindowQuery = async (days: number | null): Promise<HomeSeoItem[]> => {
+    const params: unknown[] = [];
+    const conditions: string[] = [
+      `(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')`,
+    ];
+    if (days !== null) {
+      params.push(days);
+      conditions.push(
+        `COALESCE(i.published_at, i.fetched_at) >= NOW() - ($${params.length}::int * INTERVAL '1 day')`
+      );
+    }
+    params.push(safeLimit);
+    const limitParam = `$${params.length}`;
+
+    const queryText = `
+      SELECT
+        i.id,
+        i.title,
+        i.raw_summary,
+        COALESCE(i.published_at, i.fetched_at) AS published_at,
+        s.name AS source_name,
+        a.title_zh,
+        a.title_en,
+        a.summary_zh,
+        a.summary_en,
+        a.one_liner,
+        a.score
+      FROM items i
+      LEFT JOIN sources s ON s.id = i.source_id
+      LEFT JOIN item_analyses a ON a.item_id = i.id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+      LIMIT ${limitParam}
+    `;
+
+    const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+    return (rows ?? [])
+      .map(mapHomeSeoRow)
+      .filter((entry) => Number.isSafeInteger(entry.id) && entry.id > 0);
+  };
+
+  const dayItems = mergeUniqueHomeItems(await runWindowQuery(1), [], safeLimit);
+  if (dayItems.length >= minThreshold) {
+    return { items: dayItems, windowDays: 1 };
+  }
+
+  const weekItems = await runWindowQuery(7);
+  const mergedWeek = mergeUniqueHomeItems(dayItems, weekItems, safeLimit);
+  if (mergedWeek.length >= minThreshold) {
+    return {
+      items: mergedWeek,
+      windowDays: mergedWeek.length > dayItems.length ? 7 : 1,
+    };
+  }
+
+  const allItems = await runWindowQuery(null);
+  const mergedAll = mergeUniqueHomeItems(mergedWeek, allItems, safeLimit);
+  if (mergedAll.length > mergedWeek.length) {
+    return { items: mergedAll, windowDays: null };
+  }
+  if (mergedWeek.length > dayItems.length) {
+    return { items: mergedWeek, windowDays: 7 };
+  }
+  return {
+    items: dayItems,
+    windowDays: dayItems.length > 0 ? 1 : null,
+  };
+}
+
+export function buildHomeJsonLd(
+  data: HomeSeoData,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): Record<string, unknown> {
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  const uniqueItems = mergeUniqueHomeItems(data.items, [], HOME_SSR_LIMIT);
+  const listName =
+    data.windowDays === 1
+      ? 'Fathom 近 24 小时 AI 工程高分信号'
+      : data.windowDays === 7
+        ? 'Fathom 近 7 天 AI 工程高分信号'
+        : 'Fathom 近期 AI 工程高分信号';
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: listName,
+    url: `${cleanBase}/`,
+    numberOfItems: uniqueItems.length,
+    itemListElement: uniqueItems.map((item, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: resolveHomeHeadline(item),
+      url: `${cleanBase}/items/${item.id}`,
+    })),
+  };
+}
+
+export function buildHomeSemanticHtml(data: HomeSeoData): string {
+  const uniqueItems = mergeUniqueHomeItems(data.items, [], HOME_SSR_LIMIT);
+  const sectionHeading =
+    data.windowDays === 1
+      ? '近 24 小时高分信号'
+      : data.windowDays === 7
+        ? '近 7 天高分信号'
+        : '近期高分信号';
+
+  const navLinks =
+    '<a href="/weekly">本周必读 Top 10</a> · ' +
+    '<a href="/models">新模型速览</a> · ' +
+    '<a href="/digest">每日简报</a> · ' +
+    '<a href="/sources">信源目录</a> · ' +
+    '<a href="/api/feed.xml">RSS 订阅</a>';
+
+  const listItems = uniqueItems
+    .map((item) => {
+      const headline = resolveHomeHeadline(item);
+      const summary = truncateDescription(resolveHomeSummary(item), 180);
+      const metaParts: string[] = [];
+      if (typeof item.score === 'number' && Number.isFinite(item.score)) {
+        metaParts.push(`AI 评分 ${Math.round(item.score)}/100`);
+      }
+      if (item.sourceName?.trim()) {
+        metaParts.push(`来源：${item.sourceName.trim()}`);
+      }
+      const metaSuffix = metaParts.length > 0 ? `（${metaParts.join(' · ')}）` : '';
+      const summaryHtml = summary ? `<p>${escapeHtml(summary)}</p>` : '';
+      return `      <li><a href="/items/${item.id}">${escapeHtml(headline)}</a>${escapeHtml(metaSuffix)}${summaryHtml}</li>`;
+    })
+    .join('\n');
+
+  const blocks = [
+    `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">`,
+    `  <header>`,
+    `    <h1>Fathom — AI 工程与开发者信号雷达</h1>`,
+    `    <p>免费、无广告的 AI 工程与开发者信号雷达：AI 验货打分、大白话中英双语摘要与精选 RSS 订阅。</p>`,
+    `    <nav aria-label="Primary">${navLinks}</nav>`,
+    `  </header>`,
+    `  <section>`,
+    `    <h2>${sectionHeading}</h2>`,
+    listItems
+      ? `    <ol>\n${listItems}\n    </ol>`
+      : `    <p>实时信号正在刷新，欢迎浏览本周必读与新模型速览。</p>`,
+    `  </section>`,
+    `  <footer>`,
+    `    <p>${navLinks}</p>`,
+    `  </footer>`,
+    `</main>`,
+  ];
+
+  return blocks.join('\n');
+}
+
+export function injectHomeSeoHtml(
+  html: string,
+  data: HomeSeoData | null,
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+): string {
+  if (!data) {
+    return html;
+  }
+
+  const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
+  let result = html;
+
+  const uniqueItems = mergeUniqueHomeItems(data.items, [], HOME_SSR_LIMIT);
+  if (uniqueItems.length > 0) {
+    const jsonLd = buildHomeJsonLd({ items: uniqueItems, windowDays: data.windowDays }, cleanBase);
+    result = injectJsonLdIntoHead(result, jsonLd);
+  }
+
+  const semanticHtml = buildHomeSemanticHtml({ items: uniqueItems, windowDays: data.windowDays });
   result = injectSemanticRootHtml(result, semanticHtml);
 
   return result;

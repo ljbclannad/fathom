@@ -187,17 +187,20 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
 
     const [firstZh, secondZh] = parsedZh.rss.channel.item;
     expect(firstZh.title).toBe('[88分] FlashMLA 核函数 H800 吞吐基准');
+    expect(firstZh.link).toBe('https://radar.manbangbang.com/items/102');
+    expect(firstZh.guid['#text']).toBe('https://example.com/flashmla');
+    expect(firstZh.guid['@_isPermaLink']).toBe('true');
     expect(firstZh.comments).toBe('https://radar.manbangbang.com/items/102');
     expect(firstZh.pubDate).toBe('Wed, 06 May 2026 14:15:00 GMT');
     expect(firstZh.pubDate).toMatch(RFC_2822_UTC_REGEX);
     expect(firstZh.description).toContain('<p>在 H800 上实现 2.4 倍解码吞吐提升。</p>');
     expect(firstZh.description).toContain('<li>FP8 KV 缓存优化</li>');
     expect(firstZh.description).toContain(
-      '<p>来源：AI Engineering · AI 评分 88/100 · <a href="https://radar.manbangbang.com/items/102">在 Fathom 查看双语拆解与相关动态</a></p>'
+      '<p>来源：AI Engineering · AI 评分 88/100 · <a href="https://radar.manbangbang.com/items/102">在 Fathom 查看双语拆解与相关动态</a> · <a href="https://example.com/flashmla">查看原文</a></p>'
     );
 
     expect(secondZh.title).toBe('[94分] MCP <沙箱> & "智能体" 隔离框架');
-    expect(secondZh.link).toBe('https://example.com/mcp?a=1&b=2');
+    expect(secondZh.link).toBe('https://radar.manbangbang.com/items/101');
     expect(secondZh.guid['#text']).toBe('https://example.com/mcp?a=1&b=2');
     expect(secondZh.guid['@_isPermaLink']).toBe('true');
     expect(secondZh.comments).toBe('https://radar.manbangbang.com/items/101');
@@ -209,7 +212,7 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(secondZh.description).toContain('<li>低开销策略拦截</li>');
     expect(secondZh.description).not.toContain('超出3条应被截断');
     expect(secondZh.description).toContain(
-      '来源：Agent &amp; &lt;Ops&gt; Radar · AI 评分 94/100 · <a href="https://radar.manbangbang.com/items/101">在 Fathom 查看双语拆解与相关动态</a>'
+      '来源：Agent &amp; &lt;Ops&gt; Radar · AI 评分 94/100 · <a href="https://radar.manbangbang.com/items/101">在 Fathom 查看双语拆解与相关动态</a> · <a href="https://example.com/mcp?a=1&amp;b=2">查看原文</a>'
     );
 
     // 2. English mode (lang=en-US) + query suffix
@@ -235,12 +238,18 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(enXml).toContain('href="https://radar.manbangbang.com/api/feed.xml?lang=en&amp;q=mcp"');
     const [firstEn, secondEn] = parsedEn.rss.channel.item;
     expect(firstEn.title).toBe('[88/100] FlashMLA Kernel Benchmarks on H800');
+    expect(firstEn.link).toBe('https://radar.manbangbang.com/items/102');
+    expect(firstEn.guid['#text']).toBe('https://example.com/flashmla');
     expect(firstEn.comments).toBe('https://radar.manbangbang.com/items/102');
     expect(firstEn.description).toContain('<p>Delivers 2.4x decode throughput on H800.</p>');
     expect(firstEn.description).toContain(
-      '<p>Source: AI Engineering · Score 88/100 · <a href="https://radar.manbangbang.com/items/102">Read full bilingual breakdown on Fathom</a></p>'
+      '<p>Source: AI Engineering · Score 88/100 · <a href="https://radar.manbangbang.com/items/102">Read full bilingual breakdown on Fathom</a> · <a href="https://example.com/flashmla">Original source</a></p>'
     );
     expect(secondEn.title).toBe('[94/100] MCP <Sandbox> & "Agent" Isolation Harness');
+    expect(secondEn.link).toBe('https://radar.manbangbang.com/items/101');
+    expect(secondEn.description).toContain(
+      '<a href="https://example.com/mcp?a=1&amp;b=2">Original source</a>'
+    );
     expect(secondEn.description).not.toContain('Fourth highlight truncated');
 
     // 3. Pack-scoped zh & en titles + self URL params
@@ -271,6 +280,24 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(XMLValidator.validate(nullScoreXml)).toBe(true);
     expect(nullScoreXml).toContain('<title>FlashMLA 核函数 H800 吞吐基准</title>');
     expect(nullScoreXml).not.toContain('AI 评分');
+
+    // 5. Unsafe non-http canonicalUrl falls back to readerUrl for <guid> and omits original link in <description>
+    const unsafeUrlXml = buildCuratedRssXml(
+      [
+        {
+          ...items[0],
+          canonicalUrl: 'javascript:alert(1)',
+        },
+      ],
+      { lang: 'zh', baseUrl: 'https://radar.manbangbang.com' }
+    );
+    expect(XMLValidator.validate(unsafeUrlXml)).toBe(true);
+    expect(unsafeUrlXml).not.toContain('javascript:alert(1)');
+    expect(unsafeUrlXml).toContain('<link>https://radar.manbangbang.com/items/102</link>');
+    expect(unsafeUrlXml).toContain(
+      '<guid isPermaLink="true">https://radar.manbangbang.com/items/102</guid>'
+    );
+    expect(unsafeUrlXml).not.toContain('查看原文');
   });
 
   it('builds lean SQL selecting bilingual columns, filtering pack, minScore, ?q= ILIKE across 8 fields, and excluding raw_content', async () => {
@@ -389,7 +416,10 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(XMLValidator.validate(zhBody)).toBe(true);
     expect(zhBody).toContain('<title>Fathom 精选 AI 工程信号 · 关键词: mcp</title>');
     expect(zhBody).toContain('<title>[88分] MCP 工具路由器</title>');
+    expect(zhBody).toContain('<link>https://radar.manbangbang.com/items/77</link>');
+    expect(zhBody).toContain('<guid isPermaLink="true">https://example.com/mcp-tool</guid>');
     expect(zhBody).toContain('<comments>https://radar.manbangbang.com/items/77</comments>');
+    expect(zhBody).toContain('<a href="https://example.com/mcp-tool">查看原文</a>');
 
     const enRes = await app.fetch(
       new Request('https://radar.manbangbang.com/api/feed.xml?lang=en&q=mcp'),
@@ -400,7 +430,10 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(XMLValidator.validate(enBody)).toBe(true);
     expect(enBody).toContain('<title>Fathom — Curated AI &amp; Developer Signals · Query: mcp</title>');
     expect(enBody).toContain('<title>[88/100] MCP Tool Router</title>');
+    expect(enBody).toContain('<link>https://radar.manbangbang.com/items/77</link>');
+    expect(enBody).toContain('<guid isPermaLink="true">https://example.com/mcp-tool</guid>');
     expect(enBody).toContain('<comments>https://radar.manbangbang.com/items/77</comments>');
+    expect(enBody).toContain('<a href="https://example.com/mcp-tool">Original source</a>');
   });
 });
 

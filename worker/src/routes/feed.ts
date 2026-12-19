@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { asJson, getSql, toIsoOrNull, type SqlClient } from '../db';
 import { toSqlLikePattern } from '../lib/clustering';
-import { DEFAULT_PUBLIC_BASE_URL } from '../seo';
+import { DEFAULT_PUBLIC_BASE_URL, isSafeHttpUrl } from '../seo';
 import { PACK_CATALOG, type AppEnv, type WorkerEnv } from '../types';
 
 export type RssFeedLang = 'zh' | 'en';
@@ -405,16 +405,23 @@ function buildItemDescriptionHtml(
   const sourceName = firstNonBlank(item.sourceName, 'Fathom') ?? 'Fathom';
   const readerUrl = `${baseUrl}/items/${item.id}`;
   const hasScore = item.score !== null && item.score !== undefined && Number.isFinite(item.score);
+  const safeOriginalUrl = isSafeHttpUrl(item.canonicalUrl) ? item.canonicalUrl.trim() : null;
 
   if (lang === 'en') {
     const scorePart = hasScore ? ` · Score ${item.score}/100` : '';
+    const originalPart = safeOriginalUrl
+      ? ` · <a href="${escapeXml(safeOriginalUrl)}">Original source</a>`
+      : '';
     parts.push(
-      `<p>Source: ${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">Read full bilingual breakdown on Fathom</a></p>`
+      `<p>Source: ${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">Read full bilingual breakdown on Fathom</a>${originalPart}</p>`
     );
   } else {
     const scorePart = hasScore ? ` · AI 评分 ${item.score}/100` : '';
+    const originalPart = safeOriginalUrl
+      ? ` · <a href="${escapeXml(safeOriginalUrl)}">查看原文</a>`
+      : '';
     parts.push(
-      `<p>来源：${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">在 Fathom 查看双语拆解与相关动态</a></p>`
+      `<p>来源：${escapeXml(sourceName)}${scorePart} · <a href="${escapeXml(readerUrl)}">在 Fathom 查看双语拆解与相关动态</a>${originalPart}</p>`
     );
   }
 
@@ -502,11 +509,14 @@ export function buildCuratedRssXml(
     }
 
     const descriptionHtml = buildItemDescriptionHtml(item, normalizedLang, cleanBaseUrl);
+    // Preserve the existing canonicalUrl as <guid> to avoid duplicate pushes for existing RSS subscribers;
+    // fall back to readerUrl only if canonicalUrl is missing or not a valid http(s) URL.
+    const guidValue = isSafeHttpUrl(item.canonicalUrl) ? item.canonicalUrl.trim() : readerUrl;
 
     lines.push('    <item>');
     lines.push(`      <title>${escapeXml(itemTitle)}</title>`);
-    lines.push(`      <link>${escapeXml(item.canonicalUrl)}</link>`);
-    lines.push(`      <guid isPermaLink="true">${escapeXml(item.canonicalUrl)}</guid>`);
+    lines.push(`      <link>${escapeXml(readerUrl)}</link>`);
+    lines.push(`      <guid isPermaLink="true">${escapeXml(guidValue)}</guid>`);
     lines.push(`      <comments>${escapeXml(readerUrl)}</comments>`);
     lines.push(`      <pubDate>${escapeXml(formatRfc2822Utc(pubSource, fallbackNow))}</pubDate>`);
     for (const cat of categories) {
