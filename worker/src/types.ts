@@ -18,6 +18,8 @@ export interface WorkerEnv {
   FATHOM_FRONTEND_BASE_URL?: string;
   FATHOM_ADMIN_GITHUB_LOGINS?: string;
   FATHOM_CORS_ALLOWED_ORIGINS?: string;
+  INDEXNOW_KEY?: string;
+  INDEXNOW_ENABLED?: string;
 }
 
 export interface AuthUser {
@@ -174,6 +176,7 @@ export interface FetchRunSummary {
   sourcesProcessed: number;
   itemsDiscovered: number;
   itemsAnalyzed: number;
+  newPublicItemIds?: number[];
   errors: string[];
 }
 

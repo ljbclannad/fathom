@@ -1,5 +1,6 @@
 import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
 import { extractEventKey } from '../lib/clustering';
+import { isPubliclyIndexableItem } from '../lib/indexnow';
 import type {
   CleanupItemsResponse,
   FetchRunSummary,
@@ -471,6 +472,7 @@ export async function runFetchCycle(
       sourcesProcessed: 0,
       itemsDiscovered: 0,
       itemsAnalyzed: 0,
+      newPublicItemIds: [],
       errors: [],
     };
   }
@@ -562,6 +564,7 @@ export async function runFetchCycle(
   let itemsDiscovered = 0;
   let itemsAnalyzed = 0;
   let totalNewProcessed = 0;
+  const newPublicItemIds: number[] = [];
   const seenInRun = new Set<string>();
 
   for (const { source, signals } of collectedSources) {
@@ -658,6 +661,14 @@ export async function runFetchCycle(
       const analysis = await analyzeAndPersist(env, inserted, sql);
       if (analysis) {
         itemsAnalyzed++;
+        const insertedId = Number(inserted.id);
+        if (
+          Number.isSafeInteger(insertedId) &&
+          insertedId > 0 &&
+          isPubliclyIndexableItem(analysis)
+        ) {
+          newPublicItemIds.push(insertedId);
+        }
       }
     }
   }
@@ -668,6 +679,7 @@ export async function runFetchCycle(
     sourcesProcessed: sources.length,
     itemsDiscovered,
     itemsAnalyzed,
+    newPublicItemIds,
     errors,
   };
 }
