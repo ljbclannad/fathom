@@ -95,7 +95,7 @@ export function resolveCachePolicy(
   if (path === '/sitemap.xml' || path === '/llms.txt') {
     return { maxAge: 600, sMaxAge: 3600, swr: 7200 };
   }
-  if (path === '/weekly' || path === '/models') {
+  if (path === '/' || path === '/weekly' || path === '/models') {
     return { maxAge: 300, sMaxAge: 600, swr: 600 };
   }
 

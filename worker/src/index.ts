@@ -31,10 +31,14 @@ import { digestsRoutes, queryWeeklyTop } from './routes/digests';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  HOME_SSR_LIMIT,
+  injectHomeSeoHtml,
   injectModelsSeoHtml,
   injectWeeklySeoHtml,
+  isDefaultHomeSeoRequest,
   mapCardToLlmsTxtItem,
   queryEnabledSourceCount,
+  queryHomeSeoItems,
   querySitemapItems,
   type LlmsTxtItem,
   type LlmsTxtStats,
@@ -328,6 +332,87 @@ app.get('/llms.txt', async (c) => {
     status: 200,
     headers,
   });
+});
+
+// Dynamic Home `/` SEO HTML (preserves existing head meta/WebSite JSON-LD + injects ItemList JSON-LD & semantic pre-render)
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
+app.get('/', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+
+  // Skip default homepage SSR & edge cache when filter/search query params alter the feed (e.g. ?q=, ?pack=, ?sourceId=)
+  if (!isDefaultHomeSeoRequest(c.req.url)) {
+    return new Response(baseHtml, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'public, max-age=60',
+        Vary: 'Authorization, Cookie',
+        'X-Fathom-Cache': 'BYPASS',
+        ...HTML_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  // Normalize benign tracking params (utm_*, ref, etc.) to the canonical "/" cache key
+  const canonicalHomeUrl = new URL('/', c.req.url).toString();
+  const cacheKey = buildAssetVersionedCacheKey(canonicalHomeUrl, baseHtmlRes, baseHtml);
+
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
+  let injectedHtml = baseHtml;
+  let seoSucceeded = false;
+  try {
+    const sql = getSql(c.env);
+    const homeData = await queryHomeSeoItems(sql, HOME_SSR_LIMIT);
+    const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+    injectedHtml = injectHomeSeoHtml(baseHtml, homeData, baseUrl);
+    seoSucceeded = true;
+  } catch (err) {
+    console.warn('[fathom-worker] Dynamic Home SEO lookup failed for /:', err);
+  }
+
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : seoSucceeded
+      ? HTML_EDGE_CACHE_CONTROL
+      : 'public, max-age=30';
+
+  const response = new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      ...HTML_SECURITY_HEADERS,
+    },
+  });
+
+  if (edgeCache && seoSucceeded) {
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+  }
+
+  return response;
 });
 
 // Dynamic Weekly Top 10 SEO HTML (meta + ItemList JSON-LD + semantic pre-render)

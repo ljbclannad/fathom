@@ -176,12 +176,12 @@ describe('worker entrypoint routing & middleware', () => {
     const body = (await api404.json()) as { error: string };
     expect(body.error).toBe('NOT_FOUND');
 
-    const rootRes = await app.fetch(
-      new Request('https://fathom.example.workers.dev/'),
+    const sourcesRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/sources'),
       env
     );
-    expect(rootRes.status).toBe(200);
-    expect(await rootRes.text()).toBe('asset:/');
+    expect(sourcesRes.status).toBe(200);
+    expect(await sourcesRes.text()).toBe('asset:/sources');
 
     const mascotRes = await app.fetch(
       new Request('https://fathom.example.workers.dev/mascot/fathom-avatar.svg'),
@@ -236,6 +236,8 @@ describe('worker entrypoint routing & middleware', () => {
       const xml = await feedRes.text();
       expect(xml).toContain('<rss version="2.0"');
       expect(xml).toContain('[92分] Agent &amp; Eval &lt;Guide&gt;');
+      expect(xml).toContain('<link>https://fathom.example.workers.dev/items/42</link>');
+      expect(xml).toContain('<guid isPermaLink="true">https://example.com/signal?x=1&amp;y=2</guid>');
       expect(xml).toContain('<comments>https://fathom.example.workers.dev/items/42</comments>');
       expect(xml).toContain('https://fathom.example.workers.dev/items/42');
 
@@ -292,7 +294,7 @@ describe('worker entrypoint routing & middleware', () => {
     }
   });
 
-  it('attaches consistent browser security headers on Worker-served HTML routes (/weekly and /items/:id)', async () => {
+  it('attaches consistent browser security headers on Worker-served HTML routes (/, /weekly, and /items/:id)', async () => {
     const env = createTestEnv({
       ASSETS: {
         fetch: vi.fn(async () => {
@@ -312,6 +314,18 @@ describe('worker entrypoint routing & middleware', () => {
     const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
 
     try {
+      const homeRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/'),
+        env
+      );
+      expect(homeRes.status).toBe(200);
+      expect(homeRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(homeRes.headers.get('X-Frame-Options')).toBe('DENY');
+      expect(homeRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+      expect(homeRes.headers.get('Permissions-Policy')).toBe(
+        'camera=(), microphone=(), geolocation=()'
+      );
+
       const weeklyRes = await app.fetch(
         new Request('https://radar.manbangbang.com/weekly'),
         env

@@ -365,14 +365,16 @@ public class RssFeedService {
             itemTitle = localizedTitle;
         }
 
-        String canonicalUrl = item.canonicalUrl() != null ? item.canonicalUrl() : "";
+        String canonicalUrl = item.canonicalUrl() != null ? item.canonicalUrl().trim() : "";
         String readerUrl = cleanBaseUrl + "/items/" + item.id();
+        // Preserve existing canonicalUrl as <guid> to avoid duplicate pushes for existing RSS subscribers
+        String guidValue = isSafeHttpUrl(canonicalUrl) ? canonicalUrl : readerUrl;
         OffsetDateTime pubTime = effectiveTimestamp(item);
 
         xml.append("    <item>\n");
         xml.append("      <title>").append(escapeXml(itemTitle)).append("</title>\n");
-        xml.append("      <link>").append(escapeXml(canonicalUrl)).append("</link>\n");
-        xml.append("      <guid isPermaLink=\"true\">").append(escapeXml(canonicalUrl)).append("</guid>\n");
+        xml.append("      <link>").append(escapeXml(readerUrl)).append("</link>\n");
+        xml.append("      <guid isPermaLink=\"true\">").append(escapeXml(guidValue)).append("</guid>\n");
         xml.append("      <comments>").append(escapeXml(readerUrl)).append("</comments>\n");
         xml.append("      <pubDate>").append(escapeXml(formatRfc2822Utc(pubTime))).append("</pubDate>\n");
 
@@ -422,22 +424,45 @@ public class RssFeedService {
 
         String sourceName = firstNonBlank(item.sourceName(), "Fathom");
         String readerUrl = cleanBaseUrl + "/items/" + item.id();
+        String safeOriginalUrl = isSafeHttpUrl(item.canonicalUrl()) ? item.canonicalUrl().trim() : null;
         if (isEn) {
             html.append("<p>Source: ").append(escapeXml(sourceName));
             if (score != null) {
                 html.append(" · Score ").append(score).append("/100");
             }
             html.append(" · <a href=\"").append(escapeXml(readerUrl))
-                    .append("\">Read full bilingual breakdown on Fathom</a></p>");
+                    .append("\">Read full bilingual breakdown on Fathom</a>");
+            if (safeOriginalUrl != null) {
+                html.append(" · <a href=\"").append(escapeXml(safeOriginalUrl))
+                        .append("\">Original source</a>");
+            }
+            html.append("</p>");
         } else {
             html.append("<p>来源：").append(escapeXml(sourceName));
             if (score != null) {
                 html.append(" · AI 评分 ").append(score).append("/100");
             }
             html.append(" · <a href=\"").append(escapeXml(readerUrl))
-                    .append("\">在 Fathom 查看双语拆解与相关动态</a></p>");
+                    .append("\">在 Fathom 查看双语拆解与相关动态</a>");
+            if (safeOriginalUrl != null) {
+                html.append(" · <a href=\"").append(escapeXml(safeOriginalUrl))
+                        .append("\">查看原文</a>");
+            }
+            html.append("</p>");
         }
         return html.toString();
+    }
+
+    private static boolean isSafeHttpUrl(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
     private static List<String> resolveLocalizedHighlights(ItemCardDto item, AnalysisDto analysis, boolean isEn) {

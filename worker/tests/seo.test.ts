@@ -8,9 +8,13 @@ import { injectItemOgTags, queryItemForOg, type ItemOgRecord } from '../src/og';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  injectHomeSeoHtml,
   injectWeeklySeoHtml,
+  isDefaultHomeSeoRequest,
+  queryHomeSeoItems,
   querySitemapItems,
   safeJsonLd,
+  type HomeSeoData,
 } from '../src/seo';
 import type { ItemCard, WeeklyTopResponse, WorkerEnv } from '../src/types';
 
@@ -882,6 +886,293 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         expect(fallbackBody).toContain('## Core Pages');
         expect(fallbackBody).toContain('## Machine-Readable Feeds & Discovery');
         expect(fallbackBody).toContain("## This Week's Top 10 Must-Read Signals (Live)");
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('home `/` SSR pre-render, 24h fallback, XSS safety, and edge cache', () => {
+    it('classifies default vs non-default homepage query strings cleanly', () => {
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/')).toBe(true);
+      expect(
+        isDefaultHomeSeoRequest('https://radar.manbangbang.com/?utm_source=hn&utm_medium=social&ref=weekly')
+      ).toBe(true);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?fbclid=abc123&gclid=xyz')).toBe(true);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?q=mcp')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?pack=ai_agent')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?days=7')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?sourceId=12')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?sort=latest')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?tag=agent')).toBe(false);
+      expect(isDefaultHomeSeoRequest('https://radar.manbangbang.com/?verdict=must_read')).toBe(false);
+    });
+
+    it('preserves existing head meta/WebSite JSON-LD, injects ItemList JSON-LD & semantic pre-render with strict XSS escaping', () => {
+      const data: HomeSeoData = {
+        windowDays: 1,
+        items: [
+          {
+            id: 901,
+            title: 'Production Agent Evals',
+            titleZh: '生产级 Agent 评测指南',
+            titleEn: 'Production Agent Evals',
+            summaryZh: '系统拆解多轮 Agent 评测体系与上下文预算控制。',
+            summaryEn: 'A practical guide to production agent evaluations.',
+            oneLiner: 'Practical evals guide.',
+            rawSummary: null,
+            sourceName: 'Anthropic Engineering',
+            score: 94,
+            publishedAt: '2026-12-19T06:00:00.000Z',
+          },
+          {
+            id: 902,
+            title: 'XSS </script><script>alert(1)</script> $&',
+            titleZh: '安全测试 <img onerror=alert(1)> </script> $1',
+            titleEn: null,
+            summaryZh: '含 <b>标签</b> & "引号" 与 </script> 的摘要',
+            summaryEn: null,
+            oneLiner: null,
+            rawSummary: null,
+            sourceName: 'HN <script>bad()</script>',
+            score: 86,
+            publishedAt: '2026-12-19T05:00:00.000Z',
+          },
+        ],
+      };
+
+      const html = injectHomeSeoHtml(SAMPLE_INDEX_HTML, data, 'https://radar.manbangbang.com');
+
+      // Preserves existing <title>, <meta>, canonical, and WebSite JSON-LD
+      expect(html).toContain('<title>Fathom — AI 工程与开发者信号雷达 · 双语验货与精选 RSS</title>');
+      expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/" />');
+      expect(html).toContain('免费、无广告的 AI 工程与开发者信号雷达');
+
+      const blocks = extractJsonLdBlocks(html);
+      expect(blocks.find((b) => b['@type'] === 'WebSite')).toBeDefined();
+      const itemList = blocks.find((b) => b['@type'] === 'ItemList') as {
+        numberOfItems: number;
+        url: string;
+        itemListElement: Array<{ position: number; name: string; url: string }>;
+      };
+      expect(itemList).toBeDefined();
+      expect(itemList.url).toBe('https://radar.manbangbang.com/');
+      expect(itemList.numberOfItems).toBe(2);
+      expect(itemList.itemListElement[0]).toEqual({
+        '@type': 'ListItem',
+        position: 1,
+        name: '生产级 Agent 评测指南',
+        url: 'https://radar.manbangbang.com/items/901',
+      });
+
+      // Semantic HTML inside #root with internal links & item metadata
+      expect(html).toContain('<div id="root"><main');
+      expect(html).toContain('<h1>Fathom — AI 工程与开发者信号雷达</h1>');
+      expect(html).toContain('<h2>近 24 小时高分信号</h2>');
+      expect(html).toContain(
+        '<a href="/items/901">生产级 Agent 评测指南</a>（AI 评分 94/100 · 来源：Anthropic Engineering）'
+      );
+      expect(html).toContain('<p>系统拆解多轮 Agent 评测体系与上下文预算控制。</p>');
+
+      // Required site navigation internal links
+      expect(html).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(html).toContain('<a href="/models">新模型速览</a>');
+      expect(html).toContain('<a href="/digest">每日简报</a>');
+      expect(html).toContain('<a href="/sources">信源目录</a>');
+      expect(html).toContain('<a href="/api/feed.xml">RSS 订阅</a>');
+
+      // XSS escaping & brand compliance
+      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).not.toContain('<script>bad()</script>');
+      expect(html).not.toContain('<img onerror=alert(1)>');
+      expect(html).toContain('&lt;img onerror=alert(1)&gt; &lt;/script&gt; $1');
+      expect(html).toContain('来源：HN &lt;script&gt;bad()&lt;/script&gt;');
+      expect(html).toContain('含 &lt;b&gt;标签&lt;/b&gt; &amp; &quot;引号&quot; 与 &lt;/script&gt; 的摘要');
+      expect(html).not.toContain('开源');
+      expect(html.toLowerCase()).not.toContain('ljbclannad');
+    });
+
+    it('uses 1 lean 24h SQL query when 24h has enough signals, and falls back to 7d without duplicates when 24h is sparse', async () => {
+      const makeRow = (id: number, score: number) => ({
+        id,
+        title: `Signal ${id}`,
+        raw_summary: `Raw ${id}`,
+        published_at: '2026-12-19T06:00:00.000Z',
+        source_name: 'AI Lab',
+        title_zh: `信号 #${id}`,
+        title_en: `Signal #${id}`,
+        summary_zh: `摘要 #${id}`,
+        summary_en: `Summary #${id}`,
+        one_liner: `One liner #${id}`,
+        score,
+      });
+
+      // 1. Sufficient 24h items (>= 8) -> single SQL query
+      const fastQuery = vi.fn(async (sqlText: string, params: unknown[]) => {
+        expect(sqlText).not.toContain('raw_content');
+        expect(sqlText).not.toContain('skill_md_content');
+        expect(sqlText).toContain("<> 'skip'");
+        expect(sqlText).toContain('ORDER BY COALESCE(a.score, 0) DESC');
+        expect(params).toEqual([1, 20]);
+        return Array.from({ length: 10 }, (_, idx) => makeRow(100 + idx, 95 - idx));
+      });
+      const fastSql = Object.assign(vi.fn(), { query: fastQuery }) as unknown as SqlClient;
+      const fastResult = await queryHomeSeoItems(fastSql, 20);
+      expect(fastQuery).toHaveBeenCalledTimes(1);
+      expect(fastResult.windowDays).toBe(1);
+      expect(fastResult.items).toHaveLength(10);
+
+      // 2. Sparse 24h (2 items) -> falls back to 7d and merges without duplicate IDs
+      const fallbackQuery = vi.fn(async (_sqlText: string, params: unknown[]) => {
+        if (params[0] === 1) {
+          return [makeRow(201, 92), makeRow(202, 88)];
+        }
+        return [
+          makeRow(201, 92), // duplicate from 24h
+          makeRow(203, 95),
+          makeRow(204, 90),
+          makeRow(205, 87),
+          makeRow(206, 86),
+          makeRow(207, 85),
+          makeRow(208, 84),
+        ];
+      });
+      const fallbackSql = Object.assign(vi.fn(), { query: fallbackQuery }) as unknown as SqlClient;
+      const fallbackResult = await queryHomeSeoItems(fallbackSql, 20);
+      expect(fallbackQuery).toHaveBeenCalledTimes(2);
+      expect(fallbackResult.windowDays).toBe(7);
+      expect(fallbackResult.items.map((item) => item.id)).toEqual([201, 202, 203, 204, 205, 206, 207, 208]);
+    });
+
+    it('serves edge-cached GET / HTML (MISS -> HIT including utm params), busts on asset hash change, bypasses filter params/auth, and falls back on DB error', async () => {
+      expect(resolveCachePolicy('/')).toEqual({
+        maxAge: 300,
+        sMaxAge: 600,
+        swr: 600,
+      });
+
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const v1Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-HOMEV1.js');
+      const v2Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-HOMEV2.js');
+
+      const assetsFetch = vi.fn(async () => {
+        return new Response(v1Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"home-v1"' },
+        });
+      });
+
+      const query = vi.fn(async () =>
+        Array.from({ length: 8 }, (_, idx) => ({
+          id: 500 + idx,
+          title: `Signal ${idx}`,
+          raw_summary: `Raw summary ${idx}`,
+          published_at: '2026-12-19T06:00:00.000Z',
+          source_name: 'OpenAI Engineering',
+          title_zh: `首页高分信号 #${idx + 1}`,
+          title_en: `Top Home Signal #${idx + 1}`,
+          summary_zh: `第 ${idx + 1} 条首页预渲染摘要。`,
+          summary_en: `Home SSR summary #${idx + 1}.`,
+          one_liner: `One liner #${idx + 1}`,
+          score: 95 - idx,
+        }))
+      );
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      // 1. First anonymous GET / -> MISS, injects SSR items & nav links, caches under canonical "/"
+      const res1 = await app.fetch(new Request('https://radar.manbangbang.com/'), env);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+      expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(res1.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+      );
+      expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res1.headers.get('X-Frame-Options')).toBe('DENY');
+      expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+      expect(res1.headers.get('Permissions-Policy')).toBe(
+        'camera=(), microphone=(), geolocation=()'
+      );
+      const html1 = await res1.text();
+      expect(html1).toContain('<a href="/items/500">首页高分信号 #1</a>');
+      expect(html1).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(html1).toContain('<a href="/models">新模型速览</a>');
+      expect(html1).toContain('<a href="/digest">每日简报</a>');
+      expect(html1).toContain('<a href="/sources">信源目录</a>');
+      expect(html1).toContain('<a href="/api/feed.xml">RSS 订阅</a>');
+      expect(html1).toContain('/assets/index-HOMEV1.js');
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // 2. Second anonymous GET / with benign utm params -> HIT with zero extra DB calls
+      const res2 = await app.fetch(
+        new Request('https://radar.manbangbang.com/?utm_source=twitter&ref=launch'),
+        env
+      );
+      expect(res2.status).toBe(200);
+      expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await res2.text()).toBe(html1);
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // 3. Filter/search query params (?q=mcp) bypass SSR DB query & return SPA shell cleanly
+      const filteredRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/?q=mcp'),
+        env
+      );
+      expect(filteredRes.status).toBe(200);
+      expect(filteredRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(filteredRes.headers.get('X-Frame-Options')).toBe('DENY');
+      expect(await filteredRes.text()).toBe(v1Html);
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // 4. Authenticated request bypasses edge cache cleanly
+      const putCountBeforeAuth = mockCache.put.mock.calls.length;
+      const authRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/', {
+          headers: { Cookie: 'fathom_session=secret-token' },
+        }),
+        env
+      );
+      expect(authRes.status).toBe(200);
+      expect(authRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(authRes.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeAuth);
+
+      // 5. Redeploy with new asset hash busts cache (MISS) & serves v2 bundle
+      assetsFetch.mockImplementationOnce(async () => {
+        return new Response(v2Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"home-v2"' },
+        });
+      });
+      const res3 = await app.fetch(new Request('https://radar.manbangbang.com/'), env);
+      expect(res3.status).toBe(200);
+      expect(res3.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await res3.text()).toContain('/assets/index-HOMEV2.js');
+
+      // 6. DB failure on uncached key falls back cleanly to plain SPA HTML without caching
+      mockCache.store.clear();
+      const putCountBeforeErr = mockCache.put.mock.calls.length;
+      query.mockRejectedValue(new Error('Neon unavailable'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const fallbackRes = await app.fetch(new Request('https://radar.manbangbang.com/'), env);
+        expect(fallbackRes.status).toBe(200);
+        expect(fallbackRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+        expect(fallbackRes.headers.get('Cache-Control')).toBe('public, max-age=30');
+        expect(await fallbackRes.text()).toBe(v1Html);
+        expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeErr);
       } finally {
         warnSpy.mockRestore();
       }

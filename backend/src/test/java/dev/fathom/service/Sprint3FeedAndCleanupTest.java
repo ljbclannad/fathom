@@ -220,17 +220,19 @@ class Sprint3FeedAndCleanupTest {
         // Ordered by COALESCE(published_at, fetched_at) DESC: item 102 (May 6) before item 101 (May 5)
         Element firstItem = (Element) itemNodes.item(0);
         assertThat(childText(firstItem, "title")).isEqualTo("[88分] FlashMLA 核函数 H800 吞吐基准");
+        assertThat(childText(firstItem, "link")).isEqualTo("https://radar.manbangbang.com/items/102");
+        assertThat(childText(firstItem, "guid")).isEqualTo("https://example.com/flashmla");
         assertThat(childText(firstItem, "comments")).isEqualTo("https://radar.manbangbang.com/items/102");
         assertThat(childText(firstItem, "pubDate")).isEqualTo("Wed, 06 May 2026 14:15:00 GMT");
         assertThat(childText(firstItem, "pubDate")).matches(RFC_2822_UTC_PATTERN);
         assertThat(childText(firstItem, "description"))
                 .contains("<p>在 H800 上实现 2.4 倍解码吞吐提升。</p>")
                 .contains("<li>FP8 KV 缓存优化</li>")
-                .contains("<p>来源：AI Engineering · AI 评分 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">在 Fathom 查看双语拆解与相关动态</a></p>");
+                .contains("<p>来源：AI Engineering · AI 评分 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">在 Fathom 查看双语拆解与相关动态</a> · <a href=\"https://example.com/flashmla\">查看原文</a></p>");
 
         Element secondItem = (Element) itemNodes.item(1);
         assertThat(childText(secondItem, "title")).isEqualTo("[94分] MCP <沙箱> & \"智能体\" 隔离框架");
-        assertThat(childText(secondItem, "link")).isEqualTo("https://example.com/mcp?a=1&b=2");
+        assertThat(childText(secondItem, "link")).isEqualTo("https://radar.manbangbang.com/items/101");
         assertThat(childText(secondItem, "guid")).isEqualTo("https://example.com/mcp?a=1&b=2");
         assertThat(childText(secondItem, "comments")).isEqualTo("https://radar.manbangbang.com/items/101");
         assertThat(childText(secondItem, "pubDate")).isEqualTo("Tue, 05 May 2026 08:30:00 GMT");
@@ -242,7 +244,7 @@ class Sprint3FeedAndCleanupTest {
                 .contains("<li>支持 A &amp; B 工作流</li>")
                 .contains("<li>低开销策略拦截</li>")
                 .doesNotContain("超出3条应被截断")
-                .contains("来源：Agent &amp; &lt;Ops&gt; Radar · AI 评分 94/100 · <a href=\"https://radar.manbangbang.com/items/101\">在 Fathom 查看双语拆解与相关动态</a>");
+                .contains("来源：Agent &amp; &lt;Ops&gt; Radar · AI 评分 94/100 · <a href=\"https://radar.manbangbang.com/items/101\">在 Fathom 查看双语拆解与相关动态</a> · <a href=\"https://example.com/mcp?a=1&amp;b=2\">查看原文</a>");
 
         // 2. lang=en returns English titles, [score/100], English summaries/highlights & English backlink
         ResponseEntity<byte[]> enRes = controller.getCuratedRssFeed(
@@ -260,16 +262,20 @@ class Sprint3FeedAndCleanupTest {
         assertThat(enItems.getLength()).isEqualTo(2);
         Element enFirst = (Element) enItems.item(0);
         assertThat(childText(enFirst, "title")).isEqualTo("[88/100] FlashMLA Kernel Benchmarks on H800");
+        assertThat(childText(enFirst, "link")).isEqualTo("https://radar.manbangbang.com/items/102");
+        assertThat(childText(enFirst, "guid")).isEqualTo("https://example.com/flashmla");
         assertThat(childText(enFirst, "comments")).isEqualTo("https://radar.manbangbang.com/items/102");
         assertThat(childText(enFirst, "description"))
                 .contains("<p>Delivers 2.4x decode throughput on H800.</p>")
                 .contains("<li>FP8 KV cache</li>")
-                .contains("<p>Source: AI Engineering · Score 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">Read full bilingual breakdown on Fathom</a></p>");
+                .contains("<p>Source: AI Engineering · Score 88/100 · <a href=\"https://radar.manbangbang.com/items/102\">Read full bilingual breakdown on Fathom</a> · <a href=\"https://example.com/flashmla\">Original source</a></p>");
         Element enSecond = (Element) enItems.item(1);
         assertThat(childText(enSecond, "title")).isEqualTo("[94/100] MCP <Sandbox> & \"Agent\" Isolation Harness");
+        assertThat(childText(enSecond, "link")).isEqualTo("https://radar.manbangbang.com/items/101");
         assertThat(childText(enSecond, "description"))
                 .contains("Isolates tool calls with &lt;strict&gt; sandboxing &amp; policy checks.")
                 .contains("<li>Zero-trust &lt;shell&gt; isolation</li>")
+                .contains("<a href=\"https://example.com/mcp?a=1&amp;b=2\">Original source</a>")
                 .doesNotContain("Fourth highlight truncated");
 
         // 3. Keyword filter (?q=mcp) filters across title/titleZh/titleEn/summary/oneLiner/tags/sourceName
