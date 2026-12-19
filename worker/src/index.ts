@@ -21,6 +21,7 @@ import {
   getDefaultEdgeCache,
   hasAuthCredentials,
 } from './lib/edgeCache';
+import { resolveIndexNowKey, submitIndexNowForItems } from './lib/indexnow';
 import {
   injectItemOgTags,
   parsePositiveItemId,
@@ -610,6 +611,22 @@ app.get('/items/:id', async (c) => {
   return response;
 });
 
+// Serve IndexNow domain verification key file for both default key and custom env.INDEXNOW_KEY
+app.get('/:keyFile{[a-zA-Z0-9-]+\\.txt}', async (c, next) => {
+  const activeKey = resolveIndexNowKey(c.env);
+  if (activeKey && c.req.param('keyFile') === `${activeKey}.txt`) {
+    return new Response(activeKey, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        ...TEXT_SECURITY_HEADERS,
+      },
+    });
+  }
+  return next();
+});
+
 // Serve static SPA assets & /mascot/* from Workers Static Assets binding
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
@@ -659,16 +676,26 @@ export default {
           console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
         }
         const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, initialSubrequests);
+        let newPublicItemIds: number[] = [];
         try {
-          await runFetchCycle(env, {
+          const fetchSummary = await runFetchCycle(env, {
             batchSize,
             maxNewItems,
             subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
             initialSubrequests,
             budget,
           });
+          newPublicItemIds = fetchSummary.newPublicItemIds ?? [];
         } catch (err) {
           console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
+        }
+        if (newPublicItemIds.length > 0) {
+          try {
+            budget.record(1);
+            await submitIndexNowForItems(env, newPublicItemIds);
+          } catch (err) {
+            console.warn('[fathom-worker] Scheduled IndexNow push failed (best-effort):', err);
+          }
         }
         try {
           await healTopRecentBilingualGaps(

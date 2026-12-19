@@ -1,6 +1,12 @@
 import { Hono, type Context } from 'hono';
 import { requireAdmin } from '../auth';
 import { asJson, getSql } from '../db';
+import {
+  INDEXNOW_MAX_URLS_PER_BATCH,
+  submitIndexNowForItems,
+} from '../lib/indexnow';
+import { resolvePublicBaseUrl } from '../og';
+import { SITEMAP_MIN_SCORE } from '../seo';
 import type {
   AppEnv,
   OpmlImportResponse,
@@ -542,6 +548,76 @@ itemActionRoutes.post('/reanalyze-batch', requireAdmin, async (c) => {
     onlyMissingBilingual:
       typeof body.onlyMissingBilingual === 'boolean' ? body.onlyMissingBilingual : undefined,
   });
+  return c.json(result);
+});
+
+itemActionRoutes.post('/indexnow-push', requireAdmin, async (c) => {
+  let body: {
+    limit?: number;
+    minScore?: number;
+    itemIds?: number[];
+    includeHubs?: boolean;
+  } = {};
+  try {
+    const text = await c.req.text();
+    if (text.trim()) {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as {
+          limit?: number;
+          minScore?: number;
+          itemIds?: number[];
+          includeHubs?: boolean;
+        };
+      } else {
+        return c.json({ error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400);
+      }
+    }
+  } catch {
+    return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON request body.' }, 400);
+  }
+
+  const limit =
+    typeof body.limit === 'number' && Number.isFinite(body.limit)
+      ? Math.max(1, Math.min(Math.trunc(body.limit), INDEXNOW_MAX_URLS_PER_BATCH))
+      : 50;
+  const minScore =
+    typeof body.minScore === 'number' && Number.isFinite(body.minScore)
+      ? Math.max(0, Math.min(Math.trunc(body.minScore), 100))
+      : SITEMAP_MIN_SCORE;
+  const includeHubs = typeof body.includeHubs === 'boolean' ? body.includeHubs : true;
+
+  let itemIds: number[];
+  if (Array.isArray(body.itemIds)) {
+    itemIds = body.itemIds
+      .map((entry) => Number(entry))
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+      .slice(0, INDEXNOW_MAX_URLS_PER_BATCH);
+  } else {
+    const sql = getSql(c.env);
+    const rows = (await sql.query(
+      `
+        SELECT i.id
+        FROM items i
+        INNER JOIN item_analyses a ON a.item_id = i.id
+        WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
+          AND COALESCE(a.score, 0) >= $1
+        ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+        LIMIT $2
+      `,
+      [minScore, limit]
+    )) as DbRow[];
+    itemIds = (rows ?? [])
+      .map((row) => Number(row.id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
+  }
+
+  const result = await submitIndexNowForItems(c.env, itemIds, {
+    baseUrl: resolvePublicBaseUrl(c.env, c.req.url),
+    includeHubs,
+    maxUrls: INDEXNOW_MAX_URLS_PER_BATCH,
+  });
+
   return c.json(result);
 });
 

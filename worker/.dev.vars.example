@@ -35,3 +35,7 @@ FATHOM_ADMIN_GITHUB_LOGINS=
 
 # Comma-separated allowed CORS origins (optional; same-origin SPA needs no CORS)
 FATHOM_CORS_ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost:8787
+
+# Optional IndexNow auto-push controls (enabled by default on production HTTPS host)
+# INDEXNOW_ENABLED=true
+# INDEXNOW_KEY=
