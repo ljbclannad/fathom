@@ -52,6 +52,10 @@ import {
 
 const PUBLIC_MODELS_URL = 'https://radar.manbangbang.com/models';
 
+function hasValidRelatedItemId(id: number | null | undefined): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 type ScenarioSelection = 'all' | 'new' | ModelCategoryCode;
 type ModelsViewMode = 'cards' | 'table';
 
@@ -282,7 +286,7 @@ export function ModelsGuidePage() {
   };
 
   const handleOpenModelDetail = (model: ConsumerModelCard) => {
-    if (model.relatedItemId !== null) {
+    if (hasValidRelatedItemId(model.relatedItemId)) {
       navigate(`/items/${model.relatedItemId}`, { state: itemLinkState });
       return;
     }
@@ -868,7 +872,7 @@ function ModelConsumerCard({
           </Button>
         </div>
 
-        {model.relatedItemId !== null ? (
+        {hasValidRelatedItemId(model.relatedItemId) ? (
           <Link
             to={`/items/${model.relatedItemId}`}
             state={itemLinkState}
@@ -1025,7 +1029,7 @@ function ModelsComparisonTable({
                   </a>
                   <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground">
                     <span>
-                      {model.relatedItemId !== null
+                      {hasValidRelatedItemId(model.relatedItemId)
                         ? t('models.action.deepDive')
                         : t('models.action.viewDetails')}
                     </span>
@@ -1172,7 +1176,7 @@ function ModelsComparisonTable({
                         <span>{t('models.action.openOfficialShort')}</span>
                         <ExternalLink className="size-3" />
                       </a>
-                      {model.relatedItemId !== null ? (
+                      {hasValidRelatedItemId(model.relatedItemId) ? (
                         <Link
                           to={`/items/${model.relatedItemId}`}
                           state={itemLinkState}

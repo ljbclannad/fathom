@@ -70,6 +70,7 @@ export default function App() {
                     <Suspense fallback={<RoutePageFallback />}>
                       <Routes>
                         <Route path="/" element={<RadarFeedPage />} />
+                        <Route path="/items" element={<Navigate to="/" replace />} />
                         <Route path="/items/:id" element={<ItemDetailPage />} />
                         <Route path="/sources" element={<SourcesPage />} />
                         <Route path="/library" element={<LibraryPage />} />

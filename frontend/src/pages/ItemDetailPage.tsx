@@ -97,6 +97,8 @@ interface QaEntry {
 
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const normalizedId = id?.trim() ?? '';
+  const hasValidItemId = /^[1-9]\d*$/.test(normalizedId);
   const location = useLocation();
   const backTarget = resolveBackTarget(location.state);
   const { isAuthenticated, isAdmin, requireAuth, requireAdmin, openLoginModal } = useAuth();
@@ -145,9 +147,9 @@ export function ItemDetailPage() {
   ];
 
   const { data: item, isLoading, error } = useQuery({
-    queryKey: ['item', id],
-    queryFn: () => api.getItem(id!),
-    enabled: Boolean(id),
+    queryKey: ['item', normalizedId],
+    queryFn: () => api.getItem(normalizedId),
+    enabled: hasValidItemId,
   });
 
   const metaTitle = item
@@ -179,7 +181,7 @@ export function ItemDetailPage() {
   usePageMeta({
     title: metaTitle,
     description: metaDescription,
-    canonicalPath: item ? `/items/${item.id}` : id ? `/items/${id}` : '/',
+    canonicalPath: item ? `/items/${item.id}` : hasValidItemId ? `/items/${normalizedId}` : '/',
   });
 
   useEffect(() => {
@@ -226,7 +228,7 @@ export function ItemDetailPage() {
     mutationFn: (payload: { isBookmarked?: boolean; isRead?: boolean; noteMarkdown?: string }) =>
       api.updateNote(item!.id, payload),
     onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: ['item', id] });
+      void queryClient.invalidateQueries({ queryKey: ['item', normalizedId] });
       void queryClient.invalidateQueries({ queryKey: ['items'] });
       void queryClient.invalidateQueries({ queryKey: ['library'] });
       void queryClient.invalidateQueries({ queryKey: ['stats'] });
@@ -258,7 +260,7 @@ export function ItemDetailPage() {
   const reanalyzeMutation = useMutation({
     mutationFn: () => api.reanalyzeItem(item!.id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['item', id] });
+      void queryClient.invalidateQueries({ queryKey: ['item', normalizedId] });
       void queryClient.invalidateQueries({ queryKey: ['items'] });
       void queryClient.invalidateQueries({ queryKey: ['stats'] });
     },
