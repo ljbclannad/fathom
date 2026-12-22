@@ -540,6 +540,20 @@ app.get('/models', async (c) => {
   return response;
 });
 
+// Canonical 301 redirect for bare /items and /items/ paths back to home `/`
+const redirectBareItemsToHome = () =>
+  new Response(null, {
+    status: 301,
+    headers: {
+      Location: '/',
+      'Cache-Control': 'public, max-age=3600, s-maxage=86400',
+      ...TEXT_SECURITY_HEADERS,
+    },
+  });
+
+app.on(['GET', 'HEAD'], '/items', redirectBareItemsToHome);
+app.on(['GET', 'HEAD'], '/items/', redirectBareItemsToHome);
+
 // Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id
 // Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
 app.get('/items/:id', async (c) => {

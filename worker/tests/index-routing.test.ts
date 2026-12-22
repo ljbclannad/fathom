@@ -353,4 +353,92 @@ describe('worker entrypoint routing & middleware', () => {
       sqlSpy.mockRestore();
     }
   });
+
+  it('returns 301 to / for bare /items and /items/ (GET/HEAD) while preserving /items/:id and invalid-ID fallback', async () => {
+    const assetsFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const pathname = new URL(url).pathname;
+      if (pathname === '/') {
+        return new Response(
+          '<!doctype html><html><head><title>Fathom</title><link rel="canonical" href="https://radar.manbangbang.com/" /></head><body><div id="root"></div></body></html>',
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }
+        );
+      }
+      return new Response(`asset:${pathname}`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    });
+
+    const env = createTestEnv({
+      ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+      FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+    });
+
+    const query = vi.fn(async () => [
+      {
+        id: 736,
+        title: 'Valid Signal',
+        source_name: 'Anthropic Engineering',
+        title_zh: '合法信号详情',
+        summary_zh: '验证 /items/:id 正常返回 SSR HTML。',
+        summary_en: 'Verifies /items/:id still returns SSR HTML.',
+        one_liner: 'Valid item.',
+        score: 90,
+      },
+    ]);
+    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+    try {
+      const redirectCases: Array<{ method: 'GET' | 'HEAD'; url: string }> = [
+        { method: 'GET', url: 'https://radar.manbangbang.com/items/' },
+        { method: 'GET', url: 'https://radar.manbangbang.com/items' },
+        { method: 'HEAD', url: 'https://radar.manbangbang.com/items/' },
+        { method: 'HEAD', url: 'https://radar.manbangbang.com/items' },
+        { method: 'GET', url: 'https://radar.manbangbang.com/items/?utm_source=test' },
+      ];
+
+      for (const tc of redirectCases) {
+        const res = await app.fetch(new Request(tc.url, { method: tc.method }), env);
+        expect(res.status, `${tc.method} ${tc.url}`).toBe(301);
+        expect(res.headers.get('Location'), `${tc.method} ${tc.url}`).toBe('/');
+        expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+        expect(res.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+        expect(await res.text()).toBe('');
+      }
+      expect(assetsFetch).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
+
+      // Valid positive numeric /items/:id continues returning 200 SSR HTML
+      const validItemRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/736'),
+        env
+      );
+      expect(validItemRes.status).toBe(200);
+      expect(validItemRes.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+      const validHtml = await validItemRes.text();
+      expect(validHtml).toContain('[90分] 合法信号详情 — Fathom');
+      expect(validHtml).toContain(
+        '<link rel="canonical" href="https://radar.manbangbang.com/items/736" />'
+      );
+      expect(query).toHaveBeenCalledTimes(1);
+
+      // Non-numeric / invalid item IDs safely delegate to ASSETS with zero extra DB queries
+      for (const invalidPath of ['/items/not-an-id', '/items/0', '/items/undefined']) {
+        const res = await app.fetch(
+          new Request(`https://radar.manbangbang.com${invalidPath}`),
+          env
+        );
+        expect(res.status, invalidPath).toBe(200);
+        expect(await res.text(), invalidPath).toBe(`asset:${invalidPath}`);
+      }
+      expect(query).toHaveBeenCalledTimes(1);
+    } finally {
+      sqlSpy.mockRestore();
+    }
+  });
 });
