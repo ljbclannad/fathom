@@ -110,10 +110,20 @@ export function isNonProductionHost(hostname: string): boolean {
 
 /**
  * Matches Fathom's public /sitemap.xml indexability threshold:
- * analyzed item with verdict != 'skip' and score >= SITEMAP_MIN_SCORE (60).
+ * analyzed item with verdict != 'skip', score >= SITEMAP_MIN_SCORE (75),
+ * and non-empty summary when summary fields are present.
  */
 export function isPubliclyIndexableItem(
-  analysis: { verdict?: string | null; score?: number | null } | null | undefined
+  analysis:
+    | {
+        verdict?: string | null;
+        score?: number | null;
+        summaryZh?: string | null;
+        summaryEn?: string | null;
+        oneLiner?: string | null;
+      }
+    | null
+    | undefined
 ): boolean {
   if (!analysis) {
     return false;
@@ -128,7 +138,20 @@ export function isPubliclyIndexableItem(
       : analysis.score !== null && analysis.score !== undefined && String(analysis.score).trim() !== ''
         ? Number(analysis.score)
         : Number.NaN;
-  return Number.isFinite(score) && score >= SITEMAP_MIN_SCORE;
+  if (!Number.isFinite(score) || score < SITEMAP_MIN_SCORE) {
+    return false;
+  }
+  const hasSummaryField =
+    'summaryZh' in analysis || 'summaryEn' in analysis || 'oneLiner' in analysis;
+  if (hasSummaryField) {
+    const hasNonEmptySummary = [analysis.summaryZh, analysis.summaryEn, analysis.oneLiner].some(
+      (val) => typeof val === 'string' && val.trim().length > 0
+    );
+    if (!hasNonEmptySummary) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function normalizePositiveItemIds(itemIds: readonly number[]): number[] {

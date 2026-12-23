@@ -26,21 +26,31 @@ import {
   injectItemOgTags,
   parsePositiveItemId,
   queryItemForOg,
+  queryItemResonanceForSeo,
+  queryRelatedItemsForSeo,
   resolvePublicBaseUrl,
+  type ItemOgRecord,
 } from './og';
 import { digestsRoutes, queryWeeklyTop } from './routes/digests';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  DIGEST_SSR_LIMIT,
   HOME_SSR_LIMIT,
+  injectDigestSeoHtml,
   injectHomeSeoHtml,
   injectModelsSeoHtml,
+  injectNotFoundSeoHtml,
+  injectSourcesSeoHtml,
   injectWeeklySeoHtml,
   isDefaultHomeSeoRequest,
   mapCardToLlmsTxtItem,
+  queryDigestSeoData,
   queryEnabledSourceCount,
   queryHomeSeoItems,
   querySitemapItems,
+  querySourcesSeoData,
+  SOURCES_SSR_LIMIT,
   type LlmsTxtItem,
   type LlmsTxtStats,
 } from './seo';
@@ -540,6 +550,136 @@ app.get('/models', async (c) => {
   return response;
 });
 
+// Dynamic Daily Digest SEO HTML (meta + CollectionPage/ItemList JSON-LD + semantic pre-render)
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
+app.get('/digest', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  const canonicalDigestUrl = new URL('/digest', c.req.url).toString();
+  const cacheKey = buildAssetVersionedCacheKey(canonicalDigestUrl, baseHtmlRes, baseHtml);
+
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
+  let injectedHtml = baseHtml;
+  let seoSucceeded = false;
+  try {
+    const sql = getSql(c.env);
+    const digests = await queryDigestSeoData(sql, DIGEST_SSR_LIMIT);
+    const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+    injectedHtml = injectDigestSeoHtml(baseHtml, digests, baseUrl);
+    seoSucceeded = true;
+  } catch (err) {
+    console.warn('[fathom-worker] Dynamic Digest SEO lookup failed for /digest:', err);
+  }
+
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : seoSucceeded
+      ? HTML_EDGE_CACHE_CONTROL
+      : 'public, max-age=30';
+
+  const response = new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      ...HTML_SECURITY_HEADERS,
+    },
+  });
+
+  if (edgeCache && seoSucceeded) {
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+  }
+
+  return response;
+});
+
+// Dynamic Sources Directory SEO HTML (meta + CollectionPage/ItemList JSON-LD + semantic pre-render)
+// Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
+app.get('/sources', async (c) => {
+  if (!c.env.ASSETS) {
+    return c.json(
+      {
+        error: 'NOT_FOUND',
+        message: 'Static asset binding is not configured.',
+      },
+      404
+    );
+  }
+
+  const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+  if (!baseHtmlRes.ok) {
+    return baseHtmlRes;
+  }
+
+  const baseHtml = await baseHtmlRes.text();
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
+  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
+  const canonicalSourcesUrl = new URL('/sources', c.req.url).toString();
+  const cacheKey = buildAssetVersionedCacheKey(canonicalSourcesUrl, baseHtmlRes, baseHtml);
+
+  const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
+  let injectedHtml = baseHtml;
+  let seoSucceeded = false;
+  try {
+    const sql = getSql(c.env);
+    const sources = await querySourcesSeoData(sql, SOURCES_SSR_LIMIT);
+    const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+    injectedHtml = injectSourcesSeoHtml(baseHtml, sources, baseUrl);
+    seoSucceeded = true;
+  } catch (err) {
+    console.warn('[fathom-worker] Dynamic Sources SEO lookup failed for /sources:', err);
+  }
+
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : seoSucceeded
+      ? HTML_EDGE_CACHE_CONTROL
+      : 'public, max-age=30';
+
+  const response = new Response(injectedHtml, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': cacheControl,
+      Vary: 'Authorization, Cookie',
+      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      ...HTML_SECURITY_HEADERS,
+    },
+  });
+
+  if (edgeCache && seoSucceeded) {
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+  }
+
+  return response;
+});
+
 // Canonical 301 redirect for bare /items and /items/ paths back to home `/`
 const redirectBareItemsToHome = () =>
   new Response(null, {
@@ -555,6 +695,7 @@ app.on(['GET', 'HEAD'], '/items', redirectBareItemsToHome);
 app.on(['GET', 'HEAD'], '/items/', redirectBareItemsToHome);
 
 // Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id
+// Returns real HTTP 404 (noindex, follow + semantic nav) for invalid, missing, or skip items.
 // Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
 app.get('/items/:id', async (c) => {
   if (!c.env.ASSETS) {
@@ -567,9 +708,22 @@ app.get('/items/:id', async (c) => {
     );
   }
 
+  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
   const itemId = parsePositiveItemId(c.req.param('id'));
   if (itemId === null) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
+    const baseHtml = baseHtmlRes.ok ? await baseHtmlRes.text() : '';
+    const notFoundHtml = injectNotFoundSeoHtml(baseHtml, 'invalid_id');
+    return new Response(notFoundHtml, {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'no-store',
+        Vary: 'Authorization, Cookie',
+        'X-Fathom-Cache': 'BYPASS',
+        ...HTML_SECURITY_HEADERS,
+      },
+    });
   }
 
   const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
@@ -578,34 +732,62 @@ app.get('/items/:id', async (c) => {
   }
 
   const baseHtml = await baseHtmlRes.text();
-  const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
   const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
-  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+  const canonicalItemUrl = new URL(`/items/${itemId}`, c.req.url).toString();
+  const cacheKey = buildAssetVersionedCacheKey(canonicalItemUrl, baseHtmlRes, baseHtml);
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
     return cachedResponse;
   }
 
-  let injectedHtml = baseHtml;
-  let itemFound = false;
+  let item: ItemOgRecord | null = null;
+  let dbFailed = false;
   try {
     const sql = getSql(c.env);
-    const item = await queryItemForOg(sql, itemId);
+    item = await queryItemForOg(sql, itemId);
     if (item) {
-      const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
-      injectedHtml = injectItemOgTags(baseHtml, item, baseUrl);
-      itemFound = true;
+      const [relatedItems, resonance] = await Promise.all([
+        queryRelatedItemsForSeo(sql, item.id, item.packCode).catch(() => []),
+        queryItemResonanceForSeo(sql, item).catch(() => null),
+      ]);
+      item = { ...item, relatedItems, resonance };
     }
   } catch (err) {
+    dbFailed = true;
     console.warn(`[fathom-worker] Dynamic OG lookup failed for /items/${itemId}:`, err);
   }
 
-  const cacheControl = isAuthenticatedReq
-    ? 'private, no-store'
-    : itemFound
-      ? HTML_EDGE_CACHE_CONTROL
-      : 'public, max-age=30';
+  if (!dbFailed && !item) {
+    const notFoundHtml = injectNotFoundSeoHtml(baseHtml, 'not_found');
+    return new Response(notFoundHtml, {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'no-store',
+        Vary: 'Authorization, Cookie',
+        'X-Fathom-Cache': 'BYPASS',
+        ...HTML_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  if (dbFailed || !item) {
+    return new Response(baseHtml, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'public, max-age=30',
+        Vary: 'Authorization, Cookie',
+        'X-Fathom-Cache': 'BYPASS',
+        ...HTML_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+  const injectedHtml = injectItemOgTags(baseHtml, item, baseUrl);
+  const cacheControl = isAuthenticatedReq ? 'private, no-store' : HTML_EDGE_CACHE_CONTROL;
 
   const response = new Response(injectedHtml, {
     status: 200,
@@ -613,12 +795,12 @@ app.get('/items/:id', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || !itemFound ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
-  if (edgeCache && itemFound) {
+  if (edgeCache) {
     await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
   }
 

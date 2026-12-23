@@ -167,18 +167,23 @@ describe('og helpers & dynamic /items/:id injection', () => {
       FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
     };
 
-    const query = vi.fn(async () => [
-      {
-        id: 736,
-        title: 'Original Title',
-        source_name: 'GitHub',
-        title_zh: '动态 OG 测试标题',
-        summary_zh: '这是一条动态注入的中文摘要。',
-        summary_en: 'Dynamic summary.',
-        one_liner: 'One liner.',
-        score: 91,
-      },
-    ]);
+    const query = vi.fn(async (sqlText: string) => {
+      if (sqlText.includes('CASE WHEN')) {
+        return [];
+      }
+      return [
+        {
+          id: 736,
+          title: 'Original Title',
+          source_name: 'GitHub',
+          title_zh: '动态 OG 测试标题',
+          summary_zh: '这是一条动态注入的中文摘要。',
+          summary_en: 'Dynamic summary.',
+          one_liner: 'One liner.',
+          score: 91,
+        },
+      ];
+    });
     const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
     const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
 
@@ -209,13 +214,21 @@ describe('og helpers & dynamic /items/:id injection', () => {
         warnSpy.mockRestore();
       }
 
-      // Non-integer item ID delegates directly to ASSETS without DB query
+      // Non-integer item ID returns real HTTP 404 with noindex, follow and nav links without DB query
+      const queryCallsBeforeInvalid = query.mock.calls.length;
       const invalidIdRes = await app.fetch(
         new Request('https://radar.manbangbang.com/items/not-an-id'),
         env
       );
-      expect(invalidIdRes.status).toBe(200);
-      expect(await invalidIdRes.text()).toBe('asset:/items/not-an-id');
+      expect(invalidIdRes.status).toBe(404);
+      expect(invalidIdRes.headers.get('Cache-Control')).toBe('no-store');
+      const invalidHtml = await invalidIdRes.text();
+      expect(invalidHtml).toContain('<meta name="robots" content="noindex, follow" />');
+      expect(invalidHtml).toContain('<title>404 — 未找到该信号 · Fathom</title>');
+      expect(invalidHtml).toContain('<a href="/">实时信号雷达</a>');
+      expect(invalidHtml).toContain('<a href="/digest">每日简报</a>');
+      expect(invalidHtml).toContain('<a href="/sources">信源目录</a>');
+      expect(query).toHaveBeenCalledTimes(queryCallsBeforeInvalid);
     } finally {
       sqlSpy.mockRestore();
     }

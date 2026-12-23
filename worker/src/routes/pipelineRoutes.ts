@@ -602,6 +602,11 @@ itemActionRoutes.post('/indexnow-push', requireAdmin, async (c) => {
         INNER JOIN item_analyses a ON a.item_id = i.id
         WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
           AND COALESCE(a.score, 0) >= $1
+          AND COALESCE(
+            NULLIF(BTRIM(COALESCE(a.summary_zh, '')), ''),
+            NULLIF(BTRIM(COALESCE(a.summary_en, '')), ''),
+            NULLIF(BTRIM(COALESCE(a.one_liner, '')), '')
+          ) IS NOT NULL
         ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
         LIMIT $2
       `,

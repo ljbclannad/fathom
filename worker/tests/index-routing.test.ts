@@ -176,12 +176,12 @@ describe('worker entrypoint routing & middleware', () => {
     const body = (await api404.json()) as { error: string };
     expect(body.error).toBe('NOT_FOUND');
 
-    const sourcesRes = await app.fetch(
-      new Request('https://fathom.example.workers.dev/sources'),
+    const libraryRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/library'),
       env
     );
-    expect(sourcesRes.status).toBe(200);
-    expect(await sourcesRes.text()).toBe('asset:/sources');
+    expect(libraryRes.status).toBe(200);
+    expect(await libraryRes.text()).toBe('asset:/library');
 
     const mascotRes = await app.fetch(
       new Request('https://fathom.example.workers.dev/mascot/fathom-avatar.svg'),
@@ -294,7 +294,7 @@ describe('worker entrypoint routing & middleware', () => {
     }
   });
 
-  it('attaches consistent browser security headers on Worker-served HTML routes (/, /weekly, and /items/:id)', async () => {
+  it('attaches consistent browser security headers on Worker-served HTML routes (/, /weekly, /models, /digest, /sources, and /items/:id)', async () => {
     const env = createTestEnv({
       ASSETS: {
         fetch: vi.fn(async () => {
@@ -309,46 +309,45 @@ describe('worker entrypoint routing & middleware', () => {
       } as unknown as Fetcher,
     });
 
-    const query = vi.fn(async () => []);
+    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
+      if (sqlText.includes('WHERE i.id = $1') && params[0] === 736) {
+        return [
+          {
+            id: 736,
+            title: 'Valid Item',
+            source_name: 'GitHub',
+            title_zh: '测试信号',
+            summary_zh: '摘要',
+            score: 88,
+          },
+        ];
+      }
+      return [];
+    });
     const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
     const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
 
     try {
-      const homeRes = await app.fetch(
-        new Request('https://radar.manbangbang.com/'),
-        env
-      );
-      expect(homeRes.status).toBe(200);
-      expect(homeRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
-      expect(homeRes.headers.get('X-Frame-Options')).toBe('DENY');
-      expect(homeRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
-      expect(homeRes.headers.get('Permissions-Policy')).toBe(
-        'camera=(), microphone=(), geolocation=()'
-      );
+      const expectSecurityHeaders = (res: Response, expectedStatus: number, path: string) => {
+        expect(res.status, path).toBe(expectedStatus);
+        expect(res.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+        expect(res.headers.get('X-Frame-Options'), path).toBe('DENY');
+        expect(res.headers.get('Referrer-Policy'), path).toBe('strict-origin-when-cross-origin');
+        expect(res.headers.get('Permissions-Policy'), path).toBe(
+          'camera=(), microphone=(), geolocation=()'
+        );
+      };
 
-      const weeklyRes = await app.fetch(
-        new Request('https://radar.manbangbang.com/weekly'),
-        env
-      );
-      expect(weeklyRes.status).toBe(200);
-      expect(weeklyRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
-      expect(weeklyRes.headers.get('X-Frame-Options')).toBe('DENY');
-      expect(weeklyRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
-      expect(weeklyRes.headers.get('Permissions-Policy')).toBe(
-        'camera=(), microphone=(), geolocation=()'
-      );
+      for (const path of ['/', '/weekly', '/models', '/digest', '/sources', '/items/736']) {
+        const res = await app.fetch(new Request(`https://radar.manbangbang.com${path}`), env);
+        expectSecurityHeaders(res, 200, path);
+      }
 
-      const itemRes = await app.fetch(
-        new Request('https://radar.manbangbang.com/items/736'),
+      const missingRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/999999'),
         env
       );
-      expect(itemRes.status).toBe(200);
-      expect(itemRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
-      expect(itemRes.headers.get('X-Frame-Options')).toBe('DENY');
-      expect(itemRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
-      expect(itemRes.headers.get('Permissions-Policy')).toBe(
-        'camera=(), microphone=(), geolocation=()'
-      );
+      expectSecurityHeaders(missingRes, 404, '/items/999999');
     } finally {
       sqlSpy.mockRestore();
     }
@@ -378,18 +377,23 @@ describe('worker entrypoint routing & middleware', () => {
       FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
     });
 
-    const query = vi.fn(async () => [
-      {
-        id: 736,
-        title: 'Valid Signal',
-        source_name: 'Anthropic Engineering',
-        title_zh: '合法信号详情',
-        summary_zh: '验证 /items/:id 正常返回 SSR HTML。',
-        summary_en: 'Verifies /items/:id still returns SSR HTML.',
-        one_liner: 'Valid item.',
-        score: 90,
-      },
-    ]);
+    const query = vi.fn(async (sqlText: string) => {
+      if (sqlText.includes('CASE WHEN')) {
+        return [];
+      }
+      return [
+        {
+          id: 736,
+          title: 'Valid Signal',
+          source_name: 'Anthropic Engineering',
+          title_zh: '合法信号详情',
+          summary_zh: '验证 /items/:id 正常返回 SSR HTML。',
+          summary_en: 'Verifies /items/:id still returns SSR HTML.',
+          one_liner: 'Valid item.',
+          score: 90,
+        },
+      ];
+    });
     const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
     const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
 
@@ -425,18 +429,27 @@ describe('worker entrypoint routing & middleware', () => {
       expect(validHtml).toContain(
         '<link rel="canonical" href="https://radar.manbangbang.com/items/736" />'
       );
-      expect(query).toHaveBeenCalledTimes(1);
+      const queryCountAfterValid = query.mock.calls.length;
+      expect(queryCountAfterValid).toBe(2); // item lookup + related items
 
-      // Non-numeric / invalid item IDs safely delegate to ASSETS with zero extra DB queries
+      // Non-numeric / invalid item IDs return real HTTP 404 with noindex, follow and nav links, with zero extra DB queries
       for (const invalidPath of ['/items/not-an-id', '/items/0', '/items/undefined']) {
         const res = await app.fetch(
           new Request(`https://radar.manbangbang.com${invalidPath}`),
           env
         );
-        expect(res.status, invalidPath).toBe(200);
-        expect(await res.text(), invalidPath).toBe(`asset:${invalidPath}`);
+        expect(res.status, invalidPath).toBe(404);
+        expect(res.headers.get('Cache-Control'), invalidPath).toBe('no-store');
+        const body = await res.text();
+        expect(body, invalidPath).toContain('<meta name="robots" content="noindex, follow" />');
+        expect(body, invalidPath).toContain('<title>404 — 未找到该信号 · Fathom</title>');
+        expect(body, invalidPath).toContain('<a href="/">实时信号雷达</a>');
+        expect(body, invalidPath).toContain('<a href="/weekly">本周必读 Top 10</a>');
+        expect(body, invalidPath).toContain('<a href="/models">新模型速览</a>');
+        expect(body, invalidPath).toContain('<a href="/digest">每日简报</a>');
+        expect(body, invalidPath).toContain('<a href="/sources">信源目录</a>');
       }
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(queryCountAfterValid);
     } finally {
       sqlSpy.mockRestore();
     }

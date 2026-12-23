@@ -162,6 +162,8 @@ describe('Edge cache middleware & resilience protections', () => {
       swr: 600,
     });
     expect(resolveCachePolicy('/api/feed.xml')).toEqual({ maxAge: 300, sMaxAge: 300, swr: 600 });
+    expect(resolveCachePolicy('/digest')).toEqual({ maxAge: 300, sMaxAge: 600, swr: 600 });
+    expect(resolveCachePolicy('/sources')).toEqual({ maxAge: 300, sMaxAge: 600, swr: 600 });
 
     // Never-cache routes
     expect(resolveCachePolicy('/api/auth/me')).toBeNull();
