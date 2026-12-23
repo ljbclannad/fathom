@@ -175,12 +175,19 @@ describe('IndexNow payload construction & eligibility helpers', () => {
     expect(payloadWithoutHubs!.urlList[99]).toBe('https://radar.manbangbang.com/items/100');
   });
 
-  it('matches sitemap public visibility criteria (verdict != skip and score >= 60)', () => {
+  it('matches purified sitemap public visibility criteria (verdict != skip, score >= 75, non-empty summary)', () => {
     expect(isPubliclyIndexableItem({ verdict: 'must_read', score: 88 })).toBe(true);
-    expect(isPubliclyIndexableItem({ verdict: 'skim', score: 60 })).toBe(true);
-    expect(isPubliclyIndexableItem({ verdict: 'skim', score: 59 })).toBe(false);
-    expect(isPubliclyIndexableItem({ verdict: 'skip', score: 75 })).toBe(false);
+    expect(isPubliclyIndexableItem({ verdict: 'skim', score: 75 })).toBe(true);
+    expect(isPubliclyIndexableItem({ verdict: 'skim', score: 74 })).toBe(false);
+    expect(isPubliclyIndexableItem({ verdict: 'skim', score: 60 })).toBe(false);
+    expect(isPubliclyIndexableItem({ verdict: 'skip', score: 90 })).toBe(false);
     expect(isPubliclyIndexableItem({ verdict: 'SKIP', score: 40 })).toBe(false);
+    expect(
+      isPubliclyIndexableItem({ verdict: 'must_read', score: 86, summaryZh: ' ', summaryEn: '', oneLiner: '' })
+    ).toBe(false);
+    expect(
+      isPubliclyIndexableItem({ verdict: 'must_read', score: 86, summaryZh: '高分摘要', summaryEn: null, oneLiner: null })
+    ).toBe(true);
     expect(isPubliclyIndexableItem(null)).toBe(false);
     expect(isPubliclyIndexableItem(undefined)).toBe(false);
   });
@@ -356,6 +363,12 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
           <pubDate>Thu, 17 Dec 2026 08:00:00 GMT</pubDate>
         </item>
         <item>
+          <title>Moderate Engineering Notes Post</title>
+          <link>https://blog.example.com/mid-score-post</link>
+          <description>${'Practical notes on everyday developer workflow tweaks and configuration tips. '.repeat(6)}</description>
+          <pubDate>Thu, 17 Dec 2026 07:30:00 GMT</pubDate>
+        </item>
+        <item>
           <title>Weekly Roundup Noise Post</title>
           <link>https://blog.example.com/skip-post</link>
           <description>${'Generic promotional announcement with no engineering depth or technical details. '.repeat(6)}</description>
@@ -417,20 +430,21 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       if (url.includes('llm.example.test')) {
         llmCallIndex++;
         const isFirst = llmCallIndex === 1;
+        const isSecond = llmCallIndex === 2;
         return new Response(
           JSON.stringify({
             choices: [
               {
                 message: {
                   content: JSON.stringify({
-                    title_zh: isFirst ? '高分工程评测架构' : '低质推广通稿',
-                    title_en: isFirst ? 'High Score Eval Architecture' : 'Low Signal Promo',
-                    summary_zh: isFirst ? '深入工程评测报告。' : '无实质技术内容。',
-                    summary_en: isFirst ? 'Deep engineering eval report.' : 'No technical substance.',
+                    title_zh: isFirst ? '高分工程评测架构' : isSecond ? '中等工程笔记' : '低质推广通稿',
+                    title_en: isFirst ? 'High Score Eval Architecture' : isSecond ? 'Mid Score Notes' : 'Low Signal Promo',
+                    summary_zh: isFirst ? '深入工程评测报告。' : isSecond ? '日常工作流小技巧。' : '无实质技术内容。',
+                    summary_en: isFirst ? 'Deep engineering eval report.' : isSecond ? 'Everyday workflow tips.' : 'No technical substance.',
                     highlights_zh: ['基准测试'],
                     highlights_en: ['Benchmarks'],
-                    verdict: isFirst ? 'must_read' : 'skip',
-                    score: isFirst ? 86 : 35,
+                    verdict: isFirst ? 'must_read' : isSecond ? 'skim' : 'skip',
+                    score: isFirst ? 86 : isSecond ? 68 : 35,
                     fitScenarios: '适合 AI 工程团队。',
                     tags: ['evals'],
                     securitySummary: '低风险。',
@@ -455,9 +469,9 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
         { sqlOverride: mockSql, maxNewItems: 5 }
       );
 
-      expect(summary.itemsDiscovered).toBe(2);
-      expect(summary.itemsAnalyzed).toBe(2);
-      // Only item #501 (must_read, score 86) qualifies; item #502 (skip, score 35) is excluded!
+      expect(summary.itemsDiscovered).toBe(3);
+      expect(summary.itemsAnalyzed).toBe(3);
+      // Only item #501 (must_read, score 86) qualifies; #502 (skim, score 68) and #503 (skip, score 35) are excluded!
       expect(summary.newPublicItemIds).toEqual([501]);
     } finally {
       fetchSpy.mockRestore();
@@ -627,7 +641,9 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
 
     const query = vi.fn(async (sqlText: string, params: unknown[]) => {
       if (sqlText.includes('FROM items i')) {
-        expect(params).toEqual([70, 5]);
+        expect(sqlText).toContain('summary_zh');
+        expect(sqlText).toContain('summary_en');
+        expect(sqlText).toContain('one_liner');
         return [{ id: 801 }, { id: 802 }];
       }
       return [];
@@ -641,6 +657,22 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
       .mockResolvedValue(new Response('', { status: 200 }));
 
     try {
+      // Default minScore aligns with SITEMAP_MIN_SCORE (75)
+      const defaultRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/items/indexnow-push', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminJwt.token}`,
+          },
+          body: JSON.stringify({ limit: 5 }),
+        }),
+        env
+      );
+      expect(defaultRes.status).toBe(200);
+      expect(query).toHaveBeenCalledWith(expect.any(String), [75, 5]);
+
+      query.mockClear();
       const adminRes = await app.fetch(
         new Request('https://radar.manbangbang.com/api/items/indexnow-push', {
           method: 'POST',
@@ -653,6 +685,7 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
         env
       );
       expect(adminRes.status).toBe(200);
+      expect(query).toHaveBeenCalledWith(expect.any(String), [70, 5]);
       const body = (await adminRes.json()) as {
         submitted: boolean;
         status: number;
@@ -672,7 +705,7 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
           'https://radar.manbangbang.com/weekly',
         ],
       });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     } finally {
       fetchSpy.mockRestore();
       infoSpy.mockRestore();

@@ -4,17 +4,32 @@ import * as db from '../src/db';
 import type { SqlClient } from '../src/db';
 import { app } from '../src/index';
 import { resolveCachePolicy } from '../src/lib/edgeCache';
-import { injectItemOgTags, queryItemForOg, type ItemOgRecord } from '../src/og';
+import {
+  injectItemOgTags,
+  queryItemForOg,
+  queryItemResonanceForSeo,
+  queryRelatedItemsForSeo,
+  type ItemOgRecord,
+} from '../src/og';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  injectDigestSeoHtml,
   injectHomeSeoHtml,
+  injectNotFoundSeoHtml,
+  injectSourcesSeoHtml,
   injectWeeklySeoHtml,
   isDefaultHomeSeoRequest,
   queryHomeSeoItems,
   querySitemapItems,
   safeJsonLd,
+  SITEMAP_FALLBACK_MAX_ITEMS,
+  SITEMAP_FALLBACK_MIN_SCORE,
+  SITEMAP_MAX_ITEMS,
+  SITEMAP_MIN_SCORE,
+  type DigestSeoEntry,
   type HomeSeoData,
+  type SourceSeoEntry,
 } from '../src/seo';
 import type { ItemCard, WeeklyTopResponse, WorkerEnv } from '../src/types';
 
@@ -185,7 +200,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(urls[6].priority).toBe('0.7');
     });
 
-    it('queries non-skip items with score >= 60 up to 500 and serves edge-cached GET /sitemap.xml', async () => {
+    it('queries non-skip items with score >= 75 and non-empty summary up to 100 and serves edge-cached GET /sitemap.xml', async () => {
       expect(resolveCachePolicy('/sitemap.xml')).toEqual({
         maxAge: 600,
         sMaxAge: 3600,
@@ -198,14 +213,21 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         value: { default: mockCache.cache },
       });
 
-      const query = vi.fn(async (sqlText: string, params: unknown[]) => {
+      const highSignalRows = Array.from({ length: 22 }, (_, idx) => ({
+        id: 822 - idx,
+        updated_at: '2026-12-15T09:00:00.000Z',
+        score: 95 - Math.floor(idx / 2),
+      }));
+
+      const query = vi.fn(async (sqlText: string, params: unknown[]): Promise<Record<string, unknown>[]> => {
         expect(sqlText).toContain("<> 'skip'");
-        expect(sqlText).toContain('>= 60');
-        expect(params).toEqual([500]);
-        return [
-          { id: 801, updated_at: '2026-12-15T09:00:00.000Z', score: 88 },
-          { id: 800, updated_at: '2026-12-14T09:00:00.000Z', score: 65 },
-        ];
+        expect(sqlText).toContain('>= $1');
+        expect(sqlText).toContain('summary_zh');
+        expect(sqlText).toContain('summary_en');
+        expect(sqlText).toContain('one_liner');
+        expect(params).toEqual([SITEMAP_MIN_SCORE, SITEMAP_MAX_ITEMS]);
+        expect(params).toEqual([75, 100]);
+        return highSignalRows;
       });
       const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
       vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
@@ -230,8 +252,10 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(xml).toContain('<loc>https://radar.manbangbang.com/</loc>');
       expect(xml).toContain('<loc>https://radar.manbangbang.com/weekly</loc>');
       expect(xml).toContain('<loc>https://radar.manbangbang.com/models</loc>');
-      expect(xml).toContain('<loc>https://radar.manbangbang.com/items/801</loc>');
-      expect(xml).toContain('<loc>https://radar.manbangbang.com/items/800</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/digest</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/sources</loc>');
+      expect(xml).toContain('<loc>https://radar.manbangbang.com/items/822</loc>');
+      // >= 20 high-signal items -> single query, no fallback
       expect(query).toHaveBeenCalledTimes(1);
 
       // 2nd request hits edge cache with zero additional DB queries and preserves security headers
@@ -242,10 +266,48 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res2.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       expect(query).toHaveBeenCalledTimes(1);
 
-      // Verify helper clamps limits to 500
+      // Verify helper clamps limits to 100
       query.mockClear();
       await querySitemapItems(mockSql, 9999);
-      expect(query).toHaveBeenCalledWith(expect.any(String), [500]);
+      expect(query).toHaveBeenCalledWith(expect.any(String), [75, 100]);
+    });
+
+    it('gracefully degrades sitemap to score >= 70 capped at 30 when fewer than 20 items meet score >= 75', async () => {
+      const primaryRows = Array.from({ length: 8 }, (_, idx) => ({
+        id: 900 - idx,
+        updated_at: '2026-12-15T09:00:00.000Z',
+        score: 88 - idx,
+      }));
+      const fallbackRows = [
+        // Duplicates overlapping IDs from primary
+        { id: 900, updated_at: '2026-12-15T09:00:00.000Z', score: 88 },
+        { id: 899, updated_at: '2026-12-15T08:00:00.000Z', score: 87 },
+        ...Array.from({ length: 30 }, (_, idx) => ({
+          id: 700 - idx,
+          updated_at: '2026-12-14T09:00:00.000Z',
+          score: 74 - (idx % 5),
+        })),
+      ];
+
+      const query = vi.fn(async (_sqlText: string, params: unknown[]) => {
+        if (params[0] === SITEMAP_MIN_SCORE) {
+          return primaryRows;
+        }
+        expect(params).toEqual([SITEMAP_FALLBACK_MIN_SCORE, SITEMAP_FALLBACK_MAX_ITEMS]);
+        expect(params).toEqual([70, 30]);
+        return fallbackRows;
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+
+      const items = await querySitemapItems(mockSql);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(items).toHaveLength(30);
+      expect(new Set(items.map((entry) => entry.id)).size).toBe(30);
+      // Primary high-score items come first
+      expect(items.slice(0, 8).map((entry) => entry.id)).toEqual([
+        900, 899, 898, 897, 896, 895, 894, 893,
+      ]);
+      expect(items[8].id).toBe(700);
     });
   });
 
@@ -339,42 +401,200 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(articleLd?.isBasedOn).toBeUndefined();
     });
 
-    it('maps expanded columns in queryItemForOg cleanly', async () => {
-      const query = vi.fn(async () => [
-        {
-          id: 736,
-          title: 'Raw Title',
-          author: 'octocat',
-          canonical_url: 'https://github.com/octocat/hello',
-          published_at: '2026-12-14T10:00:00.000Z',
-          source_name: 'GitHub',
-          title_zh: '中文标题',
-          title_en: 'English Title',
-          summary_zh: '中文摘要',
-          summary_en: 'English summary',
-          one_liner: 'One liner',
-          highlights_zh_json: ['要点1', '要点2'],
-          highlights_en_json: ['Point 1'],
-          tags_json: ['ai', 'oss'],
-          score: 89,
+    it('enriches /items/:id SSR with prominent fitScenarios, bilingual highlights, topics, resonance, related internal links, and strict XSS escaping', () => {
+      const item: ItemOgRecord = {
+        id: 736,
+        title: 'Production Agent Evals',
+        author: 'Jane Doe',
+        canonicalUrl: 'https://www.anthropic.com/engineering/agent-evals',
+        packCode: 'ai_agent',
+        publishedAt: '2026-12-14T08:00:00.000Z',
+        sourceName: 'Anthropic Engineering',
+        titleZh: '生产级 Agent 评测指南',
+        titleEn: 'Production Agent Evals Guide',
+        summaryZh: '系统拆解多轮 Agent 评测体系、上下文预算与失败回放策略。',
+        summaryEn: 'A practical guide to production agent evaluations.',
+        oneLiner: 'Practical evals guide.',
+        fitScenarios: '适合需要构建稳定多轮 Agent 工作流并排查幻觉回归的工程团队 <script>alert(1)</script>。',
+        highlightsZh: ['多轮评测基准', '失败轨迹自动回放', '上下文预算约束'],
+        highlightsEn: ['Multi-turn benchmarks', 'Automatic failure replay', 'Context budget guards'],
+        tags: ['agent', 'evals', 'LLM'],
+        topics: ['llm', 'harness', '<b>topic</b>'],
+        resonance: {
+          count: 3,
+          sources: ['Anthropic Engineering', 'Hacker News', 'Lobsters <img onerror=x>'],
         },
-      ]);
+        relatedItems: [
+          { id: 736, title: 'Self should be ignored', score: 99 },
+          { id: 801, title: 'Eval Harness', titleZh: '评测脚手架 <script>bad()</script>', sourceName: 'HN', score: 91 },
+          { id: 801, title: 'Duplicate 801', titleZh: '重复项', sourceName: 'HN', score: 85 },
+          { id: 802, title: 'Context Budgeting', titleZh: '上下文预算实践', sourceName: 'OpenAI Blog', score: 88 },
+          { id: 803, title: 'MCP Tracing', titleZh: 'MCP 链路追踪', sourceName: 'GitHub', score: 84 },
+        ],
+        score: 92,
+      };
+
+      const html = injectItemOgTags(SAMPLE_INDEX_HTML, item, 'https://radar.manbangbang.com');
+      expect(html).toContain('<h2>能用来干嘛 · 适用场景</h2>');
+      expect(html).toContain('适合需要构建稳定多轮 Agent 工作流并排查幻觉回归的工程团队 &lt;script&gt;alert(1)&lt;/script&gt;。');
+      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).not.toContain('<script>bad()</script>');
+      expect(html).not.toContain('<img onerror=x>');
+
+      // Prominent fitScenarios appears before key highlights
+      expect(html.indexOf('能用来干嘛 · 适用场景')).toBeLessThan(html.indexOf('核心要点'));
+
+      // Bilingual highlights
+      expect(html).toContain('<h3>Key Takeaways</h3>');
+      expect(html).toContain('<li>Multi-turn benchmarks</li><li>Automatic failure replay</li><li>Context budget guards</li>');
+
+      // Multi-source resonance
+      expect(html).toContain('<h2>多源共振</h2>');
+      expect(html).toContain('该信号已在 3 个信源同步出现：Anthropic Engineering、Hacker News、Lobsters &lt;img onerror=x&gt;。');
+
+      // Tags & topics merged and case-insensitively deduped in HTML and JSON-LD
+      expect(html).toContain('#agent · #evals · #LLM · #harness · #&lt;b&gt;topic&lt;/b&gt;');
+      const blocks = extractJsonLdBlocks(html);
+      const articleLd = blocks.find((b) => b['@type'] === 'TechArticle');
+      expect(articleLd?.keywords).toEqual(['agent', 'evals', 'LLM', 'harness', '<b>topic</b>']);
+
+      // Related high-score internal links (self excluded, duplicate 801 removed)
+      expect(html).toContain('<h2>相关高分信号（AI 智能体与技能）</h2>');
+      expect(html).toContain('<a href="/items/801">评测脚手架 &lt;script&gt;bad()&lt;/script&gt;</a>（AI 评分 91/100 · 来源：HN）');
+      expect(html).toContain('<a href="/items/802">上下文预算实践</a>（AI 评分 88/100 · 来源：OpenAI Blog）');
+      expect(html).toContain('<a href="/items/803">MCP 链路追踪</a>（AI 评分 84/100 · 来源：GitHub）');
+      expect(html).not.toContain('Self should be ignored');
+      expect(html).not.toContain('重复项');
+
+      // Core channel nav links & copy guardrails
+      expect(html).toContain('<a href="/">实时信号雷达</a>');
+      expect(html).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(html).toContain('<a href="/models">新模型速览</a>');
+      expect(html).toContain('<a href="/digest">每日简报</a>');
+      expect(html).toContain('<a href="/sources">信源目录</a>');
+      expect(html).not.toContain('开源');
+      expect(html.toLowerCase()).not.toContain('ljbclannad');
+    });
+
+    it('maps expanded columns, excludes skip items, and queries related items & resonance cleanly', async () => {
+      const query = vi.fn(async (sqlText: string, params: unknown[]): Promise<Record<string, unknown>[]> => {
+        if (sqlText.includes('ORDER BY') && sqlText.includes('CASE WHEN')) {
+          expect(params).toEqual([736, 'ai_agent', 5]);
+          expect(sqlText).toContain("<> 'skip'");
+          expect(sqlText).toContain('>= 70');
+          return [
+            { id: 736, title: 'Self', title_zh: '自身应被剔除', source_name: 'GH', score: 95 },
+            { id: 801, title: 'Rel 1', title_zh: '相关 #1', source_name: 'HN', score: 90 },
+            { id: 801, title: 'Dup 1', title_zh: '重复 #1', source_name: 'HN', score: 89 },
+            { id: 802, title: 'Rel 2', title_zh: '相关 #2', source_name: 'GH', score: 84 },
+          ];
+        }
+        if (sqlText.includes('ILIKE $2')) {
+          expect(sqlText).toContain("<> 'skip'");
+          return [
+            {
+              id: 740,
+              title: 'Discussion on HN',
+              canonical_url: 'https://news.ycombinator.com/item?id=12345',
+              metadata_json: { external_url: 'https://github.com/octocat/hello' },
+              source_name: 'Hacker News',
+              verdict: 'must_read',
+            },
+            {
+              id: 741,
+              title: 'Skip sibling',
+              canonical_url: 'https://github.com/octocat/hello',
+              metadata_json: {},
+              source_name: 'Spam Feed',
+              verdict: 'skip',
+            },
+          ];
+        }
+        expect(sqlText).toContain("<> 'skip'");
+        return [
+          {
+            id: 736,
+            title: 'Raw Title',
+            author: 'octocat',
+            canonical_url: 'https://github.com/octocat/hello',
+            content_type: 'repo',
+            provenance: 'github_radar',
+            pack_code: 'ai_agent',
+            raw_summary: 'Raw summary',
+            metadata_json: { topics: ['mcp', 'agent'] },
+            published_at: '2026-12-14T10:00:00.000Z',
+            source_name: 'GitHub',
+            title_zh: '中文标题',
+            title_en: 'English Title',
+            summary_zh: '中文摘要',
+            summary_en: 'English summary',
+            one_liner: 'One liner',
+            fit_scenarios: '适合 AI 开发者',
+            highlights_json: ['Legacy point'],
+            highlights_zh_json: ['要点1', '要点2'],
+            highlights_en_json: ['Point 1'],
+            tags_json: ['ai', 'agent'],
+            verdict: 'must_read',
+            score: 89,
+          },
+        ];
+      });
       const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
       const record = await queryItemForOg(mockSql, 736);
       expect(record).toMatchObject({
         id: 736,
         author: 'octocat',
         canonicalUrl: 'https://github.com/octocat/hello',
+        packCode: 'ai_agent',
+        fitScenarios: '适合 AI 开发者',
         publishedAt: '2026-12-14T10:00:00.000Z',
         titleEn: 'English Title',
+        highlights: ['Legacy point'],
         highlightsZh: ['要点1', '要点2'],
         highlightsEn: ['Point 1'],
-        tags: ['ai', 'oss'],
+        tags: ['ai', 'agent'],
+        topics: ['mcp', 'agent'],
+        verdict: 'must_read',
         score: 89,
       });
+
+      const related = await queryRelatedItemsForSeo(mockSql, 736, 'ai_agent');
+      expect(related).toEqual([
+        { id: 801, title: 'Rel 1', titleZh: '相关 #1', sourceName: 'HN', score: 90 },
+        { id: 802, title: 'Rel 2', titleZh: '相关 #2', sourceName: 'GH', score: 84 },
+      ]);
+
+      const resonance = await queryItemResonanceForSeo(mockSql, record!);
+      expect(resonance).toEqual({
+        count: 2,
+        sources: ['GitHub', 'Hacker News'],
+      });
+
+      // JS-level skip guard guarantees skip items always return null
+      query.mockResolvedValueOnce([{ id: 750, title: 'Skipped', verdict: 'skip', score: 20 }]);
+      expect(await queryItemForOg(mockSql, 750)).toBeNull();
     });
 
-    it('caches GET /items/:id HTML with asset-hash versioning (MISS -> HIT), preserves 4 security headers, busts on asset change, and bypasses missing items or auth', async () => {
+    it('injects robots noindex, follow whether base HTML already has a robots meta or not', () => {
+      const htmlWithRobots = injectNotFoundSeoHtml(SAMPLE_INDEX_HTML, 'invalid_id');
+      expect(htmlWithRobots).toContain('<meta name="robots" content="noindex, follow" />');
+      expect(htmlWithRobots).not.toContain('index, follow, max-image-preview:large');
+      expect(htmlWithRobots).not.toContain('rel="canonical"');
+      expect(htmlWithRobots).toContain('<title>404 — 未找到该信号 · Fathom</title>');
+      expect(htmlWithRobots).toContain('<a href="/">实时信号雷达</a>');
+      expect(htmlWithRobots).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(htmlWithRobots).toContain('<a href="/models">新模型速览</a>');
+      expect(htmlWithRobots).toContain('<a href="/digest">每日简报</a>');
+      expect(htmlWithRobots).toContain('<a href="/sources">信源目录</a>');
+
+      const htmlWithoutRobots =
+        '<!doctype html><html><head><title>Fathom</title></head><body><div id="root"></div></body></html>';
+      const injected = injectNotFoundSeoHtml(htmlWithoutRobots, 'not_found');
+      expect(injected).toContain('<meta name="robots" content="noindex, follow" />');
+      expect(injected).toContain('<h1>404 — 未找到该信号</h1>');
+    });
+
+    it('caches GET /items/:id HTML with asset-hash versioning (MISS -> HIT), returns real 404 for missing/skip items, preserves 4 security headers, busts on asset change, and bypasses auth', async () => {
       const mockCache = createMockEdgeCache();
       Object.defineProperty(globalThis, 'caches', {
         configurable: true,
@@ -391,9 +611,20 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         });
       });
 
-      const query = vi.fn(async (_sqlText: string, params: unknown[]) => {
+      const query = vi.fn(async (sqlText: string, params: unknown[]): Promise<Record<string, unknown>[]> => {
+        if (sqlText.includes('CASE WHEN')) {
+          return [
+            { id: 801, title: 'Related Signal', title_zh: '同分类相关信号', source_name: 'HN', score: 86 },
+          ];
+        }
+        if (sqlText.includes('ILIKE $2')) {
+          return [];
+        }
         if (params[0] === 999999) {
           return [];
+        }
+        if (params[0] === 888888) {
+          return [{ id: 888888, title: 'Hidden Skip Item', verdict: 'skip', score: 25 }];
         }
         return [
           {
@@ -401,6 +632,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
             title: 'Production Agent Evals',
             author: 'Anthropic',
             canonical_url: 'https://www.anthropic.com/engineering/agent-evals',
+            pack_code: 'ai_agent',
             published_at: '2026-12-14T08:00:00.000Z',
             source_name: 'Anthropic Engineering',
             title_zh: '生产级 Agent 评测指南',
@@ -408,9 +640,11 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
             summary_zh: '系统拆解多轮 Agent 评测体系。',
             summary_en: 'Practical production agent evals.',
             one_liner: 'Practical evals.',
+            fit_scenarios: '适合 Agent 工程团队评估回归。',
             highlights_zh_json: ['多轮评测'],
             highlights_en_json: ['Multi-turn evals'],
             tags_json: ['agent', 'evals'],
+            verdict: 'must_read',
             score: 92,
           },
         ];
@@ -444,8 +678,11 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       assertAllSecurityHeaders(res1);
       const html1 = await res1.text();
       expect(html1).toContain('[92分] 生产级 Agent 评测指南 — Fathom');
+      expect(html1).toContain('能用来干嘛 · 适用场景');
+      expect(html1).toContain('<a href="/items/801">同分类相关信号</a>');
       expect(html1).toContain('/assets/index-BUNDLEV1.js');
-      expect(query).toHaveBeenCalledTimes(1);
+      const queriesAfterFirst = query.mock.calls.length;
+      expect(queriesAfterFirst).toBe(3); // item lookup + related items + resonance lookup
       expect(mockCache.put).toHaveBeenCalledTimes(1);
 
       // 2. Second anonymous GET /items/736 -> HIT, zero additional DB calls, preserves all 4 security headers
@@ -457,7 +694,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       );
       assertAllSecurityHeaders(res2);
       expect(await res2.text()).toBe(html1);
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(queriesAfterFirst);
 
       // 3. Redeploy with new SPA index.html asset hash -> automatically invalidates cache (MISS) & serves v2 bundle
       assetsFetch.mockImplementationOnce(async () => {
@@ -472,19 +709,39 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       assertAllSecurityHeaders(res3);
       const html3 = await res3.text();
       expect(html3).toContain('/assets/index-BUNDLEV2.js');
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(queriesAfterFirst + 3);
 
-      // 4. Non-existent item ID -> returns fallback SPA shell with BYPASS & short TTL, never poisons edge cache
+      // 4. Non-existent item ID -> real HTTP 404 with noindex, follow + semantic nav links, no-store, never cached
       const putCountBeforeMissing = mockCache.put.mock.calls.length;
       const missingRes = await app.fetch(
         new Request('https://radar.manbangbang.com/items/999999'),
         env
       );
-      expect(missingRes.status).toBe(200);
+      expect(missingRes.status).toBe(404);
       expect(missingRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
-      expect(missingRes.headers.get('Cache-Control')).toBe('public, max-age=30');
+      expect(missingRes.headers.get('Cache-Control')).toBe('no-store');
       assertAllSecurityHeaders(missingRes);
-      expect(await missingRes.text()).toBe(v1Html);
+      const missingHtml = await missingRes.text();
+      expect(missingHtml).toContain('<meta name="robots" content="noindex, follow" />');
+      expect(missingHtml).toContain('<title>404 — 未找到该信号 · Fathom</title>');
+      expect(missingHtml).not.toContain('rel="canonical"');
+      expect(missingHtml).toContain('<a href="/">实时信号雷达</a>');
+      expect(missingHtml).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(missingHtml).toContain('<a href="/models">新模型速览</a>');
+      expect(missingHtml).toContain('<a href="/digest">每日简报</a>');
+      expect(missingHtml).toContain('<a href="/sources">信源目录</a>');
+      expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeMissing);
+
+      // 4b. Skip-verdict item -> also real HTTP 404 with noindex, follow and never cached
+      const skipRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/888888'),
+        env
+      );
+      expect(skipRes.status).toBe(404);
+      expect(skipRes.headers.get('Cache-Control')).toBe('no-store');
+      const skipHtml = await skipRes.text();
+      expect(skipHtml).toContain('<meta name="robots" content="noindex, follow" />');
+      expect(skipHtml).toContain('<a href="/digest">每日简报</a>');
       expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeMissing);
 
       // 5. Authenticated request bypasses edge cache cleanly
@@ -1172,6 +1429,258 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         expect(fallbackRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
         expect(fallbackRes.headers.get('Cache-Control')).toBe('public, max-age=30');
         expect(await fallbackRes.text()).toBe(v1Html);
+        expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeErr);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('/digest and /sources SSR pre-render, JSON-LD, XSS safety, and edge cache', () => {
+    it('injects /digest CollectionPage JSON-LD, semantic highlights, canonical, XSS escaping, and handles empty list', () => {
+      const digests: DigestSeoEntry[] = [
+        {
+          id: 12,
+          digestDate: '2026-12-22',
+          title: 'Fathom Daily Signal Digest — 2026-12-22',
+          itemCount: 38,
+          mustReadCount: 6,
+          topItems: [
+            {
+              itemId: 901,
+              title: 'Raw Agent Evals',
+              titleZh: '多轮 Agent 评测实战',
+              titleEn: 'Multi-turn Agent Evals',
+              sourceName: 'Anthropic Engineering',
+              packCode: 'ai_agent',
+              verdict: 'must_read',
+              score: 93,
+              oneLiner: '拆解生产级多轮评测体系。',
+            },
+            {
+              itemId: 902,
+              title: 'XSS Title',
+              titleZh: '安全测试 <script>alert(1)</script>',
+              titleEn: null,
+              sourceName: 'HN <img onerror=x>',
+              packCode: 'oss_design',
+              verdict: 'skim',
+              score: 79,
+              oneLiner: '含 <b>标签</b> 的摘要。',
+            },
+          ],
+        },
+      ];
+
+      const html = injectDigestSeoHtml(SAMPLE_INDEX_HTML, digests, 'https://radar.manbangbang.com');
+      expect(html).toContain('<title>每日 AI 信号简报（2026-12-22）— Fathom AI 工程与开发者信号雷达</title>');
+      expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/digest" />');
+      expect(html).toContain('<h1>每日 AI 信号简报</h1>');
+      expect(html).toContain('<a href="/items/901">多轮 Agent 评测实战</a>');
+      expect(html).toContain('<a href="/items/902">安全测试 &lt;script&gt;alert(1)&lt;/script&gt;</a>');
+      expect(html).toContain('来源：HN &lt;img onerror=x&gt;');
+      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).not.toContain('<img onerror=x>');
+      expect(html).toContain('<a href="/">实时信号雷达</a>');
+      expect(html).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(html).toContain('<a href="/models">新模型速览</a>');
+      expect(html).toContain('<a href="/sources">信源目录</a>');
+      expect(html).not.toContain('开源');
+      expect(html.toLowerCase()).not.toContain('ljbclannad');
+
+      const blocks = extractJsonLdBlocks(html);
+      const collection = blocks.find((b) => b['@type'] === 'CollectionPage') as {
+        url: string;
+        mainEntity: { '@type': string; numberOfItems: number };
+      };
+      expect(collection).toBeDefined();
+      expect(collection.url).toBe('https://radar.manbangbang.com/digest');
+      expect(collection.mainEntity['@type']).toBe('ItemList');
+      expect(collection.mainEntity.numberOfItems).toBe(2);
+
+      const emptyHtml = injectDigestSeoHtml(SAMPLE_INDEX_HTML, [], 'https://radar.manbangbang.com');
+      expect(emptyHtml).toContain('每日简报正在生成');
+      expect(emptyHtml).toContain('<link rel="canonical" href="https://radar.manbangbang.com/digest" />');
+    });
+
+    it('injects /sources CollectionPage JSON-LD, grouped active sources, canonical, XSS escaping, and zero forbidden copy', () => {
+      const sources: SourceSeoEntry[] = [
+        {
+          id: 1,
+          name: 'Anthropic Engineering',
+          packCode: 'ai_engineering',
+          sourceType: 'rss',
+          endpoint: 'https://www.anthropic.com/engineering/rss.xml',
+        },
+        {
+          id: 2,
+          name: 'GitHub MCP Radar <script>bad()</script>',
+          packCode: 'ai_agent',
+          sourceType: 'github_search',
+          endpoint: 'javascript:alert(1)',
+        },
+        {
+          id: 3,
+          name: 'Show HN Launches',
+          packCode: 'oss_design',
+          sourceType: 'hn',
+          endpoint: 'https://hn.algolia.com/api/v1/search_by_date',
+        },
+      ];
+
+      const html = injectSourcesSeoHtml(SAMPLE_INDEX_HTML, sources, 'https://radar.manbangbang.com');
+      expect(html).toContain('<title>信源目录与精选 RSS — Fathom AI 工程与开发者信号雷达</title>');
+      expect(html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/sources" />');
+      expect(html).toContain('<h1>信源目录与精选 RSS</h1>');
+      expect(html).toContain('AI 智能体与技能（1）');
+      expect(html).toContain('AI 工程前沿（1）');
+      expect(html).toContain('Show HN 与开发者新品（1）');
+      expect(html).toContain('GitHub MCP Radar &lt;script&gt;bad()&lt;/script&gt;（GitHub 雷达）');
+      expect(html).not.toContain('<script>bad()</script>');
+      expect(html).not.toContain('javascript:alert(1)');
+      expect(html).toContain('<a href="/">实时信号雷达</a>');
+      expect(html).toContain('<a href="/weekly">本周必读 Top 10</a>');
+      expect(html).toContain('<a href="/models">新模型速览</a>');
+      expect(html).toContain('<a href="/digest">每日简报</a>');
+      expect(html).not.toContain('开源');
+      expect(html.toLowerCase()).not.toContain('ljbclannad');
+
+      const blocks = extractJsonLdBlocks(html);
+      const collection = blocks.find((b) => b['@type'] === 'CollectionPage') as {
+        url: string;
+        mainEntity: {
+          '@type': string;
+          numberOfItems: number;
+          itemListElement: Array<{ url: string }>;
+        };
+      };
+      expect(collection).toBeDefined();
+      expect(collection.url).toBe('https://radar.manbangbang.com/sources');
+      expect(collection.mainEntity.numberOfItems).toBe(3);
+      expect(collection.mainEntity.itemListElement[1].url).toBe('https://radar.manbangbang.com/sources');
+    });
+
+    it('serves edge-cached GET /digest and GET /sources with asset versioning, auth bypass, and DB error fallback', async () => {
+      const mockCache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: { default: mockCache.cache },
+      });
+
+      const v1Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-DSV1.js');
+      const v2Html = SAMPLE_INDEX_HTML.replace('/src/main.tsx', '/assets/index-DSV2.js');
+
+      const assetsFetch = vi.fn(async () => {
+        return new Response(v1Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"ds-v1"' },
+        });
+      });
+
+      const query = vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('FROM daily_digests')) {
+          return [
+            {
+              id: 1,
+              digest_date: '2026-12-22',
+              title: 'Daily Digest',
+              item_count: 24,
+              must_read_count: 5,
+              top_items_json: [
+                {
+                  itemId: 501,
+                  title: 'Agent Harness Guide',
+                  titleZh: 'Agent 脚手架实战',
+                  sourceName: 'GitHub',
+                  verdict: 'must_read',
+                  score: 91,
+                  oneLiner: '高分实战总结。',
+                },
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            id: 10,
+            name: 'OpenAI Blog',
+            pack_code: 'ai_engineering',
+            source_type: 'rss',
+            endpoint: 'https://openai.com/blog/rss.xml',
+          },
+        ];
+      });
+      const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+
+      const env: WorkerEnv = {
+        ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
+        FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      };
+
+      // /digest: MISS -> HIT (with utm params) -> asset bust MISS -> auth BYPASS
+      const d1 = await app.fetch(new Request('https://radar.manbangbang.com/digest'), env);
+      expect(d1.status).toBe(200);
+      expect(d1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(d1.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(d1.headers.get('X-Frame-Options')).toBe('DENY');
+      const d1Html = await d1.text();
+      expect(d1Html).toContain('<a href="/items/501">Agent 脚手架实战</a>');
+      expect(d1Html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/digest" />');
+
+      const d2 = await app.fetch(new Request('https://radar.manbangbang.com/digest?utm_source=x'), env);
+      expect(d2.status).toBe(200);
+      expect(d2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await d2.text()).toBe(d1Html);
+
+      // /sources: MISS -> HIT -> asset bust MISS -> auth BYPASS
+      const s1 = await app.fetch(new Request('https://radar.manbangbang.com/sources'), env);
+      expect(s1.status).toBe(200);
+      expect(s1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(s1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+      const s1Html = await s1.text();
+      expect(s1Html).toContain('OpenAI Blog（RSS 博客）');
+      expect(s1Html).toContain('<link rel="canonical" href="https://radar.manbangbang.com/sources" />');
+
+      const s2 = await app.fetch(new Request('https://radar.manbangbang.com/sources'), env);
+      expect(s2.status).toBe(200);
+      expect(s2.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await s2.text()).toBe(s1Html);
+
+      // Asset hash change busts /digest and /sources edge cache
+      assetsFetch.mockImplementationOnce(async () => {
+        return new Response(v2Html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"ds-v2"' },
+        });
+      });
+      const d3 = await app.fetch(new Request('https://radar.manbangbang.com/digest'), env);
+      expect(d3.status).toBe(200);
+      expect(d3.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await d3.text()).toContain('/assets/index-DSV2.js');
+
+      const dAuth = await app.fetch(
+        new Request('https://radar.manbangbang.com/digest', {
+          headers: { Cookie: 'fathom_session=secret' },
+        }),
+        env
+      );
+      expect(dAuth.status).toBe(200);
+      expect(dAuth.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(dAuth.headers.get('Cache-Control')).toBe('private, no-store');
+
+      // DB error falls back cleanly to SPA shell with short TTL and does not cache
+      mockCache.store.clear();
+      const putCountBeforeErr = mockCache.put.mock.calls.length;
+      query.mockRejectedValue(new Error('Neon unavailable'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const sErr = await app.fetch(new Request('https://radar.manbangbang.com/sources'), env);
+        expect(sErr.status).toBe(200);
+        expect(sErr.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+        expect(sErr.headers.get('Cache-Control')).toBe('public, max-age=30');
+        expect(await sErr.text()).toBe(v1Html);
         expect(mockCache.put).toHaveBeenCalledTimes(putCountBeforeErr);
       } finally {
         warnSpy.mockRestore();
