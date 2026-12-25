@@ -487,6 +487,13 @@ export async function queryModelsCatalogUpdatedAt(sql: SqlClient): Promise<strin
   return maxIsoDate([latestRunDate, MODEL_CATALOG_UPDATED_AT], MODEL_CATALOG_UPDATED_AT);
 }
 
+function buildStaticCatalogWithRollingNew(nowMs: number): ModelCatalogItem[] {
+  return MODEL_CATALOG.map((model) => ({
+    ...model,
+    isNew: computeRollingIsNew(model.releasedAt, model.isNew, 'curated', nowMs),
+  }));
+}
+
 export async function loadModelCatalog(
   env: Partial<WorkerEnv>,
   query: ModelCatalogQuery = {},
@@ -499,7 +506,11 @@ export async function loadModelCatalog(
 
   if (!options?.sqlOverride && !env.DATABASE_URL?.trim()) {
     return {
-      response: filterModelCatalog(MODEL_CATALOG, query, MODEL_CATALOG_UPDATED_AT),
+      response: filterModelCatalog(
+        buildStaticCatalogWithRollingNew(nowMs),
+        query,
+        MODEL_CATALOG_UPDATED_AT
+      ),
       fromFallback: true,
     };
   }
@@ -533,12 +544,12 @@ export async function loadModelCatalog(
 
     const rowArray = rows as DbRow[];
     if (rowArray.length === 0) {
-      const staticWithRollingNew = MODEL_CATALOG.map((model) => ({
-        ...model,
-        isNew: computeRollingIsNew(model.releasedAt, model.isNew, 'curated', nowMs),
-      }));
       return {
-        response: filterModelCatalog(staticWithRollingNew, query, MODEL_CATALOG_UPDATED_AT),
+        response: filterModelCatalog(
+          buildStaticCatalogWithRollingNew(nowMs),
+          query,
+          MODEL_CATALOG_UPDATED_AT
+        ),
         fromFallback: false,
       };
     }
@@ -570,7 +581,11 @@ export async function loadModelCatalog(
       err
     );
     return {
-      response: filterModelCatalog(MODEL_CATALOG, query, MODEL_CATALOG_UPDATED_AT),
+      response: filterModelCatalog(
+        buildStaticCatalogWithRollingNew(nowMs),
+        query,
+        MODEL_CATALOG_UPDATED_AT
+      ),
       fromFallback: true,
     };
   }

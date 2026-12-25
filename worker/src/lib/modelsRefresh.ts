@@ -1346,6 +1346,7 @@ export async function runDailyModelsRefresh(
   const existingSlugs = new Set<string>(existingEntries.map((entry) => entry.slug));
   let insertedCount = 0;
   let updatedCount = 0;
+  let upsertFailed = false;
 
   for (const entry of synthesis.entries) {
     try {
@@ -1358,19 +1359,22 @@ export async function runDailyModelsRefresh(
         existingSlugs.add(entry.model.slug);
       }
     } catch (err) {
+      upsertFailed = true;
       const message = err instanceof Error ? err.message : String(err);
       errors.push(`upsert ${entry.model.slug} failed: ${message}`);
     }
   }
 
   const status: 'ok' | 'skipped' | 'error' =
-    dedupedCandidates.length === 0
-      ? 'ok'
-      : !synthesis.llmCalled && synthesis.error?.includes('FATHOM_LLM_API_KEY')
-        ? 'skipped'
-        : synthesis.error
-          ? 'error'
-          : 'ok';
+    upsertFailed
+      ? 'error'
+      : dedupedCandidates.length === 0
+        ? 'ok'
+        : !synthesis.llmCalled && synthesis.error?.includes('FATHOM_LLM_API_KEY')
+          ? 'skipped'
+          : synthesis.error
+            ? 'error'
+            : 'ok';
 
   const errorMessage = errors.length > 0 ? errors.join('; ').slice(0, 1000) : null;
 

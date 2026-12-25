@@ -310,6 +310,21 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       );
       expect(ssrFallback2.status).toBe(200);
       expect(ssrFallback2.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+
+      // Static fallback also recomputes rolling isNew badges (expired launches drop off)
+      const futureMs = Date.parse('2027-03-01T00:00:00.000Z');
+      const noDbFuture = await loadModelCatalog(envNoDb, {}, { nowMs: futureMs });
+      expect(noDbFuture.fromFallback).toBe(true);
+      expect(noDbFuture.response.newCount).toBe(0);
+      expect(noDbFuture.response.models.every((m) => !m.isNew)).toBe(true);
+
+      const dbErrFuture = await loadModelCatalog(envWithDb, {}, {
+        nowMs: futureMs,
+        sqlOverride: throwingSql,
+      });
+      expect(dbErrFuture.fromFallback).toBe(true);
+      expect(dbErrFuture.response.newCount).toBe(0);
+      expect(dbErrFuture.response.models.every((m) => !m.isNew)).toBe(true);
     });
   });
 
@@ -697,6 +712,97 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(badJsonSummary.llmCalled).toBe(true);
       expect(badJsonSummary.insertedCount).toBe(0);
       expect(badJsonSummary.errors).toContain('LLM returned invalid JSON');
+    });
+
+    it('marks run status as error and keeps updatedAt unchanged when a model upsert partially fails', async () => {
+      const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
+      const recordedRuns: Array<{ status: unknown; errorMessage: unknown }> = [];
+      let upsertAttempt = 0;
+
+      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const text = strings.join(' ');
+        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
+          return [{ cnt: 12 }];
+        }
+        if (text.includes('SELECT slug, name, related_item_id, source')) {
+          return MODEL_CATALOG.map((m) => modelItemToRow(m));
+        }
+        if (text.includes('FROM items i')) {
+          return [
+            {
+              id: 2001,
+              title: 'Introducing DeepSeek-V4',
+              canonical_url: 'https://chat.deepseek.com/news',
+              published_at: '2026-12-24T00:00:00.000Z',
+              source_name: 'DeepSeek',
+              score: 95,
+            },
+          ];
+        }
+        if (text.includes('INSERT INTO model_catalog_entries') && !text.includes('jsonb_to_recordset')) {
+          upsertAttempt++;
+          if (upsertAttempt === 2) {
+            throw new Error('simulated write failure');
+          }
+          return [{ slug: values[0] }];
+        }
+        if (text.includes('INSERT INTO model_catalog_refresh_runs')) {
+          recordedRuns.push({
+            status: values[1],
+            errorMessage: values[10],
+          });
+          return [];
+        }
+        return [];
+      });
+      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    models: [
+                      makeValidLlmModel({ slug: 'deepseek-v4', name: 'DeepSeek-V4', relatedItemId: 2001 }),
+                      makeValidLlmModel({
+                        slug: 'claude-4-5-sonnet',
+                        name: 'Claude 4.5 Sonnet',
+                        vendor: 'Anthropic',
+                        vendorBadge: 'A',
+                        vendorColor: 'amber',
+                        accessType: 'overseas',
+                        pricingTier: 'freemium',
+                        officialUrl: 'https://claude.ai/',
+                        relatedItemId: null,
+                      }),
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+      const summary = await runDailyModelsRefresh(createTestEnv(), {
+        nowMs,
+        sqlOverride: mockSql,
+      });
+
+      expect(summary.status).toBe('error');
+      expect(summary.insertedCount).toBe(1);
+      expect(summary.updatedAt).toBe(MODEL_CATALOG_UPDATED_AT);
+      expect(summary.errors.some((e) => e.includes('upsert claude-4-5-sonnet failed'))).toBe(true);
+      expect(recordedRuns).toHaveLength(1);
+      expect(recordedRuns[0].status).toBe('error');
+      expect(String(recordedRuns[0].errorMessage)).toContain('simulated write failure');
     });
   });
 
