@@ -1,9 +1,69 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MODEL_CATALOG, queryModelCatalog } from '../src/lib/modelsCatalog';
+import * as db from '../src/db';
+import type { SqlClient } from '../src/db';
+import { MODEL_CATALOG, MODEL_CATALOG_UPDATED_AT, queryModelCatalog } from '../src/lib/modelsCatalog';
 import { app } from '../src/index';
 import { buildCanonicalCacheKey, resolveCachePolicy } from '../src/lib/edgeCache';
 import { injectModelsSeoHtml } from '../src/seo';
-import type { ModelCatalogResponse, WorkerEnv } from '../src/types';
+import type { ModelCatalogItem, ModelCatalogResponse, WorkerEnv } from '../src/types';
+
+function modelItemToDbRow(
+  model: ModelCatalogItem,
+  index: number,
+  source = 'curated',
+  updatedAt = `${MODEL_CATALOG_UPDATED_AT}T00:00:00.000Z`
+): Record<string, unknown> {
+  return {
+    slug: model.slug,
+    name: model.name,
+    vendor: model.vendor,
+    vendor_badge: model.vendorBadge,
+    vendor_color: model.vendorColor,
+    released_at: model.releasedAt,
+    is_new: model.isNew,
+    category: model.category,
+    categories_json: model.categories,
+    access_type: model.accessType,
+    has_free_tier: model.hasFreeTier,
+    pricing_tier: model.pricingTier,
+    official_url: model.officialUrl,
+    platforms_json: model.platforms,
+    related_item_id: model.relatedItemId,
+    tagline_zh: model.taglineZh,
+    tagline_en: model.taglineEn,
+    what_it_does_zh: model.whatItDoesZh,
+    what_it_does_en: model.whatItDoesEn,
+    highlights_zh_json: model.highlightsZh,
+    highlights_en_json: model.highlightsEn,
+    how_to_use_zh: model.howToUseZh,
+    how_to_use_en: model.howToUseEn,
+    price_summary_zh: model.priceSummaryZh,
+    price_summary_en: model.priceSummaryEn,
+    price_detail_zh: model.priceDetailZh,
+    price_detail_en: model.priceDetailEn,
+    best_for_zh: model.bestForZh,
+    best_for_en: model.bestForEn,
+    source,
+    sort_order: 101 + index,
+    created_at: updatedAt,
+    updated_at: updatedAt,
+  };
+}
+
+function createSeededCatalogSql(): SqlClient {
+  const rows = MODEL_CATALOG.map((model, idx) => modelItemToDbRow(model, idx));
+  const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
+    const text = strings.join(' ');
+    if (text.includes('FROM model_catalog_entries')) {
+      return rows;
+    }
+    if (text.includes('FROM model_catalog_refresh_runs')) {
+      return [{ run_date: MODEL_CATALOG_UPDATED_AT }];
+    }
+    return [];
+  });
+  return Object.assign(taggedSql, { query: vi.fn(async () => []) }) as unknown as SqlClient;
+}
 
 const FORBIDDEN_JARGON: RegExp[] = [
   /\bMoE\b/i,
@@ -245,6 +305,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
         configurable: true,
         value: { default: mockCache.cache },
       });
+      vi.spyOn(db, 'getSql').mockReturnValue(createSeededCatalogSql());
 
       const env = createTestEnv();
 
@@ -330,6 +391,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
         configurable: true,
         value: { default: mockCache.cache },
       });
+      vi.spyOn(db, 'getSql').mockReturnValue(createSeededCatalogSql());
 
       const assetsFetch = vi.fn(async () =>
         new Response(SAMPLE_INDEX_HTML, {
