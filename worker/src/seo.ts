@@ -525,10 +525,15 @@ function renderUrlEntry(entry: {
 
 export function buildSitemapXml(
   items: SitemapItemRecord[],
-  baseUrl: string = DEFAULT_PUBLIC_BASE_URL
+  baseUrl: string = DEFAULT_PUBLIC_BASE_URL,
+  modelsUpdatedAt: string = MODEL_CATALOG_UPDATED_AT
 ): string {
   const cleanBase = stripTrailingSlashes(baseUrl || DEFAULT_PUBLIC_BASE_URL);
   const newestIso = findNewestIsoDate(items);
+  const trimmedModelsDate = String(modelsUpdatedAt ?? '').trim();
+  const modelsLastMod = /^\d{4}-\d{2}-\d{2}$/.test(trimmedModelsDate)
+    ? `${trimmedModelsDate}T00:00:00.000Z`
+    : `${MODEL_CATALOG_UPDATED_AT}T00:00:00.000Z`;
 
   const entries: string[] = [
     renderUrlEntry({
@@ -545,7 +550,7 @@ export function buildSitemapXml(
     }),
     renderUrlEntry({
       loc: `${cleanBase}/models`,
-      lastmod: `${MODEL_CATALOG_UPDATED_AT}T00:00:00.000Z`,
+      lastmod: modelsLastMod,
       changefreq: 'weekly',
       priority: '0.9',
     }),

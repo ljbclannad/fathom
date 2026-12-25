@@ -5,10 +5,13 @@ import type {
   ModelCatalogResponse,
   ModelCategoryCode,
   ModelCategoryCount,
+  ModelPlatform,
+  ModelPricingTier,
 } from '../types';
 
 export const MODEL_CATALOG_UPDATED_AT = '2026-12-18';
 export const MAX_MODEL_SEARCH_QUERY_LENGTH = 80;
+export const MODEL_NEW_MAX_AGE_MONTHS = 1;
 
 export const MODEL_CATEGORIES_ORDER: readonly ModelCategoryCode[] = [
   'chat',
@@ -18,8 +21,33 @@ export const MODEL_CATEGORIES_ORDER: readonly ModelCategoryCode[] = [
   'computer_use',
 ] as const;
 
+export const VALID_MODEL_CATEGORIES = new Set<ModelCategoryCode>(MODEL_CATEGORIES_ORDER);
+export const VALID_MODEL_ACCESS_TYPES = new Set<ModelAccessType>(['direct_cn', 'overseas']);
+export const VALID_MODEL_PRICING_TIERS = new Set<ModelPricingTier>([
+  'free',
+  'freemium',
+  'paid',
+  'preview',
+]);
+export const VALID_MODEL_PLATFORMS = new Set<ModelPlatform>(['web', 'mobile', 'desktop', 'api']);
+export const VALID_MODEL_VENDOR_COLORS = new Set<string>([
+  'blue',
+  'emerald',
+  'violet',
+  'indigo',
+  'amber',
+  'slate',
+  'sky',
+  'zinc',
+  'rose',
+  'teal',
+  'orange',
+  'cyan',
+]);
+
 const VALID_CATEGORIES = new Set<string>(MODEL_CATEGORIES_ORDER);
-const VALID_ACCESS_TYPES = new Set<string>(['direct_cn', 'overseas']);
+const VALID_ACCESS_TYPES = new Set<string>(VALID_MODEL_ACCESS_TYPES);
+const RELEASED_MONTH_REGEX = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 /**
  * Curated consumer-friendly catalog of new and everyday mainstream AI models.
@@ -605,40 +633,80 @@ const CATALOG_SEARCH_INDEX = new Map<string, string>(
   MODEL_CATALOG.map((model) => [model.slug, buildSearchHaystack(model)])
 );
 
-function buildCategoryCounts(): ModelCategoryCount[] {
+function buildCategoryCounts(models: readonly ModelCatalogItem[]): ModelCategoryCount[] {
   return MODEL_CATEGORIES_ORDER.map((code) => ({
     code,
-    count: MODEL_CATALOG.filter(
+    count: models.filter(
       (model) => model.category === code || model.categories.includes(code)
     ).length,
   }));
 }
 
-const FULL_CATEGORY_COUNTS: readonly ModelCategoryCount[] = buildCategoryCounts();
+/**
+ * Recomputes whether a model should keep the "New" badge based on UTC release month.
+ * Curated evergreen entries (storedIsNew=false) stay false; curated launches and
+ * auto-discovered entries roll off automatically once older than MODEL_NEW_MAX_AGE_MONTHS.
+ */
+export function computeRollingIsNew(
+  releasedAt: string,
+  storedIsNew: boolean,
+  source: string = 'curated',
+  nowMs: number = Date.now()
+): boolean {
+  const match = RELEASED_MONTH_REGEX.exec(String(releasedAt ?? '').trim());
+  if (!match) {
+    return false;
+  }
+  const relYear = Number(match[1]);
+  const relMonth = Number(match[2]);
+  const nowDate = new Date(nowMs);
+  const effectiveNow = Number.isNaN(nowDate.getTime()) ? new Date() : nowDate;
+  const nowYear = effectiveNow.getUTCFullYear();
+  const nowMonth = effectiveNow.getUTCMonth() + 1;
+  const monthsDiff = (nowYear - relYear) * 12 + (nowMonth - relMonth);
+  const withinWindow = monthsDiff >= -1 && monthsDiff <= MODEL_NEW_MAX_AGE_MONTHS;
 
-export function queryModelCatalog(query: ModelCatalogQuery = {}): ModelCatalogResponse {
+  if (source === 'curated') {
+    return Boolean(storedIsNew) && withinWindow;
+  }
+  return withinWindow;
+}
+
+export function filterModelCatalog(
+  models: readonly ModelCatalogItem[],
+  query: ModelCatalogQuery = {},
+  updatedAt: string = MODEL_CATALOG_UPDATED_AT
+): ModelCatalogResponse {
   const category = normalizeCategory(query.category);
   const access = normalizeAccess(query.access);
   const freeOnly = normalizeBoolFlag(query.freeOnly);
   const newOnly = normalizeBoolFlag(query.newOnly);
   const normalizedQ = normalizeSearchQuery(query.q);
   const searchTokens = normalizedQ ? normalizedQ.split(/\s+/).filter(Boolean) : [];
+  const useStaticIndex = models === MODEL_CATALOG;
 
-  const filtered = MODEL_CATALOG.filter((model) => {
+  const filtered = models.filter((model) => {
     if (category && model.category !== category && !model.categories.includes(category)) {
       return false;
     }
     if (access && model.accessType !== access) {
       return false;
     }
-    if (freeOnly && model.pricingTier !== 'free' && model.pricingTier !== 'freemium') {
+    if (
+      freeOnly &&
+      !model.hasFreeTier &&
+      model.pricingTier !== 'free' &&
+      model.pricingTier !== 'freemium'
+    ) {
       return false;
     }
     if (newOnly && !model.isNew) {
       return false;
     }
     if (searchTokens.length > 0) {
-      const haystack = CATALOG_SEARCH_INDEX.get(model.slug) ?? '';
+      const haystack = useStaticIndex
+        ? (CATALOG_SEARCH_INDEX.get(model.slug) ?? buildSearchHaystack(model))
+        : buildSearchHaystack(model);
       for (const token of searchTokens) {
         if (!haystack.includes(token)) {
           return false;
@@ -651,10 +719,10 @@ export function queryModelCatalog(query: ModelCatalogQuery = {}): ModelCatalogRe
   const newCount = filtered.filter((model) => model.isNew).length;
 
   return {
-    updatedAt: MODEL_CATALOG_UPDATED_AT,
+    updatedAt,
     total: filtered.length,
     newCount,
-    categories: FULL_CATEGORY_COUNTS.map((entry) => ({ ...entry })),
+    categories: buildCategoryCounts(models),
     models: filtered.map((model) => ({
       ...model,
       categories: [...model.categories],
@@ -663,4 +731,8 @@ export function queryModelCatalog(query: ModelCatalogQuery = {}): ModelCatalogRe
       highlightsEn: [...model.highlightsEn],
     })),
   };
+}
+
+export function queryModelCatalog(query: ModelCatalogQuery = {}): ModelCatalogResponse {
+  return filterModelCatalog(MODEL_CATALOG, query, MODEL_CATALOG_UPDATED_AT);
 }

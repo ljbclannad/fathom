@@ -13,7 +13,9 @@ import {
   runFetchCycle,
   SubrequestBudget,
 } from './collectors/pipeline';
-import { queryModelCatalog } from './lib/modelsCatalog';
+import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
+import { runDailyModelsRefresh } from './lib/modelsRefresh';
+import { loadModelCatalog, queryModelsCatalogUpdatedAt } from './lib/modelsStore';
 import { getSql } from './db';
 import {
   buildCanonicalCacheKey,
@@ -287,8 +289,11 @@ app.all('/api/*', (c) =>
 app.get('/sitemap.xml', async (c) => {
   const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
   const sql = getSql(c.env);
-  const items = await querySitemapItems(sql);
-  const xml = buildSitemapXml(items, baseUrl);
+  const [items, modelsUpdatedAt] = await Promise.all([
+    querySitemapItems(sql),
+    queryModelsCatalogUpdatedAt(sql).catch(() => MODEL_CATALOG_UPDATED_AT),
+  ]);
+  const xml = buildSitemapXml(items, baseUrl, modelsUpdatedAt);
   return new Response(xml, {
     status: 200,
     headers: {
@@ -526,11 +531,15 @@ app.get('/models', async (c) => {
     return cachedResponse;
   }
 
-  const catalog = queryModelCatalog();
+  const { response: catalog, fromFallback } = await loadModelCatalog(c.env);
   const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
   const injectedHtml = injectModelsSeoHtml(baseHtml, catalog, baseUrl);
 
-  const cacheControl = isAuthenticatedReq ? 'private, no-store' : HTML_EDGE_CACHE_CONTROL;
+  const cacheControl = isAuthenticatedReq
+    ? 'private, no-store'
+    : fromFallback
+      ? 'public, max-age=30'
+      : HTML_EDGE_CACHE_CONTROL;
 
   const response = new Response(injectedHtml, {
     status: 200,
@@ -538,12 +547,12 @@ app.get('/models', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': isAuthenticatedReq || fromFallback ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
-  if (edgeCache) {
+  if (edgeCache && !fromFallback) {
     await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
   }
 
@@ -837,6 +846,8 @@ app.all('*', async (c) => {
   );
 });
 
+export const DAILY_MODELS_REFRESH_CRON = '10 1 * * *';
+
 export function shouldRunScheduledCleanup(scheduledTimeMs: number): boolean {
   const date = new Date(scheduledTimeMs);
   if (Number.isNaN(date.getTime())) {
@@ -852,9 +863,22 @@ export default {
     env: WorkerEnv,
     ctx: ExecutionContext
   ): Promise<void> {
+    const scheduledTime = controller?.scheduledTime ?? Date.now();
+    if (controller?.cron === DAILY_MODELS_REFRESH_CRON) {
+      ctx.waitUntil(
+        (async () => {
+          try {
+            await runDailyModelsRefresh(env, { nowMs: scheduledTime });
+          } catch (err) {
+            console.warn('[fathom-worker] Scheduled daily models refresh failed:', err);
+          }
+        })()
+      );
+      return;
+    }
+
     const batchSize = resolveCronBatchSize(env);
     const maxNewItems = resolveCronMaxNewItems(env);
-    const scheduledTime = controller?.scheduledTime ?? Date.now();
     ctx.waitUntil(
       (async () => {
         let initialSubrequests = 0;

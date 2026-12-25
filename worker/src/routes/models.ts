@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
-import { queryModelCatalog } from '../lib/modelsCatalog';
+import { requireAdmin } from '../auth';
+import { runDailyModelsRefresh } from '../lib/modelsRefresh';
+import { loadModelCatalog } from '../lib/modelsStore';
 import type { AppEnv } from '../types';
 
 export const modelsRoutes = new Hono<AppEnv>();
 
-modelsRoutes.get('/', (c) => {
-  const result = queryModelCatalog({
+modelsRoutes.get('/', async (c) => {
+  const { response, fromFallback } = await loadModelCatalog(c.env, {
     category: c.req.query('category'),
     access: c.req.query('access'),
     freeOnly: c.req.query('freeOnly'),
@@ -13,5 +15,15 @@ modelsRoutes.get('/', (c) => {
     q: c.req.query('q'),
   });
 
-  return c.json(result);
+  if (fromFallback) {
+    c.header('X-Fathom-Skip-Cache', '1');
+    c.header('Cache-Control', 'public, max-age=30');
+  }
+
+  return c.json(response);
+});
+
+modelsRoutes.post('/refresh', requireAdmin, async (c) => {
+  const summary = await runDailyModelsRefresh(c.env);
+  return c.json(summary);
 });

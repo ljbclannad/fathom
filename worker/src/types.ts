@@ -356,9 +356,28 @@ export type ModelCategoryCode =
 
 export type ModelAccessType = 'direct_cn' | 'overseas';
 
-export type ModelPricingTier = 'free' | 'freemium' | 'paid';
+export type ModelPricingTier = 'free' | 'freemium' | 'paid' | 'preview';
 
 export type ModelPlatform = 'web' | 'mobile' | 'desktop' | 'api';
+
+export type ModelCatalogSource = 'curated' | 'auto_item' | 'auto_openrouter' | 'auto_merged' | string;
+
+export interface ModelsRefreshRunSummary {
+  runDate: string;
+  status: 'ok' | 'skipped' | 'error';
+  seededCount: number;
+  discoveredItemCandidates: number;
+  discoveredOpenRouterCandidates: number;
+  dedupedCandidates: number;
+  llmCalled: boolean;
+  llmModel: string | null;
+  insertedCount: number;
+  updatedCount: number;
+  rejectedCount: number;
+  totalCatalogModels: number;
+  updatedAt: string;
+  errors: string[];
+}
 
 export interface ModelCatalogItem {
   slug: string;
