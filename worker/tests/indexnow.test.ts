@@ -520,7 +520,7 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       // 03:00 UTC triggers cleanupOldSkipNoise
       const controller = {
         scheduledTime: Date.UTC(2026, 11, 19, 3, 0, 0),
-        cron: '*/15 * * * *',
+        cron: '0 * * * *',
       } as unknown as ScheduledController;
 
       await workerDefault.scheduled(controller, createTestEnv(), ctx);
@@ -583,8 +583,8 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
         waitUntil: (p: Promise<unknown>) => pending.push(p),
       } as unknown as ExecutionContext;
       const controller = {
-        scheduledTime: Date.UTC(2026, 11, 19, 4, 15, 0),
-        cron: '*/15 * * * *',
+        scheduledTime: Date.UTC(2026, 11, 19, 4, 0, 0),
+        cron: '0 * * * *',
       } as unknown as ScheduledController;
 
       await workerDefault.scheduled(controller, createTestEnv(), ctx);

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
 import * as db from '../src/db';
 import type { SqlClient } from '../src/db';
-import workerEntry, { app, DAILY_MODELS_REFRESH_CRON } from '../src/index';
+import workerEntry, { app, DAILY_MODELS_REFRESH_CRON, MAIN_FETCH_CRON } from '../src/index';
 import {
   computeRollingIsNew,
   MODEL_CATALOG,
@@ -807,7 +807,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
   });
 
   describe('Cron dispatch isolation, admin POST /api/models/refresh, SSR, and /sitemap.xml', () => {
-    it('isolates 10 1 * * * strictly to daily models refresh and keeps */15 * * * * on main fetch pipeline', async () => {
+    it('isolates 10 1 * * * strictly to daily models refresh and keeps 0 * * * * on main fetch pipeline', async () => {
       const sqlStatements: string[] = [];
       const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
         const text = strings.join(' ');
@@ -854,13 +854,13 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(sqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(false);
       expect(sqlStatements.some((q) => q.includes('SELECT * FROM sources'))).toBe(false);
 
-      // 2) Main */15 cron stays on digest + fetch pipeline and never touches model_catalog_refresh_runs
+      // 2) Main hourly cron stays on digest + fetch pipeline and never touches model_catalog_refresh_runs
       sqlStatements.length = 0;
       const fetchCallsBefore = vi.mocked(globalThis.fetch).mock.calls.length;
       await workerEntry.scheduled(
         {
-          cron: '*/15 * * * *',
-          scheduledTime: Date.parse('2026-12-25T01:15:00.000Z'),
+          cron: MAIN_FETCH_CRON,
+          scheduledTime: Date.parse('2026-12-25T02:00:00.000Z'),
           noRetry: () => {},
         } as ScheduledController,
         createTestEnv(),

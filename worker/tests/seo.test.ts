@@ -667,12 +667,12 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         );
       };
 
-      // 1. First anonymous GET /items/736 -> MISS, s-maxage=600, all 4 security headers, writes edge cache
+      // 1. First anonymous GET /items/736 -> MISS, s-maxage=1800, all 4 security headers, writes edge cache
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
       );
       expect(res1.headers.get('Vary')).toBe('Authorization, Cookie');
       assertAllSecurityHeaders(res1);
@@ -690,7 +690,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
       expect(res2.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
       );
       assertAllSecurityHeaders(res2);
       expect(await res2.text()).toBe(html1);
@@ -816,8 +816,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
     it('serves edge-cached GET /weekly HTML and falls back gracefully on DB failure', async () => {
       expect(resolveCachePolicy('/weekly')).toEqual({
         maxAge: 300,
-        sMaxAge: 600,
-        swr: 600,
+        sMaxAge: 3600,
+        swr: 7200,
       });
 
       const mockCache = createMockEdgeCache();
@@ -892,7 +892,9 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-      expect(res1.headers.get('Cache-Control')).toContain('public, max-age=300, s-maxage=600');
+      expect(res1.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
+      );
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       const html = await res1.text();
       expect(html).toContain('MCP 开发套件');
@@ -1304,8 +1306,8 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
     it('serves edge-cached GET / HTML (MISS -> HIT including utm params), busts on asset hash change, bypasses filter params/auth, and falls back on DB error', async () => {
       expect(resolveCachePolicy('/')).toEqual({
         maxAge: 300,
-        sMaxAge: 600,
-        swr: 600,
+        sMaxAge: 1800,
+        swr: 3600,
       });
 
       const mockCache = createMockEdgeCache();
@@ -1354,7 +1356,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
       );
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res1.headers.get('X-Frame-Options')).toBe('DENY');
@@ -1623,6 +1625,9 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const d1 = await app.fetch(new Request('https://radar.manbangbang.com/digest'), env);
       expect(d1.status).toBe(200);
       expect(d1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(d1.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
+      );
       expect(d1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(d1.headers.get('X-Frame-Options')).toBe('DENY');
       const d1Html = await d1.text();
@@ -1638,6 +1643,9 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const s1 = await app.fetch(new Request('https://radar.manbangbang.com/sources'), env);
       expect(s1.status).toBe(200);
       expect(s1.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(s1.headers.get('Cache-Control')).toBe(
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
+      );
       expect(s1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       const s1Html = await s1.text();
       expect(s1Html).toContain('OpenAI Blog（RSS 博客）');

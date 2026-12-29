@@ -9,15 +9,40 @@ export interface EdgeCachePolicy {
 
 const AUTH_COOKIE_PATTERN = /(?:^|;\s*)(?:fathom_session|fathom_token|token)=/i;
 const NUMERIC_ITEM_PATH_PATTERN = /^\/api\/items\/\d+$/;
+const NUMERIC_SSR_ITEM_PATH_PATTERN = /^\/items\/\d+$/;
 
 export const MAX_CACHEABLE_SEARCH_QUERY_LENGTH = 80;
 export const ITEMS_SEARCH_CACHE_POLICY: EdgeCachePolicy = {
   maxAge: 60,
-  sMaxAge: 120,
-  swr: 300,
+  sMaxAge: 600,
+  swr: 1800,
 };
 
-const NEVER_CACHE_PREFIXES = ['/api/auth', '/api/library', '/api/webhooks', '/api/health'];
+export const HEALTH_CACHE_POLICY: EdgeCachePolicy = {
+  maxAge: 60,
+  sMaxAge: 1800,
+  swr: 3600,
+};
+
+export const HTML_SHORT_CACHE_POLICY: EdgeCachePolicy = {
+  maxAge: 300,
+  sMaxAge: 1800,
+  swr: 3600,
+};
+
+export const HTML_LONG_CACHE_POLICY: EdgeCachePolicy = {
+  maxAge: 300,
+  sMaxAge: 3600,
+  swr: 7200,
+};
+
+export function isTruthyQueryFlag(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true' || normalized === 'yes';
+}
+
+const NEVER_CACHE_PREFIXES = ['/api/auth', '/api/library', '/api/webhooks'];
 
 function normalizePathname(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith('/')) {
@@ -50,6 +75,18 @@ export function resolveCachePolicy(
     }
   }
 
+  if (path === '/api/health') {
+    if (
+      searchParams &&
+      (isTruthyQueryFlag(searchParams.get('live')) ||
+        isTruthyQueryFlag(searchParams.get('db')) ||
+        isTruthyQueryFlag(searchParams.get('lite')))
+    ) {
+      return null;
+    }
+    return HEALTH_CACHE_POLICY;
+  }
+
   if (path === '/api/items') {
     if (searchParams && searchParams.has('q')) {
       const trimmedQ = (searchParams.get('q') ?? '').trim();
@@ -60,25 +97,25 @@ export function resolveCachePolicy(
         return ITEMS_SEARCH_CACHE_POLICY;
       }
     }
-    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+    return { maxAge: 60, sMaxAge: 1800, swr: 3600 };
   }
   if (NUMERIC_ITEM_PATH_PATTERN.test(path)) {
-    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+    return { maxAge: 60, sMaxAge: 1800, swr: 3600 };
   }
   if (path === '/api/stats/summary') {
-    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+    return { maxAge: 60, sMaxAge: 1800, swr: 3600 };
   }
   if (path === '/api/stats/tags') {
-    return { maxAge: 120, sMaxAge: 600, swr: 600 };
+    return { maxAge: 120, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/api/sources') {
-    return { maxAge: 120, sMaxAge: 600, swr: 600 };
+    return { maxAge: 120, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/api/packs') {
-    return { maxAge: 300, sMaxAge: 1800, swr: 1800 };
+    return { maxAge: 300, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/api/digests' || path === '/api/digests/weekly') {
-    return { maxAge: 60, sMaxAge: 300, swr: 600 };
+    return { maxAge: 60, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/api/models') {
     if (searchParams && searchParams.has('q')) {
@@ -87,22 +124,24 @@ export function resolveCachePolicy(
         return null;
       }
     }
-    return { maxAge: 300, sMaxAge: 600, swr: 1200 };
+    return { maxAge: 300, sMaxAge: 3600, swr: 7200 };
   }
   if (path === '/api/feed.xml') {
-    return { maxAge: 300, sMaxAge: 300, swr: 600 };
+    return { maxAge: 300, sMaxAge: 1800, swr: 3600 };
   }
   if (path === '/sitemap.xml' || path === '/llms.txt') {
     return { maxAge: 600, sMaxAge: 3600, swr: 7200 };
   }
+  if (path === '/' || NUMERIC_SSR_ITEM_PATH_PATTERN.test(path)) {
+    return HTML_SHORT_CACHE_POLICY;
+  }
   if (
-    path === '/' ||
     path === '/weekly' ||
     path === '/models' ||
     path === '/digest' ||
     path === '/sources'
   ) {
-    return { maxAge: 300, sMaxAge: 600, swr: 600 };
+    return HTML_LONG_CACHE_POLICY;
   }
 
   return null;

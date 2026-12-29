@@ -20,8 +20,11 @@ import { getSql } from './db';
 import {
   buildCanonicalCacheKey,
   edgeCacheMiddleware,
+  formatCacheControl,
   getDefaultEdgeCache,
   hasAuthCredentials,
+  HTML_LONG_CACHE_POLICY,
+  HTML_SHORT_CACHE_POLICY,
 } from './lib/edgeCache';
 import { resolveIndexNowKey, submitIndexNowForItems } from './lib/indexnow';
 import {
@@ -105,8 +108,8 @@ export const TEXT_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
 };
 
-export const HTML_EDGE_CACHE_CONTROL =
-  'public, max-age=300, s-maxage=600, stale-while-revalidate=1200';
+export const HTML_EDGE_CACHE_CONTROL = formatCacheControl(HTML_SHORT_CACHE_POLICY);
+export const HTML_LONG_EDGE_CACHE_CONTROL = formatCacheControl(HTML_LONG_CACHE_POLICY);
 
 function applyHtmlSecurityHeaders(headers: Headers): Headers {
   for (const [key, value] of Object.entries(HTML_SECURITY_HEADERS)) {
@@ -482,7 +485,7 @@ app.get('/weekly', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_EDGE_CACHE_CONTROL
+      ? HTML_LONG_EDGE_CACHE_CONTROL
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -539,7 +542,7 @@ app.get('/models', async (c) => {
     ? 'private, no-store'
     : fromFallback
       ? 'public, max-age=30'
-      : HTML_EDGE_CACHE_CONTROL;
+      : HTML_LONG_EDGE_CACHE_CONTROL;
 
   const response = new Response(injectedHtml, {
     status: 200,
@@ -603,7 +606,7 @@ app.get('/digest', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_EDGE_CACHE_CONTROL
+      ? HTML_LONG_EDGE_CACHE_CONTROL
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -668,7 +671,7 @@ app.get('/sources', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_EDGE_CACHE_CONTROL
+      ? HTML_LONG_EDGE_CACHE_CONTROL
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -846,6 +849,7 @@ app.all('*', async (c) => {
   );
 });
 
+export const MAIN_FETCH_CRON = '0 * * * *';
 export const DAILY_MODELS_REFRESH_CRON = '10 1 * * *';
 
 export function shouldRunScheduledCleanup(scheduledTimeMs: number): boolean {

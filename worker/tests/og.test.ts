@@ -192,7 +192,7 @@ describe('og helpers & dynamic /items/:id injection', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
       expect(res.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
       );
       expect(res.headers.get('X-Fathom-Cache')).toBe('MISS');
       const html = await res.text();

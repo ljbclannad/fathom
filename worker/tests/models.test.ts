@@ -285,8 +285,8 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
     it('serves GET /api/models with Cache-Control, canonical cache key, MISS -> HIT, and auth bypass', async () => {
       expect(resolveCachePolicy('/api/models')).toEqual({
         maxAge: 300,
-        sMaxAge: 600,
-        swr: 1200,
+        sMaxAge: 3600,
+        swr: 7200,
       });
       expect(
         resolveCachePolicy('/api/models', new URLSearchParams(`q=${'a'.repeat(81)}`))
@@ -315,7 +315,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
       );
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
       );
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
 
@@ -408,7 +408,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
       expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=600, stale-while-revalidate=1200'
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
       );
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
