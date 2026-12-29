@@ -37,8 +37,8 @@ type DbRow = Record<string, unknown>;
 const SOURCE_CONCURRENCY = 3;
 const REANALYZE_BATCH_CONCURRENCY = 2;
 
-export const DEFAULT_CRON_BATCH_SIZE = 6;
-export const DEFAULT_CRON_MAX_NEW_ITEMS = 5;
+export const DEFAULT_CRON_BATCH_SIZE = 10;
+export const DEFAULT_CRON_MAX_NEW_ITEMS = 6;
 export const DEFAULT_MAX_NEW_PER_SOURCE = 3;
 export const DEFAULT_CRON_SUBREQUEST_LIMIT = 36;
 export const MIN_SUBREQUESTS_FOR_NEW_ITEM = 3;

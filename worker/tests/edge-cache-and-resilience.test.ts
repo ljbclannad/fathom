@@ -11,6 +11,7 @@ import { app } from '../src/index';
 import {
   buildCanonicalCacheKey,
   hasAuthCredentials,
+  HEALTH_CACHE_POLICY,
   ITEMS_SEARCH_CACHE_POLICY,
   MAX_CACHEABLE_SEARCH_QUERY_LENGTH,
   resolveCachePolicy,
@@ -140,30 +141,43 @@ describe('Edge cache middleware & resilience protections', () => {
       'https://radar.manbangbang.com/api/items?days=1&excludeSkip=true&limit=40'
     );
 
-    expect(resolveCachePolicy('/api/items')).toEqual({ maxAge: 60, sMaxAge: 300, swr: 600 });
-    expect(resolveCachePolicy('/api/items/42')).toEqual({ maxAge: 60, sMaxAge: 300, swr: 600 });
+    expect(resolveCachePolicy('/api/items')).toEqual({ maxAge: 60, sMaxAge: 1800, swr: 3600 });
+    expect(resolveCachePolicy('/api/items/42')).toEqual({ maxAge: 60, sMaxAge: 1800, swr: 3600 });
     expect(resolveCachePolicy('/api/items/not-a-number')).toBeNull();
     expect(resolveCachePolicy('/api/stats/summary')).toEqual({
       maxAge: 60,
-      sMaxAge: 300,
-      swr: 600,
+      sMaxAge: 1800,
+      swr: 3600,
     });
     expect(resolveCachePolicy('/api/stats/tags')).toEqual({
       maxAge: 120,
-      sMaxAge: 600,
-      swr: 600,
+      sMaxAge: 3600,
+      swr: 7200,
     });
-    expect(resolveCachePolicy('/api/sources')).toEqual({ maxAge: 120, sMaxAge: 600, swr: 600 });
-    expect(resolveCachePolicy('/api/packs')).toEqual({ maxAge: 300, sMaxAge: 1800, swr: 1800 });
-    expect(resolveCachePolicy('/api/digests')).toEqual({ maxAge: 60, sMaxAge: 300, swr: 600 });
+    expect(resolveCachePolicy('/api/sources')).toEqual({ maxAge: 120, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/api/packs')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/api/digests')).toEqual({ maxAge: 60, sMaxAge: 3600, swr: 7200 });
     expect(resolveCachePolicy('/api/digests/weekly')).toEqual({
       maxAge: 60,
-      sMaxAge: 300,
-      swr: 600,
+      sMaxAge: 3600,
+      swr: 7200,
     });
-    expect(resolveCachePolicy('/api/feed.xml')).toEqual({ maxAge: 300, sMaxAge: 300, swr: 600 });
-    expect(resolveCachePolicy('/digest')).toEqual({ maxAge: 300, sMaxAge: 600, swr: 600 });
-    expect(resolveCachePolicy('/sources')).toEqual({ maxAge: 300, sMaxAge: 600, swr: 600 });
+    expect(resolveCachePolicy('/api/models')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/api/feed.xml')).toEqual({ maxAge: 300, sMaxAge: 1800, swr: 3600 });
+    expect(resolveCachePolicy('/')).toEqual({ maxAge: 300, sMaxAge: 1800, swr: 3600 });
+    expect(resolveCachePolicy('/items/42')).toEqual({ maxAge: 300, sMaxAge: 1800, swr: 3600 });
+    expect(resolveCachePolicy('/items/not-a-number')).toBeNull();
+    expect(resolveCachePolicy('/weekly')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/digest')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/sources')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+    expect(resolveCachePolicy('/models')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
+
+    // /api/health default is cacheable; live/db/lite bypass edge cache
+    expect(resolveCachePolicy('/api/health')).toEqual(HEALTH_CACHE_POLICY);
+    expect(HEALTH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 1800, swr: 3600 });
+    expect(resolveCachePolicy('/api/health', new URLSearchParams('live=1'))).toBeNull();
+    expect(resolveCachePolicy('/api/health', new URLSearchParams('db=1'))).toBeNull();
+    expect(resolveCachePolicy('/api/health', new URLSearchParams('lite=1'))).toBeNull();
 
     // Never-cache routes
     expect(resolveCachePolicy('/api/auth/me')).toBeNull();
@@ -171,7 +185,6 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(resolveCachePolicy('/api/library')).toBeNull();
     expect(resolveCachePolicy('/api/library/export')).toBeNull();
     expect(resolveCachePolicy('/api/webhooks')).toBeNull();
-    expect(resolveCachePolicy('/api/health')).toBeNull();
 
     // Auth credential detection
     expect(hasAuthCredentials(new Request('https://radar.manbangbang.com/api/items'))).toBe(false);
@@ -232,7 +245,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(res1.status).toBe(200);
     expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
     expect(res1.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
     );
     expect(res1.headers.get('Vary')).toContain('Authorization');
     expect(res1.headers.get('Vary')).toContain('Cookie');
@@ -251,7 +264,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(res2.status).toBe(200);
     expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
     expect(res2.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
     );
     const items2 = (await res2.json()) as ItemCard[];
     expect(items2).toHaveLength(1);
@@ -571,7 +584,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(mockCache.store.size).toBe(2);
   });
 
-  it('caches anonymous /api/items?q=... with s-maxage=120, case-folded canonical key (MCP == mcp), >80-char skip, and strict auth bypass', async () => {
+  it('caches anonymous /api/items?q=... with s-maxage=600, case-folded canonical key (MCP == mcp), >80-char skip, and strict auth bypass', async () => {
     const mockCache = createMockEdgeCache();
     Object.defineProperty(globalThis, 'caches', {
       configurable: true,
@@ -582,7 +595,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(resolveCachePolicy('/api/items', new URLSearchParams('q=Claude&days=30'))).toEqual(
       ITEMS_SEARCH_CACHE_POLICY
     );
-    expect(ITEMS_SEARCH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 120, swr: 300 });
+    expect(ITEMS_SEARCH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 600, swr: 1800 });
     expect(
       resolveCachePolicy(
         '/api/items',
@@ -597,8 +610,8 @@ describe('Edge cache middleware & resilience protections', () => {
     ).toBeNull();
     expect(resolveCachePolicy('/api/items', new URLSearchParams('q=   '))).toEqual({
       maxAge: 60,
-      sMaxAge: 300,
-      swr: 600,
+      sMaxAge: 1800,
+      swr: 3600,
     });
 
     // Canonical key case-folding & trimming for q
@@ -621,7 +634,7 @@ describe('Edge cache middleware & resilience protections', () => {
     vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
     const env = createTestEnv();
 
-    // 1. Anonymous search with uppercase q=MCP -> MISS with s-maxage=120
+    // 1. Anonymous search with uppercase q=MCP -> MISS with s-maxage=600
     const res1 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?q=MCP&days=30&limit=5'),
       env
@@ -629,7 +642,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(res1.status).toBe(200);
     expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
     expect(res1.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+      'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
     );
     expect(res1.headers.get('Vary')).toContain('Authorization');
     const callsAfterMiss = query.mock.calls.length;
@@ -644,7 +657,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(res2.status).toBe(200);
     expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
     expect(res2.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+      'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
     );
     expect(query).toHaveBeenCalledTimes(callsAfterMiss);
 

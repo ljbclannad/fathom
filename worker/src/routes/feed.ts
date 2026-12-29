@@ -549,7 +549,7 @@ feedRoutes.get('/', async (c) => {
     status: 200,
     headers: {
       'Content-Type': 'application/rss+xml; charset=UTF-8',
-      'Cache-Control': 'public, max-age=300',
+      'Cache-Control': 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600',
     },
   });
 });

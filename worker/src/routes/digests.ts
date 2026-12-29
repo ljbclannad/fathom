@@ -288,7 +288,10 @@ digestsRoutes.get('/weekly', async (c) => {
     user?.id ?? null
   );
 
-  c.header('Cache-Control', user ? 'private, no-store' : 'public, max-age=300');
+  c.header(
+    'Cache-Control',
+    user ? 'private, no-store' : 'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200'
+  );
   return c.json(weekly);
 });
 

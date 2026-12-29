@@ -1,12 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as qaAndDigest from '../src/analyzer/qaAndDigest';
+import * as db from '../src/db';
 import type { SqlClient } from '../src/db';
+import * as pipeline from '../src/collectors/pipeline';
 import {
+  DEFAULT_CRON_BATCH_SIZE,
+  DEFAULT_CRON_MAX_NEW_ITEMS,
   DEFAULT_CRON_SUBREQUEST_LIMIT,
   healTopRecentBilingualGaps,
+  resolveCronBatchSize,
+  resolveCronMaxNewItems,
   runFetchCycle,
   SubrequestBudget,
 } from '../src/collectors/pipeline';
 import { enrichGitHubRepoLean } from '../src/collectors/github';
+import workerEntry, { MAIN_FETCH_CRON, shouldRunScheduledCleanup } from '../src/index';
 import type { WorkerEnv } from '../src/types';
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
@@ -808,6 +816,295 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
       expect(lowBudget.remaining()).toBe(5);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily digest compatibility', () => {
+  it('uses updated defaults (batchSize=10, maxNewItems=6) and safely fits inside DEFAULT_CRON_SUBREQUEST_LIMIT', async () => {
+    expect(MAIN_FETCH_CRON).toBe('0 * * * *');
+    expect(DEFAULT_CRON_BATCH_SIZE).toBe(10);
+    expect(DEFAULT_CRON_MAX_NEW_ITEMS).toBe(6);
+    expect(resolveCronBatchSize({})).toBe(10);
+    expect(resolveCronMaxNewItems({})).toBe(6);
+
+    const sourceRows = Array.from({ length: 10 }, (_, idx) =>
+      makeSourceRow({
+        id: 1000 + idx,
+        pack_code: 'oss_design',
+        name: `GitHub Batch Source ${idx + 1}`,
+        endpoint: `topic:hourly-${idx + 1}`,
+        config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
+        last_error: null,
+      })
+    );
+    let insertedId = 9000;
+    const llmCalls: string[] = [];
+
+    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(' ');
+      if (text.includes('SELECT * FROM sources')) {
+        return sourceRows;
+      }
+      if (text.includes('INSERT INTO items')) {
+        insertedId++;
+        return [
+          {
+            id: insertedId,
+            canonical_url: String(values[1]),
+            content_type: String(values[2]),
+            provenance: String(values[3]),
+            title: String(values[4]),
+            author: String(values[5]),
+            raw_summary: String(values[6]),
+            raw_content: String(values[7]),
+            metadata_json: JSON.parse(String(values[8])),
+          },
+        ];
+      }
+      return [];
+    });
+    const mockSql = Object.assign(taggedSql, {
+      query: vi.fn(async () => []),
+    }) as unknown as SqlClient;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/search/repositories')) {
+        const idxMatch = url.match(/hourly-(\d+)/);
+        const idx = idxMatch ? idxMatch[1] : '0';
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                html_url: `https://github.com/acme/hourly-repo-${idx}`,
+                full_name: `acme/hourly-repo-${idx}`,
+                description:
+                  'A comprehensive developer CLI for inspecting distributed build graphs, profiling incremental compilation latency across monorepos, comparing artifact hashes deterministically, and exporting interactive flamegraphs with zero configuration overhead.',
+                stargazers_count: 150,
+                forks_count: 12,
+                language: 'TypeScript',
+                topics: ['tools'],
+                owner: { login: 'acme' },
+                pushed_at: '2026-12-29T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/chat/completions')) {
+        llmCalls.push(url);
+        return makeLlmJsonResponse();
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      // 1. Normal hourly tick: initialSubrequests = 1 (digest already_exists check)
+      // Fixed: 1 + 1 (select) + 1 (claim) + 10 (fetches) + 1 (clear err) + 1 (dedup) = 15
+      // 6 new items * 3 = 18 => total 33 <= 36
+      const normalBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 1);
+      const normalSummary = await runFetchCycle(
+        createTestEnv({
+          FATHOM_CRON_BATCH_SIZE: undefined,
+          FATHOM_CRON_MAX_NEW_ITEMS: undefined,
+        }),
+        { budget: normalBudget, sqlOverride: mockSql }
+      );
+      expect(normalSummary.sourcesProcessed).toBe(10);
+      expect(normalSummary.itemsDiscovered).toBe(6);
+      expect(normalSummary.itemsAnalyzed).toBe(6);
+      expect(llmCalls).toHaveLength(6);
+      expect(normalBudget.consumed).toBe(33);
+      expect(normalBudget.consumed).toBeLessThanOrEqual(DEFAULT_CRON_SUBREQUEST_LIMIT);
+
+      // 2. Daily digest generation tick: initialSubrequests = 5
+      // Fixed: 5 + 14 = 19; remaining = 17 => safely caps at 5 new items (used 34 <= 36)
+      llmCalls.length = 0;
+      const digestBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 5);
+      const digestSummary = await runFetchCycle(
+        createTestEnv({
+          FATHOM_CRON_BATCH_SIZE: undefined,
+          FATHOM_CRON_MAX_NEW_ITEMS: undefined,
+        }),
+        { budget: digestBudget, sqlOverride: mockSql }
+      );
+      expect(digestSummary.sourcesProcessed).toBe(10);
+      expect(digestSummary.itemsDiscovered).toBe(5);
+      expect(digestSummary.itemsAnalyzed).toBe(5);
+      expect(llmCalls).toHaveLength(5);
+      expect(digestBudget.consumed).toBe(34);
+      expect(digestBudget.consumed).toBeLessThanOrEqual(DEFAULT_CRON_SUBREQUEST_LIMIT);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('triggers cleanup exactly once per day (03:00Z) and daily digest once per UTC day across hourly ticks', async () => {
+    const cleanupHours: number[] = [];
+    for (let hour = 0; hour < 24; hour++) {
+      const ts = Date.UTC(2026, 11, 29, hour, 0, 0);
+      if (shouldRunScheduledCleanup(ts)) {
+        cleanupHours.push(hour);
+      }
+    }
+    expect(cleanupHours).toEqual([3]);
+
+    // ensureDailyDigest across hourly ticks spanning UTC midnight (23:00Z -> 00:00Z -> 01:00Z)
+    const storedDigests: Array<Record<string, unknown>> = [];
+    const candidateRows = [
+      {
+        id: 201,
+        title: 'Hourly Signal',
+        canonical_url: 'https://example.dev/hourly-signal',
+        raw_summary: 'Signal summary',
+        metadata_json: { pack_code: 'ai_engineering' },
+        published_at: '2026-12-28T22:00:00Z',
+        fetched_at: '2026-12-28T22:05:00Z',
+        source_name: 'AI Blog',
+        source_pack_code: 'ai_engineering',
+        one_liner: '小时级信号摘要',
+        title_zh: '小时级信号',
+        title_en: 'Hourly Signal',
+        summary_zh: '小时级信号摘要',
+        summary_en: 'Hourly signal summary',
+        highlights_zh_json: ['要点一'],
+        highlights_en_json: ['Highlight 1'],
+        verdict: 'must_read',
+        score: 89,
+        highlights_json: ['Highlight 1'],
+        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      },
+    ];
+    const digestSql = Object.assign(
+      vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const text = strings.join(' ');
+        if (text.includes('SELECT id') && text.includes('FROM daily_digests')) {
+          const dateParam = String(values[0]);
+          return storedDigests.filter((d) => d.digest_date === dateParam).map((d) => ({ id: d.id }));
+        }
+        if (text.includes('COUNT(*)::int AS cnt')) {
+          return [{ cnt: 3 }];
+        }
+        if (text.includes('FROM items i') && text.includes('LEFT JOIN item_analyses a')) {
+          return candidateRows;
+        }
+        if (text.includes('INSERT INTO daily_digests')) {
+          const row = {
+            id: storedDigests.length + 1,
+            digest_date: String(values[0]),
+            title: String(values[1]),
+            summary_markdown: String(values[2]),
+            item_count: Number(values[3]),
+            must_read_count: Number(values[4]),
+            top_items_json: JSON.parse(String(values[5])),
+            pushed_at: null,
+            created_at: '2026-12-29T00:00:00.000Z',
+          };
+          storedDigests.push(row);
+          return [row];
+        }
+        return [];
+      }),
+      { query: vi.fn(async () => []) }
+    ) as unknown as SqlClient;
+
+    const envNoLlm = createTestEnv({ FATHOM_LLM_API_KEY: '' });
+    const res23 = await qaAndDigest.ensureDailyDigest(
+      envNoLlm,
+      { nowMs: Date.UTC(2026, 11, 28, 23, 0, 0) },
+      digestSql
+    );
+    const res00 = await qaAndDigest.ensureDailyDigest(
+      envNoLlm,
+      { nowMs: Date.UTC(2026, 11, 29, 0, 0, 0) },
+      digestSql
+    );
+    const res01 = await qaAndDigest.ensureDailyDigest(
+      envNoLlm,
+      { nowMs: Date.UTC(2026, 11, 29, 1, 0, 0) },
+      digestSql
+    );
+
+    expect(res23.generated).toBe(true);
+    expect(res23.digestDate).toBe('2026-12-28');
+    expect(res00.generated).toBe(true);
+    expect(res00.digestDate).toBe('2026-12-29');
+    expect(res01).toEqual({
+      generated: false,
+      reason: 'already_exists',
+      digestDate: '2026-12-29',
+      digest: null,
+    });
+    expect(storedDigests).toHaveLength(2);
+  });
+
+  it('dispatches scheduled() at 02:00Z, 03:00Z, and 04:00Z running cleanup only at 03:00Z', async () => {
+    const digestSpy = vi
+      .spyOn(qaAndDigest, 'ensureDailyDigest')
+      .mockResolvedValue({ generated: false, reason: 'already_exists' } as Awaited<
+        ReturnType<typeof qaAndDigest.ensureDailyDigest>
+      >);
+    const fetchCycleSpy = vi.spyOn(pipeline, 'runFetchCycle').mockResolvedValue({
+      triggered: true,
+      alreadyRunning: false,
+      sourcesProcessed: 10,
+      itemsDiscovered: 0,
+      itemsAnalyzed: 0,
+      newPublicItemIds: [],
+      errors: [],
+    });
+    const healSpy = vi
+      .spyOn(pipeline, 'healTopRecentBilingualGaps')
+      .mockResolvedValue({ checked: 0, healed: 0 });
+    const cleanupSpy = vi
+      .spyOn(pipeline, 'cleanupOldSkipNoise')
+      .mockResolvedValue({ deletedItems: 2, olderThanDays: 30 });
+    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(
+      Object.assign(vi.fn(), { query: vi.fn(async () => []) }) as unknown as SqlClient
+    );
+
+    try {
+      const env = createTestEnv({
+        FATHOM_CRON_BATCH_SIZE: undefined,
+        FATHOM_CRON_MAX_NEW_ITEMS: undefined,
+      });
+
+      for (const hour of [2, 3, 4]) {
+        const pending: Promise<unknown>[] = [];
+        const ctx = {
+          waitUntil: (p: Promise<unknown>) => pending.push(p),
+        } as unknown as ExecutionContext;
+        await workerEntry.scheduled(
+          {
+            cron: MAIN_FETCH_CRON,
+            scheduledTime: Date.UTC(2026, 11, 29, hour, 0, 0),
+          } as unknown as ScheduledController,
+          env,
+          ctx
+        );
+        await Promise.all(pending);
+      }
+
+      expect(digestSpy).toHaveBeenCalledTimes(3);
+      expect(fetchCycleSpy).toHaveBeenCalledTimes(3);
+      expect(fetchCycleSpy).toHaveBeenCalledWith(
+        env,
+        expect.objectContaining({
+          batchSize: 10,
+          maxNewItems: 6,
+          subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
+        })
+      );
+      expect(healSpy).toHaveBeenCalledTimes(3);
+      expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      sqlSpy.mockRestore();
+      cleanupSpy.mockRestore();
+      healSpy.mockRestore();
+      fetchCycleSpy.mockRestore();
+      digestSpy.mockRestore();
     }
   });
 });
