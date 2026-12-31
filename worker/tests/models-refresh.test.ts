@@ -998,12 +998,37 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         env.FATHOM_AUTH_JWT_SECRET!
       );
 
-      // 1) Prime edge cache for /api/models, /models, and /sitemap.xml
+      // 1) Prime edge cache for /api/models (including arbitrary queries), /models, and /sitemap.xml
       const apiPrime = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
       expect(apiPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
       const apiHit = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
       expect(apiHit.headers.get('X-Fathom-Cache')).toBe('HIT');
       expect(((await apiHit.json()) as ModelCatalogResponse).total).toBe(12);
+
+      const searchPrime = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const searchHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(((await searchHit.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek',
+      ]);
+
+      const categoryPrime = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const categoryHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryHit.headers.get('X-Fathom-Cache')).toBe('HIT');
 
       const ssrPrime = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
       expect(ssrPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
@@ -1015,7 +1040,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       const sitemapHit = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(sitemapHit.headers.get('X-Fathom-Cache')).toBe('HIT');
 
-      // 2) Seed candidate item; error refresh MUST NOT call delete
+      // 2) Seed candidate item; error refresh MUST NOT call delete or rotate cache version
       await seedRefreshItem(db, {
         id: 2001,
         title: 'Introducing DeepSeek-V4',
@@ -1044,8 +1069,11 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       );
       expect(((await errRes.json()) as ModelsRefreshRunSummary).status).toBe('error');
       expect(del).not.toHaveBeenCalled();
+      expect(
+        store.has('https://radar.manbangbang.com/__internal/models-cache-version')
+      ).toBe(false);
 
-      // 3) Successful refresh evicts /api/models, /models?__asset=..., and /sitemap.xml
+      // 3) Successful refresh rotates /api/models cache version sentinel and evicts /models?__asset=... & /sitemap.xml
       const todayIso = new Date().toISOString().slice(0, 10);
       vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1082,6 +1110,9 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(okSummary.status).toBe('ok');
       expect(okSummary.insertedCount).toBe(1);
       expect(okSummary.errorMessage).toBeNull();
+      expect(
+        store.has('https://radar.manbangbang.com/__internal/models-cache-version')
+      ).toBe(true);
 
       const deletedUrls = del.mock.calls.map(([req]) =>
         typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url
@@ -1090,13 +1121,50 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(deletedUrls).toContain('https://radar.manbangbang.com/sitemap.xml');
       expect(deletedUrls.some((u) => u.startsWith('https://radar.manbangbang.com/models?__asset='))).toBe(true);
 
-      // Next anonymous reads are MISS and immediately return the new model & updatedAt
+      // Next anonymous reads (including arbitrary ?q= and ?category= queries) are MISS and immediately return the new model & updatedAt
       const apiAfter = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
       expect(apiAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
       const apiAfterBody = (await apiAfter.json()) as ModelCatalogResponse;
       expect(apiAfterBody.total).toBe(13);
       expect(apiAfterBody.updatedAt).toBe(todayIso);
       expect(apiAfterBody.models.some((m) => m.slug === 'deepseek-v4')).toBe(true);
+
+      const searchAfter = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(((await searchAfter.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek-v4',
+        'deepseek',
+      ]);
+      const searchAfterHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchAfterHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      const categoryAfter = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(
+        ((await categoryAfter.json()) as ModelCatalogResponse).models.some(
+          (m) => m.slug === 'deepseek-v4'
+        )
+      ).toBe(true);
+
+      // Caller-supplied __mv cannot bypass version rotation
+      const spoofedRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek&__mv=0'),
+        env
+      );
+      expect(spoofedRes.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(((await spoofedRes.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek-v4',
+        'deepseek',
+      ]);
 
       const ssrAfter = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
       expect(ssrAfter.headers.get('X-Fathom-Cache')).toBe('MISS');

@@ -210,6 +210,47 @@ export function buildAssetVersionedCacheKey(
   return new Request(versionedUrl.toString(), { method: 'GET' });
 }
 
+export const MODELS_CACHE_VERSION_PATH = '/__internal/models-cache-version';
+export const DEFAULT_MODELS_CACHE_VERSION = '0';
+const MODELS_CACHE_VERSION_TTL_SECONDS = 86_400;
+
+function buildModelsCacheVersionKey(origin: string): Request {
+  return new Request(`${origin}${MODELS_CACHE_VERSION_PATH}`, { method: 'GET' });
+}
+
+export async function readModelsCacheVersion(
+  edgeCache: Cache | null,
+  origin: string
+): Promise<string> {
+  if (!edgeCache) {
+    return DEFAULT_MODELS_CACHE_VERSION;
+  }
+  try {
+    const cached = await edgeCache.match(buildModelsCacheVersionKey(origin));
+    if (!cached) {
+      return DEFAULT_MODELS_CACHE_VERSION;
+    }
+    const version = (await cached.text()).trim();
+    return version || DEFAULT_MODELS_CACHE_VERSION;
+  } catch {
+    return DEFAULT_MODELS_CACHE_VERSION;
+  }
+}
+
+async function buildModelsVersionedCacheKey(
+  edgeCache: Cache | null,
+  rawUrl: string
+): Promise<Request> {
+  const parsed = new URL(rawUrl);
+  // Remove any caller-supplied __mv before canonical sorting so parameter ordering stays deterministic.
+  parsed.searchParams.delete('__mv');
+  const canonicalReq = buildCanonicalCacheKey(parsed.toString());
+  const url = new URL(canonicalReq.url);
+  const version = await readModelsCacheVersion(edgeCache, url.origin);
+  url.searchParams.set('__mv', version);
+  return new Request(url.toString(), { method: 'GET' });
+}
+
 export interface PurgeModelsEdgeCacheOptions {
   assets?: Fetcher;
   origins: readonly string[];
@@ -219,7 +260,12 @@ export async function purgeModelsEdgeCache(
   options: PurgeModelsEdgeCacheOptions
 ): Promise<string[]> {
   const edgeCache = getDefaultEdgeCache();
-  if (!edgeCache || typeof edgeCache.delete !== 'function') {
+  if (!edgeCache) {
+    return [];
+  }
+  const canDelete = typeof edgeCache.delete === 'function';
+  const canPut = typeof edgeCache.put === 'function';
+  if (!canDelete && !canPut) {
     return [];
   }
 
@@ -240,25 +286,49 @@ export async function purgeModelsEdgeCache(
     return [];
   }
 
+  const nextVersion = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const keysToDelete = new Map<string, Request>();
-  const addKey = (req: Request) => {
+  const addDeleteKey = (req: Request) => {
     keysToDelete.set(req.url, req);
   };
+  const purged: string[] = [];
 
   for (const origin of normalizedOrigins) {
-    addKey(buildCanonicalCacheKey(`${origin}/api/models`));
-    addKey(buildCanonicalCacheKey(`${origin}/api/models?newOnly=true`));
-    addKey(buildCanonicalCacheKey(`${origin}/api/models?access=direct_cn`));
-    addKey(buildCanonicalCacheKey(`${origin}/api/models?freeOnly=true`));
-    addKey(buildCanonicalCacheKey(`${origin}/models`));
-    addKey(buildCanonicalCacheKey(`${origin}/sitemap.xml`));
+    // Rotate the /api/models cache generation sentinel so every arbitrary query variant
+    // (?q=..., ?category=..., combinations) misses immediately without enumerating keys.
+    if (canPut) {
+      const versionKey = buildModelsCacheVersionKey(origin);
+      try {
+        await edgeCache.put(
+          versionKey,
+          new Response(nextVersion, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': `public, max-age=${MODELS_CACHE_VERSION_TTL_SECONDS}, s-maxage=${MODELS_CACHE_VERSION_TTL_SECONDS}`,
+            },
+          })
+        );
+        purged.push(versionKey.url);
+      } catch {
+        // Best-effort version rotation; never fail refresh
+      }
+    }
+
+    if (!canDelete) {
+      continue;
+    }
+
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/api/models`));
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/models`));
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/sitemap.xml`));
 
     if (options.assets && typeof options.assets.fetch === 'function') {
       try {
         const baseHtmlRes = await options.assets.fetch(new Request(`${origin}/`));
         if (baseHtmlRes.ok) {
           const baseHtml = await baseHtmlRes.text();
-          addKey(buildAssetVersionedCacheKey(`${origin}/models`, baseHtmlRes, baseHtml));
+          addDeleteKey(buildAssetVersionedCacheKey(`${origin}/models`, baseHtmlRes, baseHtml));
         }
       } catch {
         // Best-effort asset-versioned /models HTML cache eviction
@@ -266,19 +336,20 @@ export async function purgeModelsEdgeCache(
     }
   }
 
-  const purged: string[] = [];
-  await Promise.all(
-    Array.from(keysToDelete.values()).map(async (key) => {
-      try {
-        const deleted = await edgeCache.delete(key);
-        if (deleted) {
-          purged.push(key.url);
+  if (canDelete) {
+    await Promise.all(
+      Array.from(keysToDelete.values()).map(async (key) => {
+        try {
+          const deleted = await edgeCache.delete(key);
+          if (deleted) {
+            purged.push(key.url);
+          }
+        } catch {
+          // Best-effort cache eviction; never fail refresh
         }
-      } catch {
-        // Best-effort cache eviction; never fail refresh
-      }
-    })
-  );
+      })
+    );
+  }
   return purged;
 }
 
@@ -312,7 +383,11 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   }
 
   const edgeCache = getDefaultEdgeCache();
-  const cacheKey = buildCanonicalCacheKey(c.req.url);
+  const normalizedPath = normalizePathname(pathname);
+  const cacheKey =
+    normalizedPath === '/api/models'
+      ? await buildModelsVersionedCacheKey(edgeCache, c.req.url)
+      : buildCanonicalCacheKey(c.req.url);
 
   if (edgeCache) {
     try {
@@ -323,7 +398,6 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
         }
-        const normalizedPath = normalizePathname(pathname);
         if (normalizedPath === '/sitemap.xml' || normalizedPath === '/llms.txt') {
           if (!headers.has('X-Content-Type-Options')) {
             headers.set('X-Content-Type-Options', 'nosniff');
