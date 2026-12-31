@@ -380,8 +380,9 @@ describe('Edge cache middleware & resilience protections', () => {
     });
     const env = createTestEnv({ DB: db });
 
+    await env.DB!.prepare("UPDATE users SET github_id = '7' WHERE id = 7").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'alice', displayName: 'Alice', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'alice', displayName: 'Alice', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
 
@@ -752,8 +753,9 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(counting.getCount()).toBe(callsAfterMiss);
 
     // 3. Authenticated Bearer search -> strict BYPASS, never hits public cache or writes to cache
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (9, '9', 'bob', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 9, username: 'bob', displayName: 'Bob', avatarUrl: null, role: 'USER' },
+      { subject: 'github:9', id: 9, username: 'bob', displayName: 'Bob', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const matchCallsBeforeAuth = mockCache.match.mock.calls.length;

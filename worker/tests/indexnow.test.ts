@@ -618,8 +618,9 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
     expect(anonRes.status).toBe(401);
     expect(((await anonRes.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const userRes = await app.fetch(
@@ -636,8 +637,9 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
     expect(userRes.status).toBe(403);
     expect(((await userRes.json()) as { error: string }).error).toBe('FORBIDDEN');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (1, '1', 'admin', 'ADMIN')").run();
     const adminJwt = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
 

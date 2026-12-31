@@ -146,13 +146,13 @@ function normalizeRole(raw: unknown): 'ADMIN' | 'USER' | null {
   return null;
 }
 
-export function getJwtSecret(env: WorkerEnv): string {
+export function getJwtSecret(env: WorkerEnv): string | null {
   const configured = env.FATHOM_AUTH_JWT_SECRET?.trim();
-  if (configured) {
-    return configured;
+  if (!configured || encoder.encode(configured).length < 32 ||
+      configured.startsWith('change-me-') || configured === env.FATHOM_ADMIN_PASSWORD?.trim()) {
+    return null;
   }
-  const fallbackPass = env.FATHOM_ADMIN_PASSWORD?.trim() || 'fathom-admin';
-  return `fathom-fallback-secret-${fallbackPass}`;
+  return configured;
 }
 
 export function getTokenTtlSeconds(env: WorkerEnv): number {
@@ -163,7 +163,7 @@ export function getTokenTtlSeconds(env: WorkerEnv): number {
 
 export function isGitHubOAuthConfigured(env: WorkerEnv): boolean {
   return Boolean(
-    env.FATHOM_GITHUB_OAUTH_CLIENT_ID?.trim() && env.FATHOM_GITHUB_OAUTH_CLIENT_SECRET?.trim()
+    getJwtSecret(env) && env.FATHOM_GITHUB_OAUTH_CLIENT_ID?.trim() && env.FATHOM_GITHUB_OAUTH_CLIENT_SECRET?.trim()
   );
 }
 
@@ -206,7 +206,7 @@ export async function verifyAdminPassword(
 }
 
 export async function signJwt(
-  user: AuthUser,
+  user: AuthUser & { subject: string },
   secret: string,
   ttlSeconds = DEFAULT_TOKEN_TTL_HOURS * 3600,
   nowSec = Math.floor(Date.now() / 1000)
@@ -215,7 +215,8 @@ export async function signJwt(
   const exp = nowSec + effectiveTtl;
   const header = { alg: 'HS256', typ: 'JWT' };
   const payload: Record<string, unknown> = {
-    sub: user.username || String(user.id),
+    iss: 'fathom-d1',
+    sub: user.subject,
     userId: user.id,
     username: user.username,
     role: user.role,
@@ -289,7 +290,8 @@ export async function verifyJwt(
     if (!Number.isFinite(userId) || userId <= 0) {
       return null;
     }
-    const sub = typeof payload.sub === 'string' ? payload.sub : String(userId);
+    const sub = payload.sub;
+    if (payload.iss !== 'fathom-d1' || typeof sub !== 'string' || !sub) return null;
     const username =
       typeof payload.username === 'string' && payload.username.trim() ? payload.username : sub;
     const displayName =
@@ -368,29 +370,39 @@ function extractBearerToken(authHeader: string | undefined): string | null {
 }
 
 export const attachUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (c.get('user') !== undefined) return next();
+  c.set('user', null);
+  c.set('tokenClaims', null);
   const token = extractBearerToken(c.req.header('Authorization'));
-  if (token) {
-    const claims = await verifyJwt(token, getJwtSecret(c.env));
-    if (claims) {
-      const user: AuthUser = {
-        id: claims.userId,
-        username: claims.username,
-        displayName: claims.displayName,
-        avatarUrl: claims.avatarUrl,
-        role: claims.role,
-      };
-      c.set('user', user);
-      c.set('tokenClaims', claims);
-    } else {
-      c.set('user', null);
-      c.set('tokenClaims', null);
+  if (!token) return next();
+  c.header('Cache-Control', 'private, no-store');
+  const secret = getJwtSecret(c.env);
+  const claims = secret && await verifyJwt(token, secret);
+  if (claims) {
+    try {
+      const row = await d1First<Record<string, unknown>>(
+        getD1(c.env),
+        'SELECT id, github_id, username, display_name, avatar_url, role, created_at FROM users WHERE id = ?',
+        [claims.userId]
+      );
+      if (row && claims.sub === sessionSubject(row)) {
+        const user = mapUserRow(row);
+        c.set('user', user);
+        c.set('tokenClaims', { ...claims, role: user.role, username: user.username });
+      }
+    } catch {
+      return c.json({ error: 'AUTH_UNAVAILABLE', message: '暂时无法验证登录身份' }, 503);
     }
-  } else {
-    c.set('user', null);
-    c.set('tokenClaims', null);
   }
+  // 公开接口仍允许访客访问，同时通知前端清除已经失效的私有状态。
+  if (!c.get('user')) c.header('X-Session-Invalid', '1');
   await next();
 };
+
+// GitHub 改名不影响身份，本地账号用创建时间区分重建的同名用户。
+function sessionSubject(row: Record<string, unknown>): string {
+  return row.github_id ? `github:${row.github_id}` : `local:${row.username}:${row.created_at}`;
+}
 
 export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const user = c.get('user');
@@ -462,7 +474,7 @@ async function upsertGitHubUser(
   login: string,
   name: string | null,
   avatarUrl: string | null
-): Promise<AuthUser> {
+): Promise<AuthUser & { subject: string }> {
   const db = getD1(env);
   const trimmedGithubId = githubId.trim();
   const trimmedLogin = login.trim();
@@ -501,11 +513,11 @@ async function upsertGitHubUser(
            avatar_url = ?,
            role = ?,
            updated_at = ?
-       WHERE id = ?
-       RETURNING id, username, display_name, avatar_url, role`,
-      [nextUsername, displayName, avatarUrl, resolvedRole, nowIso(), existingId]
+       WHERE id = ? AND github_id = ?
+       RETURNING id, github_id, username, display_name, avatar_url, role, created_at`,
+      [nextUsername, displayName, avatarUrl, resolvedRole, nowIso(), existingId, trimmedGithubId]
     );
-    return mapUserRow(updated as Record<string, unknown>);
+    return { ...mapUserRow(updated!), subject: sessionSubject(updated!) };
   }
 
   let candidateUsername = trimmedLogin;
@@ -523,59 +535,19 @@ async function upsertGitHubUser(
     db,
     `INSERT INTO users (github_id, username, display_name, avatar_url, role, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
-     RETURNING id, username, display_name, avatar_url, role`,
+     RETURNING id, github_id, username, display_name, avatar_url, role, created_at`,
     [trimmedGithubId, candidateUsername, displayName, avatarUrl, resolvedRole, timestamp, timestamp]
   );
-  return mapUserRow(inserted as Record<string, unknown>);
+  return { ...mapUserRow(inserted!), subject: sessionSubject(inserted!) };
 }
 
 export const authRoutes = new Hono<AppEnv>();
 
-authRoutes.get('/me', async (c) => {
+authRoutes.get('/me', attachUser, async (c) => {
   const githubOAuthEnabled = isGitHubOAuthConfigured(c.env);
-  let currentUser = c.get('user');
-  let claims = c.get('tokenClaims') ?? null;
-
-  // Support standalone mounting even if global attachUser middleware wasn't run
-  if (currentUser === undefined) {
-    const token = extractBearerToken(c.req.header('Authorization'));
-    if (token) {
-      claims = await verifyJwt(token, getJwtSecret(c.env));
-      if (claims) {
-        currentUser = {
-          id: claims.userId,
-          username: claims.username,
-          displayName: claims.displayName,
-          avatarUrl: claims.avatarUrl,
-          role: claims.role,
-        };
-      } else {
-        currentUser = null;
-      }
-    } else {
-      currentUser = null;
-    }
-  }
-
-  if (currentUser) {
-    let effective = currentUser;
-    try {
-      const db = getD1(c.env);
-      const row = await d1First<Record<string, unknown>>(
-        db,
-        `SELECT id, username, display_name, avatar_url, role
-         FROM users
-         WHERE id = ?
-         LIMIT 1`,
-        [currentUser.id]
-      );
-      if (row) {
-        effective = mapUserRow(row);
-      }
-    } catch {
-      // Fall back to verified JWT claims if DB lookup transiently fails
-    }
-
+  const effective = c.get('user');
+  const claims = c.get('tokenClaims');
+  if (effective) {
     const status: AuthStatus = {
       authenticated: true,
       githubOAuthEnabled,
@@ -597,6 +569,8 @@ authRoutes.get('/me', async (c) => {
 });
 
 authRoutes.post('/login', async (c) => {
+  const secret = getJwtSecret(c.env);
+  if (!secret) return c.json({ error: 'AUTH_NOT_CONFIGURED', message: '登录签名密钥未配置或不符合要求' }, 503);
   const clientIp = resolveClientIp(c.req.raw);
   if (isLoginRateLimited(clientIp)) {
     c.header('Retry-After', String(LOGIN_RETRY_AFTER_SECONDS));
@@ -633,13 +607,16 @@ authRoutes.post('/login', async (c) => {
   const row = await d1First<Record<string, unknown>>(
     db,
     `INSERT INTO users (username, display_name, role, created_at, updated_at)
-     VALUES ('admin', 'Admin', 'ADMIN', ?, ?)
-     ON CONFLICT (username) DO UPDATE SET updated_at = users.updated_at
-     RETURNING id, username, display_name, avatar_url, role`,
+     VALUES (CASE WHEN EXISTS (SELECT 1 FROM users WHERE username = 'admin@local' AND github_id IS NULL)
+                       OR EXISTS (SELECT 1 FROM users WHERE username = 'admin' AND github_id IS NOT NULL)
+                  THEN 'admin@local' ELSE 'admin' END, 'Admin', 'ADMIN', ?, ?)
+     ON CONFLICT (username) DO UPDATE SET updated_at = users.updated_at WHERE users.github_id IS NULL
+     RETURNING id, github_id, username, display_name, avatar_url, role, created_at`,
     [timestamp, timestamp]
   );
-  const adminUser = mapUserRow(row as Record<string, unknown>);
-  const issued = await signJwt(adminUser, getJwtSecret(c.env), getTokenTtlSeconds(c.env));
+  if (!row || row.role !== 'ADMIN') return c.json({ error: 'FORBIDDEN' }, 403);
+  const adminUser = mapUserRow(row);
+  const issued = await signJwt({ ...adminUser, subject: sessionSubject(row) }, secret, getTokenTtlSeconds(c.env));
 
   const response: LoginResponse = {
     token: issued.token,
@@ -663,7 +640,7 @@ authRoutes.get('/github/login', async (c) => {
     );
   }
 
-  const state = await signOAuthState(getJwtSecret(c.env));
+  const state = await signOAuthState(getJwtSecret(c.env)!);
   const callbackUrl = getGitHubCallbackUrl(c.env, c.req.url);
   const params = new URLSearchParams({
     client_id: c.env.FATHOM_GITHUB_OAUTH_CLIENT_ID!.trim(),
@@ -694,7 +671,7 @@ authRoutes.get('/github/callback', async (c) => {
   }
 
   const state = c.req.query('state');
-  const validState = await verifyOAuthState(state, getJwtSecret(c.env));
+  const validState = await verifyOAuthState(state, getJwtSecret(c.env)!);
   if (!validState) {
     return redirectError('invalid_state');
   }
@@ -756,7 +733,7 @@ authRoutes.get('/github/callback', async (c) => {
       profile.name ?? null,
       profile.avatar_url ?? null
     );
-    const issued = await signJwt(user, getJwtSecret(c.env), getTokenTtlSeconds(c.env));
+    const issued = await signJwt(user, getJwtSecret(c.env)!, getTokenTtlSeconds(c.env));
     return c.redirect(`${frontendBase}/#auth_token=${encodeURIComponent(issued.token)}`, 302);
   } catch {
     return redirectError('oauth_exchange_failed');

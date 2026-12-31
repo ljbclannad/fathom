@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
 import { app } from '../src/index';
@@ -27,6 +30,17 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
 }
 
 describe('worker entrypoint routing & middleware', () => {
+  it('Wrangler 配置的入口仅默认导出请求和定时任务处理器', async () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const config = readFileSync(resolve(root, 'wrangler.toml'), 'utf8');
+    const main = config.match(/^main\s*=\s*"([^"]+)"/m)?.[1];
+    if (!main) throw new Error('未找到 Wrangler 入口配置');
+    const entry = await import(resolve(root, main));
+    expect(Object.keys(entry)).toEqual(['default']);
+    expect(entry.default.fetch).toBeTypeOf('function');
+    expect(entry.default.scheduled).toBeTypeOf('function');
+  });
+
   it('sets CORS headers for same-origin and configured origins, and omits for disallowed origins', async () => {
     const env = createTestEnv();
 
@@ -70,7 +84,7 @@ describe('worker entrypoint routing & middleware', () => {
   });
 
   it('resolves all /api/items static and dynamic routes without shadowing', async () => {
-    const env = createTestEnv();
+    const env = createTestEnv({ DB: createTestD1().db });
 
     // Static POST /api/items/ingest -> requireAdmin (401)
     const ingestRes = await app.fetch(
@@ -148,8 +162,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(batchAnonRes.status).toBe(401);
     expect(((await batchAnonRes.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const batchUserRes = await app.fetch(
@@ -289,8 +304,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(anonCleanup.status).toBe(401);
     expect(((await anonCleanup.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const userCleanup = await app.fetch(
@@ -308,8 +324,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(((await userCleanup.json()) as { error: string }).error).toBe('FORBIDDEN');
 
     // 3. POST /api/sources/cleanup succeeds for ADMIN and clamps olderThanDays
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (1, '1', 'admin', 'ADMIN')").run();
     const adminJwt = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const adminCleanup = await app.fetch(
