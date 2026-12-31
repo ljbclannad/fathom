@@ -1,6 +1,17 @@
 import { Hono, type Context } from 'hono';
 import { requireAdmin } from '../auth';
-import { asJson, getSql } from '../db';
+import {
+  d1All,
+  d1First,
+  d1Run,
+  fromBoolInt,
+  fromJsonText,
+  getD1,
+  nowIso,
+  toBoolInt,
+  toJsonText,
+} from '../dbD1';
+import { ITEM_PACK_CODE_SQL } from './items';
 import {
   INDEXNOW_MAX_URLS_PER_BATCH,
   submitIndexNowForItems,
@@ -52,18 +63,17 @@ function truncateText(value: string, max: number): string {
 }
 
 async function listPackSummaries(env: WorkerEnv): Promise<PackSummary[]> {
-  const sql = getSql(env);
-  const sourceRows = (await sql`
-    SELECT id, pack_code, enabled FROM sources
-  `) as DbRow[];
-  const itemCountRows = (await sql`
-    SELECT
-      COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent') AS pack_code,
-      COUNT(*)::int AS item_count
+  const db = getD1(env);
+  const sourceRows = await d1All<DbRow>(db, 'SELECT id, pack_code, enabled FROM sources');
+  const itemCountRows = await d1All<DbRow>(
+    db,
+    `SELECT
+      ${ITEM_PACK_CODE_SQL} AS pack_code,
+      COUNT(*) AS item_count
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
-    GROUP BY 1
-  `) as DbRow[];
+    GROUP BY ${ITEM_PACK_CODE_SQL}`
+  );
 
   const itemCounts = new Map<string, number>();
   for (const row of itemCountRows) {
@@ -78,7 +88,7 @@ async function listPackSummaries(env: WorkerEnv): Promise<PackSummary[]> {
     const matching = sourceRows.filter(
       (s) => String(s.pack_code ?? '').toLowerCase() === pack.code.toLowerCase()
     );
-    const enabledCount = matching.filter((s) => Boolean(s.enabled)).length;
+    const enabledCount = matching.filter((s) => fromBoolInt(s.enabled)).length;
     return {
       code: pack.code,
       name: pack.name,
@@ -108,12 +118,14 @@ packsRoutes.patch('/:packCode', requireAdmin, async (c) => {
   if (!body || typeof body.enabled !== 'boolean') {
     return c.json({ error: 'BAD_REQUEST', message: 'enabled (boolean) is required' }, 400);
   }
-  const sql = getSql(c.env);
-  await sql`
-    UPDATE sources
-    SET enabled = ${body.enabled}, updated_at = NOW()
-    WHERE pack_code = ${packCode}
-  `;
+  const db = getD1(c.env);
+  await d1Run(
+    db,
+    `UPDATE sources
+     SET enabled = ?, updated_at = ?
+     WHERE pack_code = ?`,
+    [toBoolInt(body.enabled), nowIso(), packCode]
+  );
   const packs = await listPackSummaries(c.env);
   return c.json(packs);
 });
@@ -126,20 +138,21 @@ export const sourcesRoutes = new Hono<AppEnv>();
 
 sourcesRoutes.get('/', async (c) => {
   const pack = c.req.query('pack')?.trim();
-  const sql = getSql(c.env);
-  let rows: DbRow[];
-  if (pack && pack.toLowerCase() !== 'all') {
-    rows = (await sql`
-      SELECT * FROM sources
-      WHERE pack_code = ${pack}
-      ORDER BY pack_code ASC, id ASC
-    `) as DbRow[];
-  } else {
-    rows = (await sql`
-      SELECT * FROM sources
-      ORDER BY pack_code ASC, id ASC
-    `) as DbRow[];
-  }
+  const db = getD1(c.env);
+  const rows =
+    pack && pack.toLowerCase() !== 'all'
+      ? await d1All<DbRow>(
+          db,
+          `SELECT * FROM sources
+           WHERE pack_code = ?
+           ORDER BY pack_code ASC, id ASC`,
+          [pack]
+        )
+      : await d1All<DbRow>(
+          db,
+          `SELECT * FROM sources
+           ORDER BY pack_code ASC, id ASC`
+        );
   return c.json(rows.map(mapSourceRow));
 });
 
@@ -184,10 +197,12 @@ sourcesRoutes.post('/', requireAdmin, async (c) => {
       : 60;
   const enabled = body.enabled !== false;
 
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
   try {
-    const inserted = (await sql`
-      INSERT INTO sources (
+    const timestamp = nowIso();
+    const inserted = await d1First<DbRow>(
+      db,
+      `INSERT INTO sources (
         pack_code,
         source_type,
         name,
@@ -198,20 +213,21 @@ sourcesRoutes.post('/', requireAdmin, async (c) => {
         created_at,
         updated_at
       )
-      VALUES (
-        ${packCode},
-        ${sourceType},
-        ${name},
-        ${endpoint},
-        ${JSON.stringify(configJson)}::jsonb,
-        ${fetchIntervalMin},
-        ${enabled},
-        NOW(),
-        NOW()
-      )
-      RETURNING *
-    `) as DbRow[];
-    return c.json(mapSourceRow(inserted[0]), 201);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      RETURNING *`,
+      [
+        packCode,
+        sourceType,
+        name,
+        endpoint,
+        toJsonText(configJson),
+        fetchIntervalMin,
+        toBoolInt(enabled),
+        timestamp,
+        timestamp,
+      ]
+    );
+    return c.json(mapSourceRow(inserted as DbRow), 201);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message.toLowerCase().includes('unique') || message.includes('uq_sources')) {
@@ -275,18 +291,20 @@ sourcesRoutes.post('/probe', requireAdmin, async (c) => {
 
 sourcesRoutes.get('/opml/export', async (c) => {
   const enabledOnly = c.req.query('enabledOnly') === 'true';
-  const sql = getSql(c.env);
-  const rows = (enabledOnly
-    ? await sql`
-        SELECT * FROM sources
-        WHERE source_type = 'rss' AND enabled = TRUE
-        ORDER BY pack_code ASC, name ASC, id ASC
-      `
-    : await sql`
-        SELECT * FROM sources
-        WHERE source_type = 'rss'
-        ORDER BY pack_code ASC, name ASC, id ASC
-      `) as DbRow[];
+  const db = getD1(c.env);
+  const rows = enabledOnly
+    ? await d1All<DbRow>(
+        db,
+        `SELECT * FROM sources
+         WHERE source_type = 'rss' AND enabled = 1
+         ORDER BY pack_code ASC, name ASC, id ASC`
+      )
+    : await d1All<DbRow>(
+        db,
+        `SELECT * FROM sources
+         WHERE source_type = 'rss'
+         ORDER BY pack_code ASC, name ASC, id ASC`
+      );
 
   const xml = exportOpml(rows.map(mapSourceRow));
   return new Response(xml, {
@@ -320,8 +338,8 @@ sourcesRoutes.post('/opml/import', requireAdmin, async (c) => {
     );
   }
 
-  const sql = getSql(c.env);
-  const existingRows = (await sql`SELECT endpoint FROM sources`) as DbRow[];
+  const db = getD1(c.env);
+  const existingRows = await d1All<DbRow>(db, 'SELECT endpoint FROM sources');
   const existingEndpoints = new Set<string>();
   for (const row of existingRows) {
     const ep = typeof row.endpoint === 'string' ? row.endpoint.trim() : '';
@@ -331,7 +349,7 @@ sourcesRoutes.post('/opml/import', requireAdmin, async (c) => {
   let importedCount = 0;
   let skippedCount = 0;
   const importedSources: SourceItem[] = [];
-  const defaultConfig = JSON.stringify({
+  const defaultConfig = toJsonText({
     defaultContentType: 'article',
     provenance: 'engineering_blog',
     maxItems: 8,
@@ -345,8 +363,10 @@ sourcesRoutes.post('/opml/import', requireAdmin, async (c) => {
     }
     existingEndpoints.add(endpoint);
 
-    const inserted = (await sql`
-      INSERT INTO sources (
+    const timestamp = nowIso();
+    const inserted = await d1First<DbRow>(
+      db,
+      `INSERT INTO sources (
         pack_code,
         source_type,
         name,
@@ -357,23 +377,21 @@ sourcesRoutes.post('/opml/import', requireAdmin, async (c) => {
         created_at,
         updated_at
       )
-      VALUES (
-        ${feed.packCode},
-        'rss',
-        ${truncateText(feed.name, 200)},
-        ${endpoint},
-        ${defaultConfig}::jsonb,
-        120,
-        TRUE,
-        NOW(),
-        NOW()
-      )
+      VALUES (?, 'rss', ?, ?, ?, 120, 1, ?, ?)
       ON CONFLICT (pack_code, source_type, endpoint) DO NOTHING
-      RETURNING *
-    `) as DbRow[];
+      RETURNING *`,
+      [
+        feed.packCode,
+        truncateText(feed.name, 200),
+        endpoint,
+        defaultConfig,
+        timestamp,
+        timestamp,
+      ]
+    );
 
-    if (inserted[0]) {
-      importedSources.push(mapSourceRow(inserted[0]));
+    if (inserted) {
+      importedSources.push(mapSourceRow(inserted));
       importedCount++;
     } else {
       skippedCount++;
@@ -404,9 +422,12 @@ const handleUpdateSource = async (c: Context<AppEnv>) => {
     return c.json({ error: 'BAD_REQUEST', message: 'Invalid JSON body' }, 400);
   }
 
-  const sql = getSql(c.env);
-  const existingRows = (await sql`SELECT * FROM sources WHERE id = ${id} LIMIT 1`) as DbRow[];
-  const existing = existingRows[0];
+  const db = getD1(c.env);
+  const existing = await d1First<DbRow>(
+    db,
+    'SELECT * FROM sources WHERE id = ? LIMIT 1',
+    [id]
+  );
   if (!existing) {
     return c.json({ error: 'NOT_FOUND', message: `Source not found: ${id}` }, 404);
   }
@@ -418,28 +439,38 @@ const handleUpdateSource = async (c: Context<AppEnv>) => {
   const nextConfig =
     body.configJson && typeof body.configJson === 'object' && !Array.isArray(body.configJson)
       ? body.configJson
-      : asJson<Record<string, unknown>>(existing.config_json, {});
+      : fromJsonText<Record<string, unknown>>(existing.config_json, {});
   const nextInterval =
     typeof body.fetchIntervalMin === 'number' && body.fetchIntervalMin > 0
       ? Math.trunc(body.fetchIntervalMin)
       : Number(existing.fetch_interval_min ?? 60);
   const nextEnabled =
-    typeof body.enabled === 'boolean' ? body.enabled : Boolean(existing.enabled);
+    typeof body.enabled === 'boolean' ? body.enabled : fromBoolInt(existing.enabled);
 
-  const updated = (await sql`
-    UPDATE sources
-    SET
-      name = ${nextName},
-      endpoint = ${nextEndpoint},
-      config_json = ${JSON.stringify(nextConfig)}::jsonb,
-      fetch_interval_min = ${nextInterval},
-      enabled = ${nextEnabled},
-      updated_at = NOW()
-    WHERE id = ${id}
-    RETURNING *
-  `) as DbRow[];
+  const updated = await d1First<DbRow>(
+    db,
+    `UPDATE sources
+     SET
+       name = ?,
+       endpoint = ?,
+       config_json = ?,
+       fetch_interval_min = ?,
+       enabled = ?,
+       updated_at = ?
+     WHERE id = ?
+     RETURNING *`,
+    [
+      nextName,
+      nextEndpoint,
+      toJsonText(nextConfig),
+      nextInterval,
+      toBoolInt(nextEnabled),
+      nowIso(),
+      id,
+    ]
+  );
 
-  return c.json(mapSourceRow(updated[0]));
+  return c.json(mapSourceRow(updated as DbRow));
 };
 
 sourcesRoutes.patch('/:id', requireAdmin, handleUpdateSource);
@@ -450,11 +481,13 @@ sourcesRoutes.delete('/:id', requireAdmin, async (c) => {
   if (!id) {
     return c.json({ error: 'BAD_REQUEST', message: 'Invalid source id' }, 400);
   }
-  const sql = getSql(c.env);
-  const deleted = (await sql`
-    DELETE FROM sources WHERE id = ${id} RETURNING id
-  `) as DbRow[];
-  if (deleted.length === 0) {
+  const db = getD1(c.env);
+  const deleted = await d1First<{ id: number }>(
+    db,
+    'DELETE FROM sources WHERE id = ? RETURNING id',
+    [id]
+  );
+  if (!deleted) {
     return c.json({ error: 'NOT_FOUND', message: `Source not found: ${id}` }, 404);
   }
   return c.body(null, 204);
@@ -594,25 +627,24 @@ itemActionRoutes.post('/indexnow-push', requireAdmin, async (c) => {
       .filter((id) => Number.isSafeInteger(id) && id > 0)
       .slice(0, INDEXNOW_MAX_URLS_PER_BATCH);
   } else {
-    const sql = getSql(c.env);
-    const rows = (await sql.query(
-      `
-        SELECT i.id
-        FROM items i
-        INNER JOIN item_analyses a ON a.item_id = i.id
-        WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
-          AND COALESCE(a.score, 0) >= $1
-          AND COALESCE(
-            NULLIF(BTRIM(COALESCE(a.summary_zh, '')), ''),
-            NULLIF(BTRIM(COALESCE(a.summary_en, '')), ''),
-            NULLIF(BTRIM(COALESCE(a.one_liner, '')), '')
-          ) IS NOT NULL
-        ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
-        LIMIT $2
-      `,
+    const db = getD1(c.env);
+    const rows = await d1All<DbRow>(
+      db,
+      `SELECT i.id
+       FROM items i
+       INNER JOIN item_analyses a ON a.item_id = i.id
+       WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
+         AND COALESCE(a.score, 0) >= ?
+         AND COALESCE(
+           NULLIF(TRIM(COALESCE(a.summary_zh, '')), ''),
+           NULLIF(TRIM(COALESCE(a.summary_en, '')), ''),
+           NULLIF(TRIM(COALESCE(a.one_liner, '')), '')
+         ) IS NOT NULL
+       ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+       LIMIT ?`,
       [minScore, limit]
-    )) as DbRow[];
-    itemIds = (rows ?? [])
+    );
+    itemIds = rows
       .map((row) => Number(row.id))
       .filter((id) => Number.isSafeInteger(id) && id > 0);
   }

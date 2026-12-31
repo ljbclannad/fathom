@@ -1,10 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
 import workerDefault, { app } from '../src/index';
 import * as pipeline from '../src/collectors/pipeline';
 import * as qaAndDigest from '../src/analyzer/qaAndDigest';
@@ -20,6 +18,11 @@ import {
   submitIndexNowForItems,
 } from '../src/lib/indexnow';
 import type { WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
+
+afterEach(() => {
+  closeAllTestD1();
+});
 
 const CURRENT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(CURRENT_DIR, '..', '..');
@@ -36,7 +39,6 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
         });
       }),
     } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
@@ -353,7 +355,6 @@ describe('submitIndexNowForItems guards & fault tolerance', () => {
 
 describe('Pipeline visibility filtering & scheduled cron IndexNow integration', () => {
   it('runFetchCycle only collects newly inserted & analyzed items meeting public visibility criteria', async () => {
-    let nextId = 500;
     const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
       <rss version="2.0"><channel><title>Test Feed</title>
         <item>
@@ -376,47 +377,19 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
         </item>
       </channel></rss>`;
 
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) {
-        return [
-          {
-            id: 1,
-            pack_code: 'ai_engineering',
-            source_type: 'rss',
-            name: 'Engineering Blog',
-            endpoint: 'https://blog.example.com/feed.xml',
-            config_json: { maxItems: 5 },
-            fetch_interval_min: 60,
-            enabled: true,
-            last_fetched_at: null,
-            last_error: null,
-            created_at: '2026-12-01T00:00:00Z',
-            updated_at: '2026-12-01T00:00:00Z',
-          },
-        ];
-      }
-      if (text.includes('INSERT INTO items')) {
-        const id = ++nextId;
-        return [
-          {
-            id,
-            canonical_url: values[1],
-            content_type: values[2],
-            provenance: values[3],
-            title: values[4],
-            author: values[5],
-            raw_summary: values[6],
-            raw_content: values[7],
-            metadata_json: JSON.parse(String(values[8] ?? '{}')),
-          },
-        ];
-      }
-      return [];
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'sources', {
+      id: 1,
+      pack_code: 'ai_engineering',
+      source_type: 'rss',
+      name: 'Engineering Blog',
+      endpoint: 'https://blog.example.com/feed.xml',
+      config_json: { maxItems: 5 },
+      fetch_interval_min: 60,
+      enabled: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
     });
-
-    const query = vi.fn(async () => []);
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
 
     let llmCallIndex = 0;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -462,17 +435,24 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
     try {
       const summary = await pipeline.runFetchCycle(
         createTestEnv({
+          DB: db,
           FATHOM_LLM_API_KEY: 'test-llm-key',
           FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
           FATHOM_LLM_MODEL: 'test-model',
         }),
-        { sqlOverride: mockSql, maxNewItems: 5 }
+        { dbOverride: db, maxNewItems: 5 }
       );
 
       expect(summary.itemsDiscovered).toBe(3);
       expect(summary.itemsAnalyzed).toBe(3);
-      // Only item #501 (must_read, score 86) qualifies; #502 (skim, score 68) and #503 (skip, score 35) are excluded!
-      expect(summary.newPublicItemIds).toEqual([501]);
+      // 只有第一条高分 must_read 信号进入公开 IndexNow 队列
+      const publicIds = summary.newPublicItemIds ?? [];
+      expect(publicIds).toHaveLength(1);
+      const publicItem = await db
+        .prepare('SELECT canonical_url FROM items WHERE id = ?')
+        .bind(publicIds[0])
+        .first<{ canonical_url: string }>();
+      expect(publicItem?.canonical_url).toBe('https://blog.example.com/high-score-post');
     } finally {
       fetchSpy.mockRestore();
     }
@@ -501,9 +481,6 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
     const cleanupSpy = vi
       .spyOn(pipeline, 'cleanupOldSkipNoise')
       .mockResolvedValue({ deletedItems: 3, olderThanDays: 30 });
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(
-      Object.assign(vi.fn(), { query: vi.fn(async () => []) }) as unknown as SqlClient
-    );
 
     const indexNowCalls: Array<{ url: string; body: unknown }> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -522,8 +499,9 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
         scheduledTime: Date.UTC(2026, 11, 19, 3, 0, 0),
         cron: '0 * * * *',
       } as unknown as ScheduledController;
+      const { db } = createTestD1({ seedSources: false });
 
-      await workerDefault.scheduled(controller, createTestEnv(), ctx);
+      await workerDefault.scheduled(controller, createTestEnv({ DB: db }), ctx);
       await Promise.all(pending);
 
       expect(indexNowCalls).toHaveLength(1);
@@ -544,7 +522,6 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
-      sqlSpy.mockRestore();
       cleanupSpy.mockRestore();
       healSpy.mockRestore();
       fetchCycleSpy.mockRestore();
@@ -572,9 +549,6 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
     const healSpy = vi
       .spyOn(pipeline, 'healTopRecentBilingualGaps')
       .mockResolvedValue({ checked: 0, healed: 0 });
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(
-      Object.assign(vi.fn(), { query: vi.fn(async () => []) }) as unknown as SqlClient
-    );
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
 
     try {
@@ -586,14 +560,14 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
         scheduledTime: Date.UTC(2026, 11, 19, 4, 0, 0),
         cron: '0 * * * *',
       } as unknown as ScheduledController;
+      const { db } = createTestD1({ seedSources: false });
 
-      await workerDefault.scheduled(controller, createTestEnv(), ctx);
+      await workerDefault.scheduled(controller, createTestEnv({ DB: db }), ctx);
       await Promise.all(pending);
 
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
-      sqlSpy.mockRestore();
       healSpy.mockRestore();
       fetchCycleSpy.mockRestore();
       digestSpy.mockRestore();
@@ -603,7 +577,35 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
 
 describe('Admin manual trigger POST /api/items/indexnow-push', () => {
   it('enforces requireAdmin (401 anon, 403 USER) and submits top eligible items for ADMIN', async () => {
-    const env = createTestEnv();
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    const recentIso = new Date().toISOString();
+    for (const [id, publishedAt] of [
+      [801, recentIso],
+      [802, new Date(Date.now() - 60_000).toISOString()],
+    ] as const) {
+      await insertRow(db, 'items', {
+        id,
+        canonical_url: `https://example.com/indexnow-${id}`,
+        title: `Eligible Item ${id}`,
+        metadata_json: {},
+        status: 'analyzed',
+        published_at: publishedAt,
+        fetched_at: publishedAt,
+      });
+      await insertRow(db, 'item_analyses', {
+        item_id: id,
+        one_liner: `摘要 ${id}`,
+        summary_zh: `中文摘要 ${id}`,
+        verdict: 'must_read',
+        score: 90,
+        highlights_json: [],
+        tags_json: [],
+        security_report_json: {},
+        model_name: 'test-model',
+        analyzed_at: publishedAt,
+      });
+    }
 
     const anonRes = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items/indexnow-push', {
@@ -639,18 +641,6 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
       env.FATHOM_AUTH_JWT_SECRET!
     );
 
-    const query = vi.fn(async (sqlText: string, params: unknown[]) => {
-      if (sqlText.includes('FROM items i')) {
-        expect(sqlText).toContain('summary_zh');
-        expect(sqlText).toContain('summary_en');
-        expect(sqlText).toContain('one_liner');
-        return [{ id: 801 }, { id: 802 }];
-      }
-      return [];
-    });
-    const sqlSpy = vi
-      .spyOn(db, 'getSql')
-      .mockReturnValue(Object.assign(vi.fn(), { query }) as unknown as SqlClient);
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -670,9 +660,7 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
         env
       );
       expect(defaultRes.status).toBe(200);
-      expect(query).toHaveBeenCalledWith(expect.any(String), [75, 5]);
 
-      query.mockClear();
       const adminRes = await app.fetch(
         new Request('https://radar.manbangbang.com/api/items/indexnow-push', {
           method: 'POST',
@@ -685,7 +673,6 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
         env
       );
       expect(adminRes.status).toBe(200);
-      expect(query).toHaveBeenCalledWith(expect.any(String), [70, 5]);
       const body = (await adminRes.json()) as {
         submitted: boolean;
         status: number;
@@ -709,7 +696,6 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
     } finally {
       fetchSpy.mockRestore();
       infoSpy.mockRestore();
-      sqlSpy.mockRestore();
     }
   });
 });

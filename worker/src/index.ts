@@ -16,7 +16,7 @@ import {
 import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
 import { runDailyModelsRefresh } from './lib/modelsRefresh';
 import { loadModelCatalog, queryModelsCatalogUpdatedAt } from './lib/modelsStore';
-import { getSql } from './db';
+import { getD1 } from './dbD1';
 import {
   buildCanonicalCacheKey,
   edgeCacheMiddleware,
@@ -291,7 +291,7 @@ app.all('/api/*', (c) =>
 // Dynamic edge-cached /sitemap.xml for search crawlers & AI search engines
 app.get('/sitemap.xml', async (c) => {
   const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
-  const sql = getSql(c.env);
+  const sql = getD1(c.env);
   const [items, modelsUpdatedAt] = await Promise.all([
     querySitemapItems(sql),
     queryModelsCatalogUpdatedAt(sql).catch(() => MODEL_CATALOG_UPDATED_AT),
@@ -319,7 +319,7 @@ app.get('/llms.txt', async (c) => {
   let dbSucceeded = false;
 
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     const [weekly, totalSources] = await Promise.all([
       queryWeeklyTop(sql, { days: 7, limit: 10 }, null),
       queryEnabledSourceCount(sql).catch(() => 0),
@@ -401,7 +401,7 @@ app.get('/', async (c) => {
   let injectedHtml = baseHtml;
   let seoSucceeded = false;
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     const homeData = await queryHomeSeoItems(sql, HOME_SSR_LIMIT);
     const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
     injectedHtml = injectHomeSeoHtml(baseHtml, homeData, baseUrl);
@@ -465,7 +465,7 @@ app.get('/weekly', async (c) => {
   let injectedHtml = baseHtml;
   let seoSucceeded = false;
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     const weekly = await queryWeeklyTop(
       sql,
       {
@@ -594,7 +594,7 @@ app.get('/digest', async (c) => {
   let injectedHtml = baseHtml;
   let seoSucceeded = false;
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     const digests = await queryDigestSeoData(sql, DIGEST_SSR_LIMIT);
     const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
     injectedHtml = injectDigestSeoHtml(baseHtml, digests, baseUrl);
@@ -659,7 +659,7 @@ app.get('/sources', async (c) => {
   let injectedHtml = baseHtml;
   let seoSucceeded = false;
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     const sources = await querySourcesSeoData(sql, SOURCES_SSR_LIMIT);
     const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
     injectedHtml = injectSourcesSeoHtml(baseHtml, sources, baseUrl);
@@ -756,7 +756,7 @@ app.get('/items/:id', async (c) => {
   let item: ItemOgRecord | null = null;
   let dbFailed = false;
   try {
-    const sql = getSql(c.env);
+    const sql = getD1(c.env);
     item = await queryItemForOg(sql, itemId);
     if (item) {
       const [relatedItems, resonance] = await Promise.all([
@@ -923,7 +923,7 @@ export default {
         }
         try {
           await healTopRecentBilingualGaps(
-            getSql(env),
+            getD1(env),
             env,
             budget,
             DEFAULT_SELF_HEAL_MAX_ITEMS

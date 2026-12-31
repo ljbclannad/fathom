@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getSql } from '../db';
+import { d1First, getD1 } from '../dbD1';
 import {
   formatCacheControl,
   HEALTH_CACHE_POLICY,
@@ -25,7 +25,7 @@ healthRoutes.get('/', async (c) => {
       database: 'skipped',
       schemaVersion: null,
       llmMode,
-      storageBackend: 'cloudflare-workers-neon',
+      storageBackend: 'cloudflare-workers-d1',
       pipelineRunning: false,
       virtualThread: false,
       timestamp: new Date().toISOString(),
@@ -38,20 +38,22 @@ healthRoutes.get('/', async (c) => {
   let dbUp = false;
   let schemaVersion: string | null = null;
   try {
-    const sql = getSql(c.env);
-    const rows = await sql`SELECT 1 AS ok`;
-    dbUp = rows.length > 0 && Number(rows[0].ok) === 1;
+    const db = getD1(c.env);
+    const row = await d1First<{ ok?: unknown }>(db, 'SELECT 1 AS ok');
+    dbUp = Boolean(row) && Number(row?.ok) === 1;
     if (dbUp) {
       try {
-        const schemaRows = await sql`
-          SELECT version
-          FROM flyway_schema_history
-          WHERE success = TRUE
-          ORDER BY installed_rank DESC
-          LIMIT 1
-        `;
-        if (schemaRows.length > 0 && schemaRows[0].version != null) {
-          schemaVersion = String(schemaRows[0].version);
+        const schemaRow = await d1First<{ count?: unknown }>(
+          db,
+          `SELECT COUNT(*) AS count
+           FROM sqlite_master
+           WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%'
+             AND name <> 'd1_migrations'`
+        );
+        const tableCount = Number(schemaRow?.count ?? 0);
+        if (Number.isFinite(tableCount) && tableCount > 0) {
+          schemaVersion = String(tableCount);
         }
       } catch {
         schemaVersion = null;
@@ -66,7 +68,7 @@ healthRoutes.get('/', async (c) => {
     database: dbUp ? 'connected' : 'unreachable',
     schemaVersion,
     llmMode,
-    storageBackend: 'cloudflare-workers-neon',
+    storageBackend: 'cloudflare-workers-d1',
     pipelineRunning: false,
     virtualThread: false,
     timestamp: new Date().toISOString(),

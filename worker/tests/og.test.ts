@@ -1,6 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
 import {
   escapeHtml,
@@ -10,6 +8,7 @@ import {
   type ItemOgRecord,
 } from '../src/og';
 import type { WorkerEnv } from '../src/types';
+import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 const SAMPLE_INDEX_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -46,6 +45,10 @@ const SAMPLE_INDEX_HTML = `<!doctype html>
   </head>
   <body><div id="root"></div></body>
 </html>`;
+
+afterEach(() => {
+  closeAllTestD1();
+});
 
 describe('og helpers & dynamic /items/:id injection', () => {
   it('injects item title, score, description, canonical URL, and article og:type cleanly', () => {
@@ -161,76 +164,91 @@ describe('og helpers & dynamic /items/:id injection', () => {
       return new Response(`asset:${new URL(url).pathname}`, { status: 200 });
     });
 
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'sources', {
+      id: 1,
+      pack_code: 'ai_agent',
+      source_type: 'github_search',
+      name: 'GitHub',
+      endpoint: 'topic:og-test',
+      config_json: {},
+      fetch_interval_min: 60,
+      enabled: 1,
+    });
+    await insertRow(db, 'items', {
+      id: 736,
+      source_id: 1,
+      canonical_url: 'https://example.com/og-item-736',
+      content_type: 'article',
+      provenance: 'community',
+      title: 'Original Title',
+      author: 'tester',
+      raw_summary: 'Dynamic summary.',
+      metadata_json: {},
+      status: 'analyzed',
+      published_at: '2026-12-15T08:00:00.000Z',
+      fetched_at: '2026-12-15T08:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 736,
+      one_liner: 'One liner.',
+      title_zh: '动态 OG 测试标题',
+      title_en: 'Dynamic OG Test Title',
+      summary_zh: '这是一条动态注入的中文摘要。',
+      summary_en: 'Dynamic summary.',
+      verdict: 'must_read',
+      score: 91,
+      highlights_json: [],
+      tags_json: [],
+      security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      model_name: 'test-model',
+      analyzed_at: '2026-12-15T08:10:00.000Z',
+    });
+
     const env: WorkerEnv = {
       ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-      DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
       FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      DB: db,
     };
 
-    const query = vi.fn(async (sqlText: string) => {
-      if (sqlText.includes('CASE WHEN')) {
-        return [];
-      }
-      return [
-        {
-          id: 736,
-          title: 'Original Title',
-          source_name: 'GitHub',
-          title_zh: '动态 OG 测试标题',
-          summary_zh: '这是一条动态注入的中文摘要。',
-          summary_en: 'Dynamic summary.',
-          one_liner: 'One liner.',
-          score: 91,
-        },
-      ];
-    });
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    const res = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('Cache-Control')).toBe(
+      'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
+    );
+    expect(res.headers.get('X-Fathom-Cache')).toBe('MISS');
+    const html = await res.text();
+    expect(html).toContain('[91分] 动态 OG 测试标题 — Fathom');
+    expect(html).toContain('property="og:type" content="article"');
+    expect(html).toContain('https://radar.manbangbang.com/items/736');
 
+    // Transient DB failure should gracefully return unmodified SPA HTML with HTTP 200
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const res = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
-      expect(res.status).toBe(200);
-      expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-      expect(res.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
+      const fallbackRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/items/736'),
+        { ...env, DB: createFailingD1('simulated DB timeout') }
       );
-      expect(res.headers.get('X-Fathom-Cache')).toBe('MISS');
-      const html = await res.text();
-      expect(html).toContain('[91分] 动态 OG 测试标题 — Fathom');
-      expect(html).toContain('property="og:type" content="article"');
-      expect(html).toContain('https://radar.manbangbang.com/items/736');
-
-      // Transient DB failure should gracefully return unmodified SPA HTML with HTTP 200
-      query.mockRejectedValueOnce(new Error('Neon connection timeout'));
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        const fallbackRes = await app.fetch(
-          new Request('https://radar.manbangbang.com/items/736'),
-          env
-        );
-        expect(fallbackRes.status).toBe(200);
-        expect(await fallbackRes.text()).toBe(SAMPLE_INDEX_HTML);
-      } finally {
-        warnSpy.mockRestore();
-      }
-
-      // Non-integer item ID returns real HTTP 404 with noindex, follow and nav links without DB query
-      const queryCallsBeforeInvalid = query.mock.calls.length;
-      const invalidIdRes = await app.fetch(
-        new Request('https://radar.manbangbang.com/items/not-an-id'),
-        env
-      );
-      expect(invalidIdRes.status).toBe(404);
-      expect(invalidIdRes.headers.get('Cache-Control')).toBe('no-store');
-      const invalidHtml = await invalidIdRes.text();
-      expect(invalidHtml).toContain('<meta name="robots" content="noindex, follow" />');
-      expect(invalidHtml).toContain('<title>404 — 未找到该信号 · Fathom</title>');
-      expect(invalidHtml).toContain('<a href="/">实时信号雷达</a>');
-      expect(invalidHtml).toContain('<a href="/digest">每日简报</a>');
-      expect(invalidHtml).toContain('<a href="/sources">信源目录</a>');
-      expect(query).toHaveBeenCalledTimes(queryCallsBeforeInvalid);
+      expect(fallbackRes.status).toBe(200);
+      expect(await fallbackRes.text()).toBe(SAMPLE_INDEX_HTML);
     } finally {
-      sqlSpy.mockRestore();
+      warnSpy.mockRestore();
     }
+
+    // Non-integer item ID returns real HTTP 404 with noindex, follow and nav links without DB query
+    const failingEnv = { ...env, DB: createFailingD1('DB must not be queried for invalid item id') };
+    const invalidIdRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/items/not-an-id'),
+      failingEnv
+    );
+    expect(invalidIdRes.status).toBe(404);
+    expect(invalidIdRes.headers.get('Cache-Control')).toBe('no-store');
+    const invalidHtml = await invalidIdRes.text();
+    expect(invalidHtml).toContain('<meta name="robots" content="noindex, follow" />');
+    expect(invalidHtml).toContain('<title>404 — 未找到该信号 · Fathom</title>');
+    expect(invalidHtml).toContain('<a href="/">实时信号雷达</a>');
+    expect(invalidHtml).toContain('<a href="/digest">每日简报</a>');
+    expect(invalidHtml).toContain('<a href="/sources">信源目录</a>');
   });
 });

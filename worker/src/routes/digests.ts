@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { generateDigest, listDigests } from '../analyzer/qaAndDigest';
 import { requireAdmin } from '../auth';
-import { getSql, type SqlClient } from '../db';
+import { d1All, getD1 } from '../dbD1';
 import {
   clusterItemsWithSiblings,
   DEFAULT_PROXIMITY_DAYS,
@@ -14,7 +14,7 @@ import type {
   WeeklyPackCount,
   WeeklyTopResponse,
 } from '../types';
-import { mapItemCard, queryRecentResonanceSiblings, TRACTION_RANK_SQL } from './items';
+import { ITEM_PACK_CODE_SQL, mapItemCard, queryRecentResonanceSiblings, TRACTION_RANK_SQL } from './items';
 
 export const DEFAULT_WEEKLY_DAYS = 7;
 export const MIN_WEEKLY_DAYS = 1;
@@ -91,7 +91,7 @@ export function deduplicateWeeklyItems(
 }
 
 export async function queryWeeklyTop(
-  sql: SqlClient,
+  db: D1Database,
   options: WeeklyTopQueryOptions = {},
   userId: number | null = null
 ): Promise<WeeklyTopResponse> {
@@ -106,80 +106,73 @@ export async function queryWeeklyTop(
   const weekStart = new Date(nowMs - days * MS_PER_DAY).toISOString();
 
   const statsParams: unknown[] = [weekStart];
-  const packExpr = `COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')`;
   let statsPackClause = '';
   if (pack) {
     statsParams.push(pack.toLowerCase());
-    statsPackClause = `AND LOWER(${packExpr}) = $${statsParams.length}`;
+    statsPackClause = `AND LOWER(${ITEM_PACK_CODE_SQL}) = ?`;
   }
 
   const summarySql = `
     SELECT
-      COUNT(*)::int AS total_signals,
-      COUNT(*) FILTER (WHERE a.id IS NOT NULL)::int AS analyzed_count,
-      COUNT(*) FILTER (
-        WHERE a.id IS NOT NULL
-          AND (
-            LOWER(COALESCE(a.verdict, '')) = 'must_read'
-            OR (LOWER(COALESCE(a.verdict, '')) <> 'skip' AND COALESCE(a.score, 0) >= 80)
-          )
-      )::int AS must_read_count
+      COUNT(*) AS total_signals,
+      COALESCE(SUM(CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END), 0) AS analyzed_count,
+      COALESCE(SUM(CASE WHEN a.id IS NOT NULL
+        AND (
+          LOWER(COALESCE(a.verdict, '')) = 'must_read'
+          OR (LOWER(COALESCE(a.verdict, '')) <> 'skip' AND COALESCE(a.score, 0) >= 80)
+        ) THEN 1 ELSE 0 END), 0) AS must_read_count
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ?
       ${statsPackClause}
   `;
 
   const breakdownSql = `
     SELECT
-      ${packExpr} AS pack_code,
-      COUNT(*)::int AS count
+      ${ITEM_PACK_CODE_SQL} AS pack_code,
+      COUNT(*) AS count
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ?
       AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
       ${statsPackClause}
-    GROUP BY ${packExpr}
+    GROUP BY ${ITEM_PACK_CODE_SQL}
     ORDER BY count DESC, pack_code ASC
   `;
 
-  const candidateParams: unknown[] = [weekStart];
-  const nextCandidateParam = (val: unknown): string => {
-    candidateParams.push(val);
-    return `$${candidateParams.length}`;
-  };
-
+  const candidateParams: unknown[] = [];
   let noteJoin = '';
   let noteSelect = `
-    NULL::bigint AS note_id,
-    FALSE AS note_is_bookmarked,
-    FALSE AS note_is_read,
-    NULL::text AS note_markdown,
-    NULL::timestamptz AS note_updated_at
+    NULL AS note_id,
+    0 AS note_is_bookmarked,
+    0 AS note_is_read,
+    NULL AS note_markdown,
+    NULL AS note_updated_at
   `;
 
   if (userId !== null) {
-    const userParam = nextCandidateParam(userId);
-    noteJoin = `LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${userParam}`;
+    candidateParams.push(userId);
+    noteJoin = `LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ?`;
     noteSelect = `
       n.id AS note_id,
-      COALESCE(n.is_bookmarked, FALSE) AS note_is_bookmarked,
-      COALESCE(n.is_read, FALSE) AS note_is_read,
+      COALESCE(n.is_bookmarked, 0) AS note_is_bookmarked,
+      COALESCE(n.is_read, 0) AS note_is_read,
       n.note_markdown AS note_markdown,
       n.updated_at AS note_updated_at
     `;
   }
 
+  candidateParams.push(weekStart);
   let candidatePackClause = '';
   if (pack) {
-    const packParam = nextCandidateParam(pack.toLowerCase());
-    candidatePackClause = `AND LOWER(${packExpr}) = ${packParam}`;
+    candidateParams.push(pack.toLowerCase());
+    candidatePackClause = `AND LOWER(${ITEM_PACK_CODE_SQL}) = ?`;
   }
 
   const candidateWindow = Math.min(Math.max(limit * 4, 20), MAX_WEEKLY_CANDIDATE_WINDOW);
-  const candidateLimitParam = nextCandidateParam(candidateWindow);
+  candidateParams.push(candidateWindow);
 
   const candidatesSql = `
     SELECT
@@ -191,7 +184,7 @@ export async function queryWeeklyTop(
       i.title,
       i.author,
       i.raw_summary,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,
@@ -218,17 +211,17 @@ export async function queryWeeklyTop(
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
     ${noteJoin}
-    WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ?
       AND (a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
       ${candidatePackClause}
     ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-    LIMIT ${candidateLimitParam}
+    LIMIT ?
   `;
 
   const [summaryRows, breakdownRows, candidateRows] = await Promise.all([
-    sql.query(summarySql, statsParams) as Promise<Record<string, unknown>[]>,
-    sql.query(breakdownSql, statsParams) as Promise<Record<string, unknown>[]>,
-    sql.query(candidatesSql, candidateParams) as Promise<Record<string, unknown>[]>,
+    d1All<Record<string, unknown>>(db, summarySql, statsParams),
+    d1All<Record<string, unknown>>(db, breakdownSql, statsParams),
+    d1All<Record<string, unknown>>(db, candidatesSql, candidateParams),
   ]);
 
   const summary = summaryRows[0] ?? {};
@@ -249,7 +242,7 @@ export async function queryWeeklyTop(
   const proximityDays = Math.max(DEFAULT_PROXIMITY_DAYS, days);
   const siblingCards =
     candidateCards.length > 0
-      ? await queryRecentResonanceSiblings(sql, candidateCards, {
+      ? await queryRecentResonanceSiblings(db, candidateCards, {
           lookbackDays: proximityDays,
           maxKeys: 60,
           nowMs,
@@ -277,9 +270,9 @@ export const digestsRoutes = new Hono<AppEnv>();
 // Static GET /weekly MUST be registered before any /:id route so it is never shadowed
 digestsRoutes.get('/weekly', async (c) => {
   const user = c.get('user') ?? null;
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
   const weekly = await queryWeeklyTop(
-    sql,
+    db,
     {
       days: c.req.query('days'),
       limit: c.req.query('limit'),

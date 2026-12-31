@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { requireAdmin } from '../auth';
-import { getSql, toIsoOrNull } from '../db';
+import { d1All, d1First, d1Run, fromBoolInt, getD1, nowIso, toBoolInt, toIsoOrNull } from '../dbD1';
 import type {
   AppEnv,
   DigestTopItem,
@@ -167,7 +167,7 @@ function mapWebhookRow(row: Record<string, unknown>): WebhookItem {
     name: String(row.name),
     provider: String(row.provider) as WebhookProvider,
     webhookUrl: String(row.webhook_url),
-    enabled: Boolean(row.enabled),
+    enabled: fromBoolInt(row.enabled),
     lastPushedAt: toIsoOrNull(row.last_pushed_at),
     lastStatus:
       row.last_status !== null && row.last_status !== undefined ? String(row.last_status) : null,
@@ -189,13 +189,14 @@ export const webhookRoutes = new Hono<AppEnv>();
 webhookRoutes.use('*', requireAdmin);
 
 webhookRoutes.get('/', async (c) => {
-  const sql = getSql(c.env);
-  const rows = await sql`
-    SELECT id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
-    FROM webhooks
-    ORDER BY id ASC
-  `;
-  return c.json(rows.map((r) => mapWebhookRow(r as Record<string, unknown>)));
+  const db = getD1(c.env);
+  const rows = await d1All<Record<string, unknown>>(
+    db,
+    `SELECT id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
+     FROM webhooks
+     ORDER BY id ASC`
+  );
+  return c.json(rows.map((r) => mapWebhookRow(r)));
 });
 
 webhookRoutes.post('/', async (c) => {
@@ -224,7 +225,7 @@ webhookRoutes.post('/', async (c) => {
   }
 
   const enabled = body.enabled === undefined || body.enabled === null ? true : Boolean(body.enabled);
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
 
   if (body.id !== undefined && body.id !== null) {
     const id = Number(body.id);
@@ -232,28 +233,33 @@ webhookRoutes.post('/', async (c) => {
       return c.json({ error: 'BAD_REQUEST', message: 'Invalid webhook id.' }, 400);
     }
 
-    const updated = await sql`
-      UPDATE webhooks
-      SET name = ${name},
-          provider = ${provider},
-          webhook_url = ${webhookUrl},
-          enabled = ${enabled},
-          updated_at = NOW()
-      WHERE id = ${id}
-      RETURNING id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
-    `;
-    if (updated.length === 0) {
+    const updated = await d1First<Record<string, unknown>>(
+      db,
+      `UPDATE webhooks
+       SET name = ?,
+           provider = ?,
+           webhook_url = ?,
+           enabled = ?,
+           updated_at = ?
+       WHERE id = ?
+       RETURNING id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error`,
+      [name, provider, webhookUrl, toBoolInt(enabled), nowIso(), id]
+    );
+    if (!updated) {
       return c.json({ error: 'NOT_FOUND', message: `Webhook not found: ${id}` }, 404);
     }
-    return c.json(mapWebhookRow(updated[0] as Record<string, unknown>), 200);
+    return c.json(mapWebhookRow(updated), 200);
   }
 
-  const created = await sql`
-    INSERT INTO webhooks (name, provider, webhook_url, enabled, created_at, updated_at)
-    VALUES (${name}, ${provider}, ${webhookUrl}, ${enabled}, NOW(), NOW())
-    RETURNING id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
-  `;
-  return c.json(mapWebhookRow(created[0] as Record<string, unknown>), 201);
+  const timestamp = nowIso();
+  const created = await d1First<Record<string, unknown>>(
+    db,
+    `INSERT INTO webhooks (name, provider, webhook_url, enabled, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     RETURNING id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error`,
+    [name, provider, webhookUrl, toBoolInt(enabled), timestamp, timestamp]
+  );
+  return c.json(mapWebhookRow(created as Record<string, unknown>), 201);
 });
 
 webhookRoutes.delete('/:id', async (c) => {
@@ -262,9 +268,13 @@ webhookRoutes.delete('/:id', async (c) => {
     return c.json({ error: 'BAD_REQUEST', message: 'Invalid webhook id.' }, 400);
   }
 
-  const sql = getSql(c.env);
-  const deleted = await sql`DELETE FROM webhooks WHERE id = ${id} RETURNING id`;
-  if (deleted.length === 0) {
+  const db = getD1(c.env);
+  const deleted = await d1First<{ id: number }>(
+    db,
+    'DELETE FROM webhooks WHERE id = ? RETURNING id',
+    [id]
+  );
+  if (!deleted) {
     return c.json({ error: 'NOT_FOUND', message: `Webhook not found: ${id}` }, 404);
   }
   return c.body(null, 204);
@@ -276,18 +286,20 @@ webhookRoutes.post('/:id/test', async (c) => {
     return c.json({ error: 'BAD_REQUEST', message: 'Invalid webhook id.' }, 400);
   }
 
-  const sql = getSql(c.env);
-  const rows = await sql`
-    SELECT id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
-    FROM webhooks
-    WHERE id = ${id}
-    LIMIT 1
-  `;
-  if (rows.length === 0) {
+  const db = getD1(c.env);
+  const row = await d1First<Record<string, unknown>>(
+    db,
+    `SELECT id, name, provider, webhook_url, enabled, last_pushed_at, last_status, last_error
+     FROM webhooks
+     WHERE id = ?
+     LIMIT 1`,
+    [id]
+  );
+  if (!row) {
     return c.json({ error: 'NOT_FOUND', message: `Webhook not found: ${id}` }, 404);
   }
 
-  const webhook = mapWebhookRow(rows[0] as Record<string, unknown>);
+  const webhook = mapWebhookRow(row);
   const title = `Fathom Webhook Test — ${webhook.name}`;
   const summary = `This is a test notification from **Fathom** to verify your \`${webhook.provider}\` webhook integration is reachable and properly formatted.`;
   const result = await sendWebhookPayload(webhook.provider, webhook.webhookUrl, title, summary, {
@@ -310,14 +322,17 @@ webhookRoutes.post('/:id/test', async (c) => {
   const lastStatus = result.ok ? 'ok' : 'error';
   const lastError = result.ok ? null : truncateText(result.message, 500);
 
-  await sql`
-    UPDATE webhooks
-    SET last_pushed_at = NOW(),
-        last_status = ${lastStatus},
-        last_error = ${lastError},
-        updated_at = NOW()
-    WHERE id = ${id}
-  `;
+  const timestamp = nowIso();
+  await d1Run(
+    db,
+    `UPDATE webhooks
+     SET last_pushed_at = ?,
+         last_status = ?,
+         last_error = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [timestamp, lastStatus, lastError, timestamp, id]
+  );
 
   return c.json(result);
 });

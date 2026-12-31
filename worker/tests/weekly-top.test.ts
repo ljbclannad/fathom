@@ -1,7 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { signJwt } from '../src/auth';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
 import { app } from '../src/index';
 import {
   deduplicateWeeklyItems,
@@ -11,13 +9,14 @@ import {
   resolveWeeklyDedupKey,
 } from '../src/routes/digests';
 import type { ItemCard, WeeklyTopResponse, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 
-function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+function createTestEnv(db: D1Database, overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
+    DB: db,
     ...overrides,
   };
 }
@@ -75,6 +74,10 @@ function makeCard(overrides: Partial<ItemCard> = {}): ItemCard {
     ...overrides,
   };
 }
+
+afterEach(() => {
+  closeAllTestD1();
+});
 
 describe('Weekly Top 10 helpers (clamping & deduplication)', () => {
   it('clamps days (1..30, default 7), limit (1..20, default 10), and normalizes pack', () => {
@@ -161,10 +164,38 @@ describe('Weekly Top 10 helpers (clamping & deduplication)', () => {
 
 describe('GET /api/digests/weekly route parity & caching', () => {
   it('routes cleanly without shadowing, deduplicates repos, excludes skip, populates bilingual ItemCard & sets Cache-Control', async () => {
-    const env = createTestEnv();
-    const capturedQueries: Array<{ sqlText: string; params: unknown[] }> = [];
+    const { db } = createTestD1({ seedSources: false });
+    const now = Date.now();
+    const isoAgo = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
 
-    const candidateRows = [
+    await insertRow(db, 'users', {
+      id: 7,
+      username: 'reader',
+      display_name: 'Reader',
+      role: 'USER',
+    });
+    await insertRow(db, 'sources', {
+      id: 10,
+      pack_code: 'ai_agent',
+      source_type: 'github_release',
+      name: 'Releases: anthropics/claude-code',
+      endpoint: 'anthropics/claude-code',
+      config_json: {},
+      fetch_interval_min: 60,
+      enabled: 1,
+    });
+    await insertRow(db, 'sources', {
+      id: 20,
+      pack_code: 'ai_engineering',
+      source_type: 'rss',
+      name: 'Anthropic Engineering',
+      endpoint: 'https://www.anthropic.com/engineering',
+      config_json: {},
+      fetch_interval_min: 180,
+      enabled: 1,
+    });
+
+    const items = [
       {
         id: 501,
         source_id: 10,
@@ -176,31 +207,19 @@ describe('GET /api/digests/weekly route parity & caching', () => {
         raw_summary: 'Worktree & MCP sandbox release',
         metadata_json: { repo_full_name: 'anthropics/claude-code', stars: 32500 },
         status: 'analyzed',
-        published_at: '2026-12-14T08:00:00.000Z',
-        fetched_at: '2026-12-14T08:05:00.000Z',
-        source_name: 'Releases: anthropics/claude-code',
-        source_pack_code: 'ai_agent',
-        analysis_id: 901,
-        one_liner: 'Claude Code v1.0.12 引入原生 Worktree 与 MCP 权限审计。',
-        title_zh: 'Claude Code v1.0.12 发布：原生 Worktree 隔离与 MCP 沙箱',
-        title_en: 'Claude Code v1.0.12 Adds Native Worktree & MCP Sandbox',
-        summary_zh: '支持多 Agent 并行 Worktree 执行与更严格的 MCP 权限审计。',
-        summary_en: 'Adds parallel Worktree execution and stricter MCP permission auditing.',
-        highlights_zh_json: ['原生 Worktree 隔离', 'MCP 权限审计'],
-        highlights_en_json: ['Native Worktree isolation', 'MCP permission auditing'],
+        published_at: isoAgo(1),
+        fetched_at: isoAgo(1),
+        analysisId: 901,
+        oneLiner: 'Claude Code v1.0.12 引入原生 Worktree 与 MCP 权限审计。',
+        titleZh: 'Claude Code v1.0.12 发布：原生 Worktree 隔离与 MCP 沙箱',
+        titleEn: 'Claude Code v1.0.12 Adds Native Worktree & MCP Sandbox',
+        summaryZh: '支持多 Agent 并行 Worktree 执行与更严格的 MCP 权限审计。',
+        summaryEn: 'Adds parallel Worktree execution and stricter MCP permission auditing.',
+        highlightsZh: ['原生 Worktree 隔离', 'MCP 权限审计'],
+        highlightsEn: ['Native Worktree isolation', 'MCP permission auditing'],
         verdict: 'must_read',
         score: 96,
-        highlights_json: ['原生 Worktree 隔离', 'MCP 权限审计'],
-        fit_scenarios: 'AI coding teams',
-        tags_json: ['claude-code', 'mcp'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-        model_name: 'gpt-4o-mini',
-        analyzed_at: '2026-12-14T08:06:00.000Z',
-        note_id: null,
-        note_is_bookmarked: false,
-        note_is_read: false,
-        note_markdown: null,
-        note_updated_at: null,
+        tags: ['claude-code', 'mcp'],
       },
       {
         id: 500,
@@ -213,31 +232,19 @@ describe('GET /api/digests/weekly route parity & caching', () => {
         raw_summary: 'Earlier release from same repo',
         metadata_json: { repo_full_name: 'anthropics/claude-code', stars: 32000 },
         status: 'analyzed',
-        published_at: '2026-12-12T08:00:00.000Z',
-        fetched_at: '2026-12-12T08:05:00.000Z',
-        source_name: 'Releases: anthropics/claude-code',
-        source_pack_code: 'ai_agent',
-        analysis_id: 900,
-        one_liner: 'Older claude-code patch.',
-        title_zh: 'Claude Code v1.0.10 补丁发布',
-        title_en: 'Claude Code v1.0.10 Patch',
-        summary_zh: '修复若干 CLI 问题。',
-        summary_en: 'Fixes minor CLI bugs.',
-        highlights_zh_json: ['修复 CLI 问题'],
-        highlights_en_json: ['Minor CLI fixes'],
+        published_at: isoAgo(3),
+        fetched_at: isoAgo(3),
+        analysisId: 900,
+        oneLiner: 'Older claude-code patch.',
+        titleZh: 'Claude Code v1.0.10 补丁发布',
+        titleEn: 'Claude Code v1.0.10 Patch',
+        summaryZh: '修复若干 CLI 问题。',
+        summaryEn: 'Fixes minor CLI bugs.',
+        highlightsZh: ['修复 CLI 问题'],
+        highlightsEn: ['Minor CLI fixes'],
         verdict: 'must_read',
         score: 88,
-        highlights_json: ['修复 CLI 问题'],
-        fit_scenarios: 'AI coding teams',
-        tags_json: ['claude-code'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-        model_name: 'gpt-4o-mini',
-        analyzed_at: '2026-12-12T08:06:00.000Z',
-        note_id: null,
-        note_is_bookmarked: false,
-        note_is_read: false,
-        note_markdown: null,
-        note_updated_at: null,
+        tags: ['claude-code'],
       },
       {
         id: 502,
@@ -250,133 +257,139 @@ describe('GET /api/digests/weekly route parity & caching', () => {
         raw_summary: 'Context harness patterns',
         metadata_json: {},
         status: 'analyzed',
-        published_at: '2026-12-13T12:00:00.000Z',
-        fetched_at: '2026-12-13T12:05:00.000Z',
-        source_name: 'Anthropic Engineering',
-        source_pack_code: 'ai_engineering',
-        analysis_id: 902,
-        one_liner: '生产级 Agent 上下文编排方法论。',
-        title_zh: '构建高效 Agent 上下文编排 Harness',
-        title_en: 'Building Effective Context Harnesses',
-        summary_zh: '总结上下文预算控制与确定性评测方法。',
-        summary_en: 'Covers context budgeting and deterministic evaluations.',
-        highlights_zh_json: ['确定性评测'],
-        highlights_en_json: ['Deterministic evals'],
+        published_at: isoAgo(2),
+        fetched_at: isoAgo(2),
+        analysisId: 902,
+        oneLiner: '生产级 Agent 上下文编排方法论。',
+        titleZh: '构建高效 Agent 上下文编排 Harness',
+        titleEn: 'Building Effective Context Harnesses',
+        summaryZh: '总结上下文预算控制与确定性评测方法。',
+        summaryEn: 'Covers context budgeting and deterministic evaluations.',
+        highlightsZh: ['确定性评测'],
+        highlightsEn: ['Deterministic evals'],
         verdict: 'must_read',
         score: 92,
-        highlights_json: ['确定性评测'],
-        fit_scenarios: 'Staff engineers',
-        tags_json: ['evals', 'harness'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-        model_name: 'gpt-4o-mini',
-        analyzed_at: '2026-12-13T12:06:00.000Z',
-        note_id: 77,
-        note_is_bookmarked: true,
-        note_is_read: true,
-        note_markdown: 'Private user takeaway',
-        note_updated_at: '2026-12-14T09:00:00.000Z',
+        tags: ['evals', 'harness'],
       },
     ];
 
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      capturedQueries.push({ sqlText, params });
-      if (sqlText.includes('total_signals')) {
-        return [{ total_signals: 412, analyzed_count: 400, must_read_count: 95 }];
-      }
-      if (sqlText.includes('GROUP BY')) {
-        return [
-          { pack_code: 'ai_agent', count: 180 },
-          { pack_code: 'ai_engineering', count: 92 },
-        ];
-      }
-      if (sqlText.includes('ORDER BY COALESCE(a.score, 0) DESC')) {
-        return candidateRows;
-      }
-      return [];
+    for (const item of items) {
+      await insertRow(db, 'items', {
+        id: item.id,
+        source_id: item.source_id,
+        canonical_url: item.canonical_url,
+        content_type: item.content_type,
+        provenance: item.provenance,
+        title: item.title,
+        author: item.author,
+        raw_summary: item.raw_summary,
+        raw_content: '',
+        metadata_json: item.metadata_json,
+        status: item.status,
+        published_at: item.published_at,
+        fetched_at: item.fetched_at,
+      });
+      await insertRow(db, 'item_analyses', {
+        id: item.analysisId,
+        item_id: item.id,
+        one_liner: item.oneLiner,
+        title_zh: item.titleZh,
+        title_en: item.titleEn,
+        summary_zh: item.summaryZh,
+        summary_en: item.summaryEn,
+        highlights_zh_json: item.highlightsZh,
+        highlights_en_json: item.highlightsEn,
+        verdict: item.verdict,
+        score: item.score,
+        highlights_json: item.highlightsZh,
+        fit_scenarios: 'AI coding teams',
+        tags_json: item.tags,
+        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+        model_name: 'gpt-4o-mini',
+        analyzed_at: item.published_at,
+      });
+    }
+    await insertRow(db, 'user_notes', {
+      user_id: 7,
+      item_id: 501,
+      is_bookmarked: 1,
+      is_read: 1,
+      note_markdown: 'Private user takeaway',
+      updated_at: nowIsoDate(now),
     });
 
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    const env = createTestEnv(db);
 
-    try {
-      // 1. Public unauthenticated GET /api/digests/weekly
-      const res = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
-        env
-      );
-      expect(res.status).toBe(200);
-      expect(res.headers.get('Cache-Control')).toBe(
-        'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200'
-      );
+    // 1. Public unauthenticated GET /api/digests/weekly
+    const res = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe(
+      'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200'
+    );
 
-      const body = (await res.json()) as WeeklyTopResponse;
-      expect(body.days).toBe(7);
-      expect(body.limit).toBe(10);
-      expect(body.pack).toBeNull();
-      expect(body.weekEnd).toBe(body.generatedAt);
-      expect(Date.parse(body.weekEnd) - Date.parse(body.weekStart)).toBe(7 * 24 * 60 * 60 * 1000);
-      expect(body.totalSignals).toBe(412);
-      expect(body.mustReadCount).toBe(95);
-      expect(body.analyzedCount).toBe(400);
-      expect(body.packBreakdown).toEqual([
-        { packCode: 'ai_agent', count: 180 },
-        { packCode: 'ai_engineering', count: 92 },
-      ]);
+    const body = (await res.json()) as WeeklyTopResponse;
+    expect(body.days).toBe(7);
+    expect(body.limit).toBe(10);
+    expect(body.pack).toBeNull();
+    expect(body.weekEnd).toBe(body.generatedAt);
+    expect(Date.parse(body.weekEnd) - Date.parse(body.weekStart)).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(body.totalSignals).toBe(3);
+    expect(body.mustReadCount).toBe(3);
+    expect(body.analyzedCount).toBe(3);
+    expect(body.packBreakdown).toEqual([
+      { packCode: 'ai_agent', count: 2 },
+      { packCode: 'ai_engineering', count: 1 },
+    ]);
 
-      // Repo deduplication collapsed 501 + 500 -> keeps 501 (score 96), plus 502 (score 92)
-      expect(body.items.map((item) => item.id)).toEqual([501, 502]);
-      expect(body.items[0].titleZh).toBe('Claude Code v1.0.12 发布：原生 Worktree 隔离与 MCP 沙箱');
-      expect(body.items[0].titleEn).toBe('Claude Code v1.0.12 Adds Native Worktree & MCP Sandbox');
-      expect(body.items[0].highlightsZh).toEqual(['原生 Worktree 隔离', 'MCP 权限审计']);
-      expect(body.items[0].highlightsEn).toEqual(['Native Worktree isolation', 'MCP permission auditing']);
+    // Repo deduplication collapsed 501 + 500 -> keeps 501 (score 96), plus 502 (score 92)
+    expect(body.items.map((item) => item.id)).toEqual([501, 502]);
+    expect(body.items[0].titleZh).toBe('Claude Code v1.0.12 发布：原生 Worktree 隔离与 MCP 沙箱');
+    expect(body.items[0].titleEn).toBe('Claude Code v1.0.12 Adds Native Worktree & MCP Sandbox');
+    expect(body.items[0].highlightsZh).toEqual(['原生 Worktree 隔离', 'MCP 权限审计']);
+    expect(body.items[0].highlightsEn).toEqual(['Native Worktree isolation', 'MCP permission auditing']);
 
-      // Unauthenticated response MUST NOT leak private notes even if row had note fields
-      expect(body.items[1].note).toEqual({
-        isBookmarked: false,
-        isRead: false,
-        noteMarkdown: null,
-        updatedAt: null,
-      });
+    // Unauthenticated response MUST NOT leak private notes even if user_notes row exists
+    expect(body.items[0].note).toEqual({
+      isBookmarked: false,
+      isRead: false,
+      noteMarkdown: null,
+      updatedAt: null,
+    });
+    expect(body.items[1].note).toEqual({
+      isBookmarked: false,
+      isRead: false,
+      noteMarkdown: null,
+      updatedAt: null,
+    });
 
-      // Verify SQL enforces skip exclusion and does not join user_notes for anonymous traffic
-      const candidateQuery = capturedQueries.find((q) =>
-        q.sqlText.includes('ORDER BY COALESCE(a.score, 0) DESC')
-      );
-      expect(candidateQuery?.sqlText).toContain("LOWER(a.verdict) <> 'skip'");
-      expect(candidateQuery?.sqlText).toContain('COALESCE(i.published_at, i.fetched_at)');
-      expect(candidateQuery?.sqlText).not.toContain('LEFT JOIN user_notes');
+    // 2. Authenticated GET /api/digests/weekly?days=99&limit=50&pack=ai_agent
+    const userJwt = await signJwt(
+      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      env.FATHOM_AUTH_JWT_SECRET!
+    );
+    const authRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/digests/weekly?days=99&limit=50&pack=ai_agent', {
+        headers: { Authorization: `Bearer ${userJwt.token}` },
+      }),
+      env
+    );
+    expect(authRes.status).toBe(200);
+    expect(authRes.headers.get('Cache-Control')).toBe('private, no-store');
 
-      // 2. Authenticated GET /api/digests/weekly?days=99&limit=50&pack=ai_agent
-      capturedQueries.length = 0;
-      const userJwt = await signJwt(
-        { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
-        env.FATHOM_AUTH_JWT_SECRET!
-      );
-      const authRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/digests/weekly?days=99&limit=50&pack=ai_agent', {
-          headers: { Authorization: `Bearer ${userJwt.token}` },
-        }),
-        env
-      );
-      expect(authRes.status).toBe(200);
-      expect(authRes.headers.get('Cache-Control')).toBe('private, no-store');
-
-      const authBody = (await authRes.json()) as WeeklyTopResponse;
-      expect(authBody.days).toBe(30);
-      expect(authBody.limit).toBe(20);
-      expect(authBody.pack).toBe('ai_agent');
-      expect(authBody.items[1].note.isBookmarked).toBe(true);
-      expect(authBody.items[1].note.noteMarkdown).toBe('Private user takeaway');
-
-      const authCandidateQuery = capturedQueries.find((q) =>
-        q.sqlText.includes('ORDER BY COALESCE(a.score, 0) DESC')
-      );
-      expect(authCandidateQuery?.sqlText).toContain('LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = $2');
-      expect(authCandidateQuery?.params).toContain(7);
-      expect(authCandidateQuery?.params).toContain('ai_agent');
-      expect(authCandidateQuery?.params).toContain(80);
-    } finally {
-      sqlSpy.mockRestore();
-    }
+    const authBody = (await authRes.json()) as WeeklyTopResponse;
+    expect(authBody.days).toBe(30);
+    expect(authBody.limit).toBe(20);
+    expect(authBody.pack).toBe('ai_agent');
+    expect(authBody.items.map((item) => item.id)).toEqual([501]);
+    expect(authBody.items[0].note.isBookmarked).toBe(true);
+    expect(authBody.items[0].note.isRead).toBe(true);
+    expect(authBody.items[0].note.noteMarkdown).toBe('Private user takeaway');
   });
 });
+
+function nowIsoDate(ms: number): string {
+  return new Date(ms).toISOString();
+}

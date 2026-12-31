@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { SqlClient } from '../src/db';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildItemOrderByClause,
   getItemDetailById,
@@ -10,47 +9,49 @@ import {
   queryItemCards,
   TRACTION_RANK_SQL,
 } from '../src/routes/items';
-import { computeTractionRank } from '../src/lib/clustering';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 
-interface MockRow extends Record<string, unknown> {
+interface SeedRow {
   id: number;
-  source_id: number;
-  source_name: string;
-  source_pack_code: string;
-  canonical_url: string;
-  content_type: string;
-  provenance: string;
+  source_id?: number;
+  source_name?: string;
+  source_pack_code?: string;
+  canonical_url?: string;
+  content_type?: string;
+  provenance?: string;
   title: string;
-  author: string;
-  raw_summary: string;
-  metadata_json: Record<string, unknown>;
-  status: string;
-  published_at: string | null;
-  fetched_at: string;
-  analysis_id: number | null;
-  one_liner: string | null;
+  author?: string;
+  raw_summary?: string;
+  raw_content?: string;
+  metadata_json?: Record<string, unknown>;
+  status?: string;
+  published_at?: string | null;
+  fetched_at?: string;
+  analysis_id?: number | null;
+  one_liner?: string | null;
   title_zh?: string | null;
   title_en?: string | null;
   summary_zh?: string | null;
   summary_en?: string | null;
   highlights_zh_json?: string | string[] | null;
   highlights_en_json?: string | string[] | null;
-  verdict: string | null;
-  score: number | null;
-  highlights_json: string[];
-  fit_scenarios: string | null;
-  tags_json: string[];
-  security_report_json: Record<string, unknown> | null;
-  model_name: string | null;
-  analyzed_at: string | null;
-  note_id: number | null;
-  note_is_bookmarked: boolean;
-  note_is_read: boolean;
-  note_markdown: string | null;
-  note_updated_at: string | null;
+  verdict?: string | null;
+  score?: number | null;
+  highlights_json?: string[];
+  fit_scenarios?: string | null;
+  tags_json?: string[];
+  security_report_json?: Record<string, unknown> | null;
+  model_name?: string | null;
+  analyzed_at?: string | null;
 }
 
-function makeRow(overrides: Partial<MockRow> & { id: number; title: string }): MockRow {
+function makeRow(overrides: Partial<SeedRow> & { id: number; title: string }): Required<SeedRow> {
+  const analysisId = overrides.analysis_id !== undefined
+    ? overrides.analysis_id
+    : overrides.score === null
+      ? null
+      : overrides.id * 10;
+  const score = overrides.score === undefined ? 50 : overrides.score;
   return {
     source_id: 1,
     source_name: 'AI Engineering Blog',
@@ -60,167 +61,93 @@ function makeRow(overrides: Partial<MockRow> & { id: number; title: string }): M
     provenance: 'engineering_blog',
     author: 'Author',
     raw_summary: 'Summary',
+    raw_content: 'Raw content',
     metadata_json: {},
     status: 'analyzed',
     published_at: '2026-04-15T10:00:00.000Z',
     fetched_at: '2026-04-15T10:05:00.000Z',
-    analysis_id: overrides.score === null ? null : overrides.id * 10,
-    one_liner: overrides.score === null ? null : `One liner for ${overrides.title}`,
-    verdict: overrides.score === null ? null : (overrides.score ?? 50) >= 80 ? 'must_read' : 'skip',
-    score: 50,
+    analysis_id: analysisId,
+    one_liner: analysisId === null ? null : `One liner for ${overrides.title}`,
+    title_zh: null,
+    title_en: null,
+    summary_zh: null,
+    summary_en: null,
+    highlights_zh_json: null,
+    highlights_en_json: null,
+    verdict: analysisId === null ? null : (score ?? 50) >= 80 ? 'must_read' : 'skip',
+    score: analysisId === null ? null : score,
     highlights_json: [],
     fit_scenarios: '',
     tags_json: [],
     security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
     model_name: 'deepseek-chat',
-    analyzed_at: '2026-04-15T10:06:00.000Z',
-    note_id: null,
-    note_is_bookmarked: false,
-    note_is_read: false,
-    note_markdown: null,
-    note_updated_at: null,
+    analyzed_at: analysisId === null ? null : '2026-04-15T10:06:00.000Z',
     ...overrides,
-  };
+  } as Required<SeedRow>;
 }
 
-function createSortingMockSql(dataset: MockRow[]): {
-  sql: SqlClient;
-  capturedQueries: string[];
-  capturedParams: unknown[][];
-} {
-  const capturedQueries: string[] = [];
-  const capturedParams: unknown[][] = [];
-
-  const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
-    // Handle lean 14-day resonance sibling lookback batch query separately
-    if (queryText.includes('ILIKE ANY($2::text[])')) {
-      const lookbackMs = Date.parse(String(params[0] ?? ''));
-      const patterns = Array.isArray(params[1]) ? (params[1] as string[]) : [];
-      const tokens = patterns.map((p) =>
-        p.replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase()
-      );
-      return dataset.filter((row) => {
-        const ts = new Date(row.published_at ?? row.fetched_at).getTime();
-        if (!Number.isNaN(lookbackMs) && ts < lookbackMs) {
-          return false;
-        }
-        const haystacks = [
-          row.canonical_url,
-          String(row.metadata_json?.repo_full_name ?? ''),
-          String(row.metadata_json?.external_url ?? ''),
-          String(row.metadata_json?.story_url ?? ''),
-          String(row.metadata_json?.arxiv_url ?? ''),
-          String(row.metadata_json?.arxivUrl ?? ''),
-          String(row.metadata_json?.arxiv_id ?? ''),
-          String(row.metadata_json?.arxivId ?? ''),
-        ].map((v) => v.toLowerCase());
-        return tokens.some((tok) => tok && haystacks.some((h) => h.includes(tok)));
+async function seedRows(db: D1Database, rows: SeedRow[]): Promise<void> {
+  const seededSources = new Set<number>();
+  for (const raw of rows) {
+    const row = raw as Required<SeedRow>;
+    const sourceId = row.source_id ?? 1;
+    if (!seededSources.has(sourceId)) {
+      seededSources.add(sourceId);
+      await insertRow(db, 'sources', {
+        id: sourceId,
+        pack_code: row.source_pack_code ?? 'ai_engineering',
+        source_type: 'rss',
+        name: row.source_name ?? 'Test Source',
+        endpoint: `https://source-${sourceId}.example/feed`,
+        config_json: {},
+        fetch_interval_min: 60,
+        enabled: 1,
+        created_at: '2026-04-01T00:00:00.000Z',
+        updated_at: '2026-04-01T00:00:00.000Z',
       });
     }
-
-    capturedQueries.push(queryText);
-    capturedParams.push(params);
-    let rows = [...dataset];
-
-    const effectiveTs = (row: MockRow) =>
-      new Date(row.published_at ?? row.fetched_at).getTime();
-    const effectiveScore = (row: MockRow) =>
-      row.analysis_id === null || row.score === null ? 0 : row.score;
-    const effectiveTraction = (row: MockRow) => computeTractionRank(row.metadata_json);
-
-    if (queryText.includes("LOWER(a.verdict) <> 'skip'")) {
-      rows = rows.filter(
-        (row) => row.analysis_id === null || row.verdict === null || row.verdict.toLowerCase() !== 'skip'
-      );
-    }
-
-    const searchMatch = queryText.match(/POSITION\(\$(\d+) IN LOWER\(COALESCE\(i\.title, ''\)\)\) > 0/);
-    if (searchMatch) {
-      const paramIdx = Number(searchMatch[1]) - 1;
-      const needle = String(params[paramIdx] ?? '').toLowerCase();
-      rows = rows.filter((row) => {
-        const haystacks = [
-          row.title,
-          row.raw_summary,
-          row.author,
-          row.canonical_url,
-          row.one_liner,
-          row.title_zh,
-          row.title_en,
-          row.summary_zh,
-          row.summary_en,
-          row.fit_scenarios,
-          JSON.stringify(row.tags_json ?? []),
-          queryText.includes('n.note_markdown') ? row.note_markdown : null,
-        ];
-        return haystacks.some((val) => typeof val === 'string' && val.toLowerCase().includes(needle));
+    await insertRow(db, 'items', {
+      id: row.id,
+      source_id: sourceId,
+      canonical_url: row.canonical_url ?? `https://example.com/item-${row.id}`,
+      content_type: row.content_type ?? 'article',
+      provenance: row.provenance ?? 'engineering_blog',
+      title: row.title,
+      author: row.author ?? 'Author',
+      raw_summary: row.raw_summary ?? 'Summary',
+      raw_content: row.raw_content ?? '',
+      metadata_json: row.metadata_json ?? {},
+      status: row.status ?? 'analyzed',
+      published_at: row.published_at ?? null,
+      fetched_at: row.fetched_at ?? '2026-04-15T10:05:00.000Z',
+    });
+    if (row.analysis_id !== null) {
+      await insertRow(db, 'item_analyses', {
+        id: row.analysis_id,
+        item_id: row.id,
+        one_liner: row.one_liner ?? `One liner for ${row.title}`,
+        title_zh: row.title_zh ?? null,
+        title_en: row.title_en ?? null,
+        summary_zh: row.summary_zh ?? null,
+        summary_en: row.summary_en ?? null,
+        highlights_zh_json: row.highlights_zh_json ?? null,
+        highlights_en_json: row.highlights_en_json ?? null,
+        verdict: row.verdict ?? 'skim',
+        score: row.score ?? 50,
+        highlights_json: row.highlights_json ?? [],
+        fit_scenarios: row.fit_scenarios ?? '',
+        tags_json: row.tags_json ?? [],
+        security_report_json: row.security_report_json ?? {},
+        model_name: row.model_name ?? 'deepseek-chat',
+        analyzed_at: row.analyzed_at ?? '2026-04-15T10:06:00.000Z',
       });
     }
-
-    const tagMatch = queryText.match(
-      /EXISTS \(SELECT 1 FROM jsonb_array_elements_text\(COALESCE\(a\.tags_json, '\[\]'::jsonb\)\) AS t WHERE LOWER\(t\) = LOWER\(\$(\d+)\)\)/
-    );
-    if (tagMatch) {
-      const paramIdx = Number(tagMatch[1]) - 1;
-      const targetTag = String(params[paramIdx]).toLowerCase();
-      rows = rows.filter(
-        (row) =>
-          row.analysis_id !== null &&
-          Array.isArray(row.tags_json) &&
-          row.tags_json.some((t) => String(t).toLowerCase() === targetTag)
-      );
-    }
-
-    const daysMatch = queryText.match(
-      /COALESCE\(i\.published_at, i\.fetched_at\) >= NOW\(\) - \(\$(\d+)::int \* INTERVAL '1 day'\)/
-    );
-    if (daysMatch) {
-      const paramIdx = Number(daysMatch[1]) - 1;
-      const days = Number(params[paramIdx]);
-      const cutoff = Date.now() - days * 86_400_000;
-      rows = rows.filter((row) => effectiveTs(row) >= cutoff);
-    }
-
-    if (
-      queryText.includes(
-        'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
-      )
-    ) {
-      rows.sort(
-        (a, b) =>
-          effectiveTs(b) - effectiveTs(a) ||
-          effectiveScore(b) - effectiveScore(a) ||
-          b.id - a.id
-      );
-    } else if (
-      queryText.includes(
-        `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
-      )
-    ) {
-      rows.sort(
-        (a, b) =>
-          effectiveScore(b) - effectiveScore(a) ||
-          effectiveTraction(b) - effectiveTraction(a) ||
-          effectiveTs(b) - effectiveTs(a) ||
-          b.id - a.id
-      );
-    } else {
-      throw new Error(`Unexpected ORDER BY clause in query:\n${queryText}`);
-    }
-
-    const limitOffsetMatch = queryText.match(/LIMIT \$(\d+)\s+OFFSET \$(\d+)/);
-    if (limitOffsetMatch) {
-      const limitVal = Number(params[Number(limitOffsetMatch[1]) - 1]);
-      const offsetVal = Number(params[Number(limitOffsetMatch[2]) - 1]);
-      rows = rows.slice(offsetVal, offsetVal + limitVal);
-    }
-
-    return rows;
-  });
-
-  const sql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-  return { sql, capturedQueries, capturedParams };
+  }
 }
+
+afterEach(() => {
+  closeAllTestD1();
+});
 
 describe('worker feed sorting (score default vs latest)', () => {
   it('normalizes sort modes and builds exact ORDER BY clauses', () => {
@@ -245,7 +172,8 @@ describe('worker feed sorting (score default vs latest)', () => {
   });
 
   it('orders default and sort=score queries by highest AI score first (90 and 80 before 20 and unanalyzed)', async () => {
-    const dataset: MockRow[] = [
+    const { db } = createTestD1({ seedSources: false });
+    await seedRows(db, [
       makeRow({
         id: 1,
         title: 'Low-score newer signal',
@@ -278,23 +206,19 @@ describe('worker feed sorting (score default vs latest)', () => {
         score: 80,
         published_at: '2026-04-15T09:00:00.000Z',
       }),
-    ];
+    ]);
 
-    const { sql, capturedQueries } = createSortingMockSql(dataset);
-
-    const defaultCards = await queryItemCards(sql, {}, null);
+    const defaultCards = await queryItemCards(db, {}, null);
     expect(defaultCards.map((c) => c.id)).toEqual([4, 5, 2, 1, 3]);
     expect(defaultCards.map((c) => c.analysis?.score ?? 0)).toEqual([90, 80, 80, 20, 0]);
-    expect(capturedQueries[0]).toContain(
-      `ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC`
-    );
 
-    const explicitScoreCards = await queryItemCards(sql, { sort: 'score' }, null);
+    const explicitScoreCards = await queryItemCards(db, { sort: 'score' }, null);
     expect(explicitScoreCards.map((c) => c.id)).toEqual([4, 5, 2, 1, 3]);
   });
 
   it('breaks tied scores cleanly by resonanceCount DESC then tractionRank DESC (stars & points*20) before publishedAt', async () => {
-    const dataset: MockRow[] = [
+    const { db } = createTestD1({ seedSources: false });
+    await seedRows(db, [
       makeRow({
         id: 701,
         title: 'gmc (27 stars, newest)',
@@ -327,21 +251,18 @@ describe('worker feed sorting (score default vs latest)', () => {
         metadata_json: { hn_points: 400 },
         published_at: '2026-12-16T06:00:00.000Z',
       }),
-    ];
+    ]);
 
-    const { sql } = createSortingMockSql(dataset);
-
-    // Clustered mode
-    const clustered = await queryItemCards(sql, { sort: 'score' }, null);
+    const clustered = await queryItemCards(db, { sort: 'score' }, null);
     expect(clustered.map((c) => c.id)).toEqual([702, 703, 704, 701]);
 
-    // Unclustered mode (pure SQL ORDER BY)
-    const unclustered = await queryItemCards(sql, { sort: 'score', cluster: false }, null);
+    const unclustered = await queryItemCards(db, { sort: 'score', cluster: false }, null);
     expect(unclustered.map((c) => c.id)).toEqual([702, 703, 704, 701]);
   });
 
   it('orders sort=latest chronologically with score and id tie-breakers', async () => {
-    const dataset: MockRow[] = [
+    const { db } = createTestD1({ seedSources: false });
+    await seedRows(db, [
       makeRow({
         id: 1,
         title: 'Low-score latest signal',
@@ -374,15 +295,10 @@ describe('worker feed sorting (score default vs latest)', () => {
         published_at: null,
         fetched_at: '2026-04-16T15:00:00.000Z',
       }),
-    ];
+    ]);
 
-    const { sql, capturedQueries } = createSortingMockSql(dataset);
-
-    const latestCards = await queryItemCards(sql, { sort: 'latest' }, null);
+    const latestCards = await queryItemCards(db, { sort: 'latest' }, null);
     expect(latestCards.map((c) => c.id)).toEqual([5, 1, 4, 3, 2]);
-    expect(capturedQueries[0]).toContain(
-      'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
-    );
   });
 });
 
@@ -400,10 +316,11 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
   });
 
   it('filters by days window and excludeSkip while preserving unanalyzed items and backward compatibility', async () => {
+    const { db } = createTestD1({ seedSources: false });
     const now = Date.now();
     const isoAgo = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
 
-    const dataset: MockRow[] = [
+    await seedRows(db, [
       makeRow({
         id: 10,
         title: 'Recent must-read',
@@ -437,61 +354,29 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
         published_at: isoAgo(10 * 24),
         fetched_at: isoAgo(10 * 24),
       }),
-    ];
+    ]);
 
-    const { sql, capturedQueries, capturedParams } = createSortingMockSql(dataset);
-
-    // 1. Default omits days and excludeSkip (full backward compatibility)
-    const allCards = await queryItemCards(sql, {}, null);
+    const allCards = await queryItemCards(db, {}, null);
     expect(allCards.map((c) => c.id)).toEqual([13, 10, 11, 12]);
-    expect(capturedQueries[0]).not.toContain('INTERVAL');
-    expect(capturedQueries[0]).not.toContain("<> 'skip'");
 
-    // 2. days=3 filters using COALESCE(published_at, fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')
-    //    With default cluster=true, fetches a bounded candidate window (min 120, max 300) from offset 0 before clustering
-    const recentCards = await queryItemCards(sql, { days: 3 }, null);
+    const recentCards = await queryItemCards(db, { days: 3 }, null);
     expect(recentCards.map((c) => c.id)).toEqual([10, 11, 12]);
-    expect(capturedQueries[1]).toContain(
-      "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')"
-    );
-    expect(capturedParams[1]).toEqual([3, 120, 0]);
 
-    // 3. Invalid/non-positive days values are ignored gracefully
-    const invalidDaysCards = await queryItemCards(sql, { days: 0 }, null);
+    const invalidDaysCards = await queryItemCards(db, { days: 0 }, null);
     expect(invalidDaysCards).toHaveLength(4);
-    expect(capturedQueries[2]).not.toContain('INTERVAL');
 
-    const negativeDaysCards = await queryItemCards(sql, { days: -7 }, null);
+    const negativeDaysCards = await queryItemCards(db, { days: -7 }, null);
     expect(negativeDaysCards).toHaveLength(4);
-    expect(capturedQueries[3]).not.toContain('INTERVAL');
 
-    // 4. excludeSkip=true excludes only verdict='skip' while keeping must_read and unanalyzed items
-    const noSkipCards = await queryItemCards(sql, { excludeSkip: true }, null);
+    const noSkipCards = await queryItemCards(db, { excludeSkip: true }, null);
     expect(noSkipCards.map((c) => c.id)).toEqual([13, 10, 12]);
-    expect(capturedQueries[4]).toContain(
-      "(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')"
-    );
 
-    // 5. Combined days=3 + excludeSkip=true + pack + sort=latest works harmoniously
     const combinedCards = await queryItemCards(
-      sql,
+      db,
       { pack: 'ai_engineering', days: 3, excludeSkip: true, sort: 'latest' },
       null
     );
     expect(combinedCards.map((c) => c.id)).toEqual([10, 12]);
-    expect(capturedQueries[5]).toContain(
-      "LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = $1"
-    );
-    expect(capturedQueries[5]).toContain(
-      "(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')"
-    );
-    expect(capturedQueries[5]).toContain(
-      "COALESCE(i.published_at, i.fetched_at) >= NOW() - ($2::int * INTERVAL '1 day')"
-    );
-    expect(capturedQueries[5]).toContain(
-      'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
-    );
-    expect(capturedParams[5]).toEqual(['ai_engineering', 3, 120, 0]);
   });
 
   it('supports exact case-insensitive tag filtering and offset/limit pagination with clamping', async () => {
@@ -508,42 +393,36 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(normalizeFeedOffset(-10)).toBe(0);
     expect(normalizeFeedOffset('25')).toBe(25);
 
-    const dataset: MockRow[] = [
+    const { db } = createTestD1({ seedSources: false });
+    await seedRows(db, [
       makeRow({ id: 301, title: 'MCP Harness 1', score: 95, tags_json: ['MCP', 'harness'] }),
       makeRow({ id: 302, title: 'MCP Server 2', score: 88, tags_json: ['mcp', 'agent'] }),
       makeRow({ id: 303, title: 'MCP Tool 3', score: 72, tags_json: ['mcp'] }),
       makeRow({ id: 304, title: 'Substring Tag Item', score: 99, tags_json: ['mcp-server', 'evals'] }),
-    ];
+    ]);
 
-    const { sql, capturedQueries, capturedParams } = createSortingMockSql(dataset);
-
-    const page1 = await queryItemCards(sql, { tag: 'Mcp', limit: 2, offset: 0 }, null);
+    const page1 = await queryItemCards(db, { tag: 'Mcp', limit: 2, offset: 0 }, null);
     expect(page1.map((c) => c.id)).toEqual([301, 302]);
-    expect(capturedQueries[0]).toContain(
-      "EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE LOWER(t) = LOWER($1))"
-    );
-    expect(capturedParams[0]).toEqual(['Mcp', 120, 0]);
 
-    const page2 = await queryItemCards(sql, { tag: 'mcp', limit: 2, offset: 2 }, null);
+    const page2 = await queryItemCards(db, { tag: 'mcp', limit: 2, offset: 2 }, null);
     expect(page2.map((c) => c.id)).toEqual([303]);
 
-    const outOfRange = await queryItemCards(sql, { tag: 'mcp', limit: 2, offset: 10 }, null);
+    const outOfRange = await queryItemCards(db, { tag: 'mcp', limit: 2, offset: 10 }, null);
     expect(outOfRange).toEqual([]);
 
-    const clamped = await queryItemCards(sql, { limit: 500, offset: -5 }, null);
+    const clamped = await queryItemCards(db, { limit: 500, offset: -5 }, null);
     expect(clamped).toHaveLength(4);
-    expect(capturedParams[3]).toEqual([300, 0]);
 
     const unclusteredClamped = await queryItemCards(
-      sql,
+      db,
       { limit: 500, offset: -5, cluster: false },
       null
     );
     expect(unclusteredClamped).toHaveLength(4);
-    expect(capturedParams[4]).toEqual([100, 0]);
   });
 
   it('maps bilingual fields onto ItemCard & ItemDetail DTOs and searches lean metadata + bilingual columns + notes without scanning raw_content', async () => {
+    const { db } = createTestD1({ seedSources: false });
     const bilingualRow = makeRow({
       id: 501,
       title: 'deer-flow: Multi-Agent Deep Research Framework',
@@ -578,52 +457,30 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
       highlights_zh_json: null,
       highlights_en_json: null,
     });
+    await seedRows(db, [bilingualRow, legacyRow]);
+    await insertRow(db, 'users', {
+      id: 7,
+      username: 'reader',
+      display_name: 'Reader',
+      role: 'USER',
+    });
 
-    const { sql, capturedQueries, capturedParams } = createSortingMockSql([bilingualRow, legacyRow]);
-
-    // 1. Bilingual search SQL includes all bilingual & metadata columns + notes, and NEVER scans TOASTed raw_content / skill_md_content
-    const cards = await queryItemCards(sql, { q: '多智能体' }, 7);
+    const cards = await queryItemCards(db, { q: '多智能体' }, 7);
     expect(cards.map((c) => c.id)).toEqual([501]);
-    expect(capturedQueries[0]).toContain('a.title_zh');
-    expect(capturedQueries[0]).toContain('a.title_en');
-    expect(capturedQueries[0]).toContain('a.summary_zh');
-    expect(capturedQueries[0]).toContain('a.summary_en');
-    expect(capturedQueries[0]).toContain('a.highlights_zh_json');
-    expect(capturedQueries[0]).toContain('a.highlights_en_json');
-    expect(capturedQueries[0]).not.toContain('i.raw_content');
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.title, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.author, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(i.canonical_url, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_zh, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.title_en, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_zh, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.summary_en, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(a.tags_json::text, ''))) > 0");
-    expect(capturedQueries[0]).toContain("POSITION($2 IN LOWER(COALESCE(n.note_markdown, ''))) > 0");
-    expect(capturedParams[0]).toEqual([7, '多智能体', 120, 0]);
 
-    // 1b. Tight search limit=5 bounds candidate query window to 30 (not 120) and matches titleEn/summaryEn/author/tags/url accurately
-    const enTitleHit = await queryItemCards(sql, { q: 'Multi-Agent Research Framework', limit: 5 }, null);
+    const enTitleHit = await queryItemCards(db, { q: 'Multi-Agent Research Framework', limit: 5 }, null);
     expect(enTitleHit.map((c) => c.id)).toEqual([501]);
-    expect(capturedParams[1]).toEqual(['multi-agent research framework', 30, 0]);
-
-    const enSummaryHit = await queryItemCards(sql, { q: 'sandboxed multi-agent', limit: 5 }, null);
+    const enSummaryHit = await queryItemCards(db, { q: 'sandboxed multi-agent', limit: 5 }, null);
     expect(enSummaryHit.map((c) => c.id)).toEqual([501]);
-
-    const authorHit = await queryItemCards(sql, { q: 'bytedance-research', limit: 5 }, null);
+    const authorHit = await queryItemCards(db, { q: 'bytedance-research', limit: 5 }, null);
     expect(authorHit.map((c) => c.id)).toEqual([501]);
-
-    const tagHit = await queryItemCards(sql, { q: 'sandbox', limit: 5 }, null);
+    const tagHit = await queryItemCards(db, { q: 'sandbox', limit: 5 }, null);
     expect(tagHit.map((c) => c.id)).toEqual([501]);
-
-    const urlHit = await queryItemCards(sql, { q: 'bytedance/deer-flow', limit: 5 }, null);
+    const urlHit = await queryItemCards(db, { q: 'bytedance/deer-flow', limit: 5 }, null);
     expect(urlHit.map((c) => c.id)).toEqual([501]);
-
-    // Stray text buried only in raw_content does NOT match
-    const rawContentOnlyMiss = await queryItemCards(sql, { q: 'quantum_banana_blob', limit: 5 }, null);
+    const rawContentOnlyMiss = await queryItemCards(db, { q: 'quantum_banana_blob', limit: 5 }, null);
     expect(rawContentOnlyMiss).toEqual([]);
 
-    // 2. Bilingual fields mapped identically on ItemCard root & analysis
     const mapped = cards.find((c) => c.id === 501)!;
     expect(mapped.titleZh).toBe('字节开源 deer-flow 多智能体深度研究框架');
     expect(mapped.titleEn).toBe('ByteDance Open-Sources deer-flow Multi-Agent Research Framework');
@@ -634,8 +491,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(mapped.analysis?.titleZh).toBe(mapped.titleZh);
     expect(mapped.analysis?.highlightsEn).toEqual(mapped.highlightsEn);
 
-    // 3. Legacy null bilingual columns map cleanly to null / []
-    const allCards = await queryItemCards(sql, {}, null);
+    const allCards = await queryItemCards(db, {}, null);
     const legacy = allCards.find((c) => c.id === 502)!;
     expect(legacy.titleZh).toBeNull();
     expect(legacy.titleEn).toBeNull();
@@ -644,12 +500,7 @@ describe('worker feed filtering (days time-window & excludeSkip)', () => {
     expect(legacy.highlightsZh).toEqual([]);
     expect(legacy.highlightsEn).toEqual([]);
 
-    // 4. ItemDetail DTO exposes identical bilingual fields
-    const detailSql = Object.assign(
-      vi.fn(async () => [{ ...bilingualRow, raw_content: 'Full markdown body' }]),
-      { query: vi.fn() }
-    ) as unknown as SqlClient;
-    const detail = await getItemDetailById(detailSql, 501, null);
+    const detail = await getItemDetailById(db, 501, null);
     expect(detail).not.toBeNull();
     expect(detail!.titleZh).toBe('字节开源 deer-flow 多智能体深度研究框架');
     expect(detail!.analysis?.summaryEn).toContain('sandboxed multi-agent deep research');

@@ -1,4 +1,5 @@
-import { asJson, toIsoOrNull, type SqlClient } from './db';
+import { d1All, d1First, fromJsonText, toIsoOrNull } from './dbD1';
+import { ITEM_PACK_CODE_SQL } from './routes/items';
 import {
   DEFAULT_PROXIMITY_DAYS,
   extractEventKey,
@@ -83,14 +84,14 @@ function normalizeNullableText(raw: unknown): string | null {
 }
 
 function parseStringArray(raw: unknown): string[] {
-  return asJson<unknown[]>(raw, [])
+  return fromJsonText<unknown[]>(raw, [])
     .filter((entry): entry is string => typeof entry === 'string')
     .map((entry) => entry.trim())
     .filter(Boolean);
 }
 
 export async function queryItemForOg(
-  sql: SqlClient,
+  db: D1Database,
   itemId: number
 ): Promise<ItemOgRecord | null> {
   const queryText = `
@@ -102,10 +103,10 @@ export async function queryItemForOg(
       i.content_type,
       i.provenance,
       i.raw_summary,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       COALESCE(i.published_at, i.fetched_at) AS published_at,
       s.name AS source_name,
-      COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent') AS pack_code,
+      ${ITEM_PACK_CODE_SQL} AS pack_code,
       a.title_zh,
       a.title_en,
       a.summary_zh,
@@ -121,17 +122,16 @@ export async function queryItemForOg(
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id = $1
+    WHERE i.id = ?
       AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
     LIMIT 1
   `;
 
-  const rows = (await sql.query(queryText, [itemId])) as Record<string, unknown>[];
-  if (!rows || rows.length === 0) {
+  const row = await d1First<Record<string, unknown>>(db, queryText, [itemId]);
+  if (!row) {
     return null;
   }
 
-  const row = rows[0];
   const verdict = normalizeNullableText(row.verdict);
   if (verdict?.toLowerCase() === 'skip') {
     return null;
@@ -143,7 +143,7 @@ export async function queryItemForOg(
       ? Math.round(Number(rawScore))
       : null;
 
-  const rawMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const rawMetadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
   const canonicalUrl = normalizeNullableText(row.canonical_url);
   const title = String(row.title ?? '');
   const rawSummary = normalizeNullableText(row.raw_summary);
@@ -179,7 +179,7 @@ export async function queryItemForOg(
 }
 
 export async function queryRelatedItemsForSeo(
-  sql: SqlClient,
+  db: D1Database,
   itemId: number,
   packCode?: string | null,
   limit = ITEM_RELATED_SSR_LIMIT
@@ -196,21 +196,21 @@ export async function queryRelatedItemsForSeo(
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> $1
+    WHERE i.id <> ?
       AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
       AND COALESCE(a.score, 0) >= ${ITEM_RELATED_MIN_SCORE}
     ORDER BY
-      CASE WHEN LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = LOWER($2) THEN 0 ELSE 1 END ASC,
+      CASE WHEN LOWER(${ITEM_PACK_CODE_SQL}) = LOWER(?) THEN 0 ELSE 1 END ASC,
       COALESCE(a.score, 0) DESC,
       COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST,
       i.id DESC
-    LIMIT $3
+    LIMIT ?
   `;
 
-  const rows = (await sql.query(queryText, [itemId, targetPack, safeLimit])) as Record<string, unknown>[];
+  const rows = await d1All<Record<string, unknown>>(db, queryText, [itemId, targetPack, safeLimit]);
   const seen = new Set<number>();
   const related: RelatedItemSeoLink[] = [];
-  for (const row of rows ?? []) {
+  for (const row of rows) {
     const id = Number(row.id);
     if (!Number.isSafeInteger(id) || id <= 0 || id === itemId || seen.has(id)) {
       continue;
@@ -236,7 +236,7 @@ export async function queryRelatedItemsForSeo(
 }
 
 export async function queryItemResonanceForSeo(
-  sql: SqlClient,
+  db: D1Database,
   item: ItemOgRecord
 ): Promise<ItemResonanceSeoInfo | null> {
   if (!item.eventKey) {
@@ -248,7 +248,7 @@ export async function queryItemResonanceForSeo(
     return null;
   }
 
-  const params: unknown[] = [item.id, likePattern];
+  const params: unknown[] = [item.id, likePattern, likePattern];
   let timeClause = '';
   if (item.publishedAt) {
     const anchorMs = Date.parse(item.publishedAt);
@@ -258,7 +258,7 @@ export async function queryItemResonanceForSeo(
         new Date(anchorMs - proximityMs).toISOString(),
         new Date(anchorMs + proximityMs).toISOString()
       );
-      timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN $3::timestamptz AND $4::timestamptz`;
+      timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?`;
     }
   }
 
@@ -267,28 +267,28 @@ export async function queryItemResonanceForSeo(
       i.id,
       i.title,
       i.canonical_url,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       s.name AS source_name,
       a.verdict
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> $1
+    WHERE i.id <> ?
       AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
       AND (
-        i.canonical_url ILIKE $2 ESCAPE '\\'
-        OR COALESCE(i.metadata_json::text, '') ILIKE $2 ESCAPE '\\'
+        LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\'
+        OR LOWER(COALESCE(i.metadata_json, '')) LIKE LOWER(?) ESCAPE '\\'
       )
       ${timeClause}
     ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
     LIMIT 20
   `;
 
-  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+  const rows = await d1All<Record<string, unknown>>(db, queryText, params);
   const matchedSiblings: Array<{ id: number; sourceName: string | null }> = [];
   const seenIds = new Set<number>();
 
-  for (const row of rows ?? []) {
+  for (const row of rows) {
     const sibId = Number(row.id);
     if (!Number.isSafeInteger(sibId) || sibId <= 0 || sibId === item.id || seenIds.has(sibId)) {
       continue;
@@ -297,7 +297,7 @@ export async function queryItemResonanceForSeo(
     if (verdict?.toLowerCase() === 'skip') {
       continue;
     }
-    const sibMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+    const sibMetadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
     const sibCanonical = normalizeNullableText(row.canonical_url) ?? '';
     const sibTitle = String(row.title ?? '');
     const sibEventKey = extractEventKey(sibCanonical, sibMetadata, sibTitle, '');
