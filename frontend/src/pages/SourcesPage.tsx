@@ -201,6 +201,16 @@ export function SourcesPage() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const health = useQuery({
+    queryKey: ['sources', 'tasks'],
+    queryFn: api.getHealth,
+    enabled: isAdmin,
+    refetchInterval: 60_000,
+  });
+  const tasks = health.data?.tasks;
+  const hourly = tasks?.find(row => row.task === 'hourly');
+  const schedule = health.data?.schedule;
+
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['sources'] });
     void queryClient.invalidateQueries({ queryKey: ['packs'] });
@@ -226,7 +236,12 @@ export function SourcesPage() {
 
   const fetchNowMutation = useMutation({
     mutationFn: () => api.fetchNow(),
+    onError: () => {
+      setLastRun(null);
+      setNotice(t('sources.fetchFailed'));
+    },
     onSuccess: (summary) => {
+      setNotice(null);
       setLastRun(summary);
       invalidateAll();
       void queryClient.invalidateQueries({ queryKey: ['items'] });
@@ -235,7 +250,12 @@ export function SourcesPage() {
 
   const fetchOneMutation = useMutation({
     mutationFn: (id: number) => api.fetchSource(id),
+    onError: () => {
+      setLastRun(null);
+      setNotice(t('sources.fetchFailed'));
+    },
     onSuccess: (summary) => {
+      setNotice(null);
       setLastRun(summary);
       invalidateAll();
       void queryClient.invalidateQueries({ queryKey: ['items'] });
@@ -466,6 +486,50 @@ export function SourcesPage() {
         </div>
       </div>
 
+      {isAdmin && (
+        <section className="space-y-2 rounded-lg border border-border px-4 py-3 text-xs">
+          {schedule && (
+            <p className="leading-relaxed text-muted-foreground">
+              {t('sources.schedule', schedule)}
+            </p>
+          )}
+          {health.isError || (!health.isPending && !tasks) ? (
+            <p role="alert" className="text-destructive">{t('sources.taskUnavailable')}</p>
+          ) : (
+            <>
+              {(['hourly', 'models'] as const).map(task => (
+                tasks && !tasks.some(row => row.task === task) && (
+                  <p key={task}>{t(`sources.task.${task}`)} · {t('sources.taskUnknown')}</p>
+                )
+              ))}
+              {tasks?.map(row => {
+                const alert = row.status !== 'ok' && row.status !== 'running';
+                if (row.status === 'ok' && row.task !== 'hourly' && row.task !== 'models') return null;
+                // 同一轮抓取已有调度结果时，只展示一次告警。
+                if (row.task === 'fetch' && alert && hourly && hourly.updatedAt >= row.updatedAt) return null;
+                return (
+                  <div
+                    key={row.task}
+                    role={alert ? 'alert' : 'status'}
+                    className={cn('flex flex-wrap items-center gap-x-3 gap-y-1', alert && 'text-destructive')}
+                  >
+                    <span className="font-medium">
+                      {t(`sources.task.${row.task}`)} · {t(`sources.state.${row.status}`)}
+                    </span>
+                    <span>{formatDateTime(row.updatedAt, locale)}</span>
+                    {alert && (
+                      <span>{row.lastSuccessAt
+                        ? t('sources.taskSuccess', { time: formatDateTime(row.lastSuccessAt, locale) })
+                        : t('sources.neverFetched')}</span>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </section>
+      )}
+
       {/* Notices */}
       {notice && (
         <div
@@ -486,16 +550,23 @@ export function SourcesPage() {
       )}
 
       {lastRun && (
-        <div className="rounded-lg border border-border bg-muted/50 p-4 text-xs">
+        <div
+          role={lastRun.errors.length ? 'alert' : 'status'}
+          className="rounded-lg border border-border bg-muted/50 p-4 text-xs"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-foreground">
-              {lastRun.alreadyRunning
-                ? t('sources.fetchAlreadyRunning')
-                : t('sources.fetchComplete', {
-                    sources: lastRun.sourcesProcessed,
-                    discovered: lastRun.itemsDiscovered,
-                    analyzed: lastRun.itemsAnalyzed,
-                  })}
+              {lastRun.status === 'error'
+                ? t('sources.fetchFailed')
+                : lastRun.errors.length
+                  ? t('sources.fetchPartial', { count: lastRun.errors.length })
+                  : lastRun.alreadyRunning
+                    ? t('sources.fetchAlreadyRunning')
+                    : t('sources.fetchComplete', {
+                        sources: lastRun.sourcesProcessed,
+                        discovered: lastRun.itemsDiscovered,
+                        analyzed: lastRun.itemsAnalyzed,
+                      })}
             </span>
             <Button
               type="button"

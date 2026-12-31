@@ -32,6 +32,7 @@ import {
   ensureModelCatalogSchema,
   formatDateOnlyUtc,
   maxIsoDate,
+  queryModelsCatalogUpdatedAt,
   seedModelCatalogIfEmpty,
 } from './modelsStore';
 
@@ -468,8 +469,8 @@ export async function fetchOpenRouterCandidates(
 
     return { candidates, error: null };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    console.warn(`[fathom-worker] OpenRouter fetch failed during daily models refresh: ${error}`);
+    const error = err instanceof Error && err.name === 'TimeoutError'
+      ? 'OpenRouter 请求超时' : 'OpenRouter 请求失败';
     return { candidates: [], error };
   }
 }
@@ -944,7 +945,7 @@ export async function synthesizeModelsWithLlm(
       rejectedCount: 0,
       llmCalled: false,
       llmModel: null,
-      error: 'FATHOM_LLM_API_KEY is not configured',
+      error: '模型分析服务未配置',
     };
   }
 
@@ -1081,10 +1082,7 @@ export async function synthesizeModelsWithLlm(
     const isTimeout = err instanceof Error && err.name === 'TimeoutError';
     const error = isTimeout
       ? `LLM request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s`
-      : err instanceof Error
-        ? err.message
-        : String(err);
-    console.warn(`[fathom-worker] Daily models LLM synthesis failed: ${error}`);
+      : '模型分析请求失败';
     return {
       entries: [],
       rejectedCount: 0,
@@ -1189,7 +1187,7 @@ async function recordRefreshRun(
   db: D1Database,
   run: {
     runDate: string;
-    status: 'ok' | 'skipped' | 'error';
+    status: ModelsRefreshRunSummary['status'];
     discoveredItems: number;
     discoveredOpenRouter: number;
     candidatesAfterDedup: number;
@@ -1251,7 +1249,7 @@ export async function runDailyModelsRefresh(
       rejectedCount: 0,
       totalCatalogModels: MODEL_CATALOG.length,
       updatedAt: MODEL_CATALOG_UPDATED_AT,
-      errors: ['D1 binding DB is not configured'],
+      errors: ['模型目录存储不可用'],
     };
   }
 
@@ -1259,9 +1257,8 @@ export async function runDailyModelsRefresh(
   try {
     db = options?.dbOverride ?? getD1(env as WorkerEnv);
     await ensureModelCatalogSchema(db);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn('[fathom-worker] Failed to initialize model catalog schema:', err);
+  } catch {
+    const message = '模型目录初始化失败';
     return {
       runDate,
       status: 'error',
@@ -1284,9 +1281,8 @@ export async function runDailyModelsRefresh(
   let seededCount = 0;
   try {
     seededCount = await seedModelCatalogIfEmpty(db);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    errors.push(message);
+  } catch {
+    errors.push('模型目录初始化数据写入失败');
   }
 
   let existingEntries: ExistingCatalogIdentity[] = [];
@@ -1304,9 +1300,8 @@ export async function runDailyModelsRefresh(
           : null,
       source: String(row.source ?? 'curated').trim(),
     }));
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    errors.push(message);
+  } catch {
+    errors.push('模型目录读取失败');
   }
 
   if (existingEntries.length === 0) {
@@ -1318,15 +1313,14 @@ export async function runDailyModelsRefresh(
     }));
   }
 
-  const [itemCandidates, openRouterRes] = await Promise.all([
-    queryModelCandidateItems(db, nowMs).catch((err) => {
-      const message = err instanceof Error ? err.message : String(err);
-      errors.push(`items scan failed: ${message}`);
-      return [] as ModelDiscoveryCandidate[];
-    }),
+  const catalogFailed = errors.length > 0;
+  const [items, openRouterRes] = await Promise.all([
+    queryModelCandidateItems(db, nowMs).catch(() => null),
     fetchOpenRouterCandidates(nowMs),
   ]);
 
+  const itemCandidates = items ?? [];
+  if (items === null) errors.push('站内模型候选查询失败');
   if (openRouterRes.error) {
     errors.push(openRouterRes.error);
   }
@@ -1339,7 +1333,7 @@ export async function runDailyModelsRefresh(
 
   const synthesis = await synthesizeModelsWithLlm(
     env,
-    dedupedCandidates,
+    catalogFailed ? [] : dedupedCandidates,
     existingEntries,
     nowMs,
     llmTimeoutMs
@@ -1364,47 +1358,45 @@ export async function runDailyModelsRefresh(
         insertedCount++;
         existingSlugs.add(entry.model.slug);
       }
-    } catch (err) {
+    } catch {
       upsertFailed = true;
-      const message = err instanceof Error ? err.message : String(err);
-      errors.push(`upsert ${entry.model.slug} failed: ${message}`);
+      errors.push(`模型 ${entry.model.slug} 写入失败`);
     }
   }
 
-  const status: 'ok' | 'skipped' | 'error' =
-    upsertFailed
-      ? 'error'
-      : dedupedCandidates.length === 0
-        ? 'ok'
-        : !synthesis.llmCalled && synthesis.error?.includes('FATHOM_LLM_API_KEY')
-          ? 'skipped'
-          : synthesis.error
-            ? 'error'
-            : 'ok';
+  // 双源正常但无新条目也算成功。部分发现不推进模型库使用的成功日期和缓存版本。
+  let status: ModelsRefreshRunSummary['status'] = 'ok';
+  if (catalogFailed || upsertFailed || (items === null && openRouterRes.error)) {
+    status = 'error';
+  } else if (synthesis.error) {
+    status = synthesis.llmCalled ? 'error' : 'skipped';
+  } else if (items === null || openRouterRes.error) {
+    status = 'partial';
+    errors.unshift('模型发现部分失败');
+  }
 
-  const errorMessage = errors.length > 0 ? errors.join('; ').slice(0, 1000) : null;
+  try {
+    await recordRefreshRun(db, {
+      runDate,
+      status,
+      discoveredItems: itemCandidates.length,
+      discoveredOpenRouter: openRouterRes.candidates.length,
+      candidatesAfterDedup: dedupedCandidates.length,
+      insertedCount,
+      updatedCount,
+      rejectedCount: synthesis.rejectedCount,
+      llmCalled: synthesis.llmCalled,
+      llmModel: synthesis.llmModel,
+      errorMessage: errors.join('；') || null,
+    });
+  } catch {
+    status = 'error';
+    errors.push('模型刷新状态写入失败');
+  }
 
-  await recordRefreshRun(db, {
-    runDate,
-    status,
-    discoveredItems: itemCandidates.length,
-    discoveredOpenRouter: openRouterRes.candidates.length,
-    candidatesAfterDedup: dedupedCandidates.length,
-    insertedCount,
-    updatedCount,
-    rejectedCount: synthesis.rejectedCount,
-    llmCalled: synthesis.llmCalled,
-    llmModel: synthesis.llmModel,
-    errorMessage,
-  }).catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[fathom-worker] Failed to record model_catalog_refresh_runs row: ${message}`);
-  });
-
-  const updatedAt =
-    status === 'ok'
-      ? maxIsoDate([runDate, MODEL_CATALOG_UPDATED_AT], MODEL_CATALOG_UPDATED_AT)
-      : MODEL_CATALOG_UPDATED_AT;
+  const updatedAt = status === 'ok'
+    ? maxIsoDate([runDate, MODEL_CATALOG_UPDATED_AT], MODEL_CATALOG_UPDATED_AT)
+    : await queryModelsCatalogUpdatedAt(db).catch(() => MODEL_CATALOG_UPDATED_AT);
 
   return {
     runDate,
@@ -1420,7 +1412,7 @@ export async function runDailyModelsRefresh(
     rejectedCount: synthesis.rejectedCount,
     totalCatalogModels: existingSlugs.size,
     updatedAt,
-    errorMessage,
+    errorMessage: errors.join('；') || null,
     errors,
   };
 }

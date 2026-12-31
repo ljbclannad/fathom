@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runFetchCycle, SubrequestBudget } from '../src/collectors/pipeline';
+import { d1All, d1First } from '../src/dbD1';
+import worker, { DAILY_MODELS_REFRESH_CRON, MAIN_FETCH_CRON } from '../src/index';
+import { runDailyModelsRefresh } from '../src/lib/modelsRefresh';
+import { healthRoutes } from '../src/routes/health';
+import type { WorkerEnv } from '../src/types';
+import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
+
+const ASSETS = { fetch: vi.fn() } as unknown as Fetcher;
+const HOUR = 3_600_000;
+const NOW = Date.parse('2027-01-01T05:00:00Z');
+const url = 'https://example.test/article';
+const page = '<a href="/article">测试文章标题</a>';
+
+async function seed(db: D1Database, id = 1, interval = 60) {
+  await insertRow(db, 'sources', {
+    id, pack_code: 'ai_agent', source_type: 'web_index', name: '测试源' + id,
+    endpoint: 'https://example.test/' + id, fetch_interval_min: interval,
+  });
+}
+
+async function scheduled(env: WorkerEnv, cron = MAIN_FETCH_CRON) {
+  const tasks: Promise<unknown>[] = [];
+  await worker.scheduled(
+    { cron, scheduledTime: Date.now() } as ScheduledController, env,
+    { waitUntil: (task: Promise<unknown>) => tasks.push(task) } as unknown as ExecutionContext
+  );
+  await Promise.all(tasks);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(page));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  closeAllTestD1();
+});
+
+describe('跨轮抓取和分析预算', () => {
+  it('十源各三条，首轮六源，五轮处理完已从上游消失的三十条', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    for (let id = 1; id <= 10; id++) await seed(db, id);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const links = [1, 2, 3].map(n => `<a href="${input}/${n}">测试文章标题</a>`);
+      return new Response(Date.now() === NOW ? links.join('') : '<main></main>');
+    });
+    for (let tick = 0; tick < 5; tick++) {
+      vi.setSystemTime(NOW + tick * HOUR);
+      const budget = new SubrequestBudget(36, 1);
+      const summary = await runFetchCycle({ ASSETS, DB: db }, { budget });
+      expect(summary.itemsAnalyzed).toBe(6);
+      const live = await healthRoutes.request('/?live=1', {}, { ASSETS, DB: db });
+      expect(await live.json()).toMatchObject({
+        schedule: { batchSize: 10, maxNewItems: 6, queued: 30 - (tick + 1) * 6 },
+      });
+      expect(budget.consumed).toBeLessThanOrEqual(36);
+      const rows = await d1All<{ source_id: number }>(db, 'SELECT source_id FROM items ORDER BY id');
+      expect(new Set(rows.slice(-6).map(row => row.source_id)).size).toBe(6);
+      expect(new Set(rows.map(row => row.source_id)).size).toBe(Math.min(10, (tick + 1) * 6));
+    }
+    expect(await d1First(db, 'SELECT COUNT(*) AS n FROM item_analyses')).toEqual({ n: 30 });
+  });
+
+  it('短 RSS 和模型调用共用额度，先保证六个源的分析再补全文本', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    for (let id = 1; id <= 10; id++) {
+      await insertRow(db, 'sources', {
+        id, pack_code: 'ai_agent', source_type: 'rss', name: '订阅源' + id,
+        endpoint: 'https://example.test/rss/' + id,
+      });
+    }
+    let llmCalls = 0;
+    vi.mocked(fetch).mockImplementation(async input => {
+      const endpoint = String(input);
+      if (endpoint.includes('/chat/completions')) {
+        llmCalls++;
+        return Response.json({ choices: [{ message: { content: '{}' } }] });
+      }
+      if (!endpoint.includes('/rss/')) return new Response('<main/>');
+      const id = endpoint.split('/').pop();
+      const posts = [1, 2, 3].map(n =>
+        `<item><title>短文标题</title><link>https://example.test/${id}/${n}</link></item>`
+      );
+      return new Response(`<rss version="2.0"><channel>${posts.join('')}</channel></rss>`);
+    });
+    const budget = new SubrequestBudget(36, 2);
+    const env = { ASSETS, DB: db, FATHOM_LLM_API_KEY: 'mock', FATHOM_LLM_BASE_URL: 'https://llm.test' };
+    const summary = await runFetchCycle(env, { budget });
+    expect(summary.itemsAnalyzed).toBe(6);
+    expect(await d1First(db, 'SELECT COUNT(DISTINCT source_id) AS n FROM items')).toEqual({ n: 6 });
+    expect(llmCalls).toBe(6);
+    expect(budget.consumed).toBeLessThanOrEqual(36);
+    expect(vi.mocked(fetch).mock.calls.length).toBeLessThanOrEqual(18);
+  });
+
+  it('不提前抓取，失败不覆盖上次成功，空结果能消除错误', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db, 1, 120);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('<main/>'))
+      .mockRejectedValueOnce(new DOMException('私密地址', 'TimeoutError'))
+      .mockResolvedValueOnce(new Response('<main/>'));
+    expect((await runFetchCycle({ ASSETS, DB: db })).errors).toEqual([]);
+    vi.setSystemTime(NOW + HOUR);
+    expect((await runFetchCycle({ ASSETS, DB: db })).sourcesProcessed).toBe(0);
+    vi.setSystemTime(NOW + 2 * HOUR);
+    expect((await runFetchCycle({ ASSETS, DB: db })).errors).toHaveLength(1);
+    expect(await d1First(db, 'SELECT last_error, last_fetched_at FROM sources')).toEqual({
+      last_error: expect.stringMatching(/超时/), last_fetched_at: new Date(NOW).toISOString(),
+    });
+    vi.setSystemTime(NOW + 4 * HOUR);
+    expect((await runFetchCycle({ ASSETS, DB: db })).errors).toEqual([]);
+    expect(await d1First(db, 'SELECT last_error FROM sources')).toEqual({ last_error: null });
+  });
+
+  it('并发只抓取和处理一次，跨源相同网址只入库一次', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db);
+    await seed(db, 2);
+    const results = await Promise.all([runFetchCycle({ ASSETS, DB: db }), runFetchCycle({ ASSETS, DB: db })]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(results.filter(r => r.alreadyRunning)).toHaveLength(1);
+    expect(await d1First(db, 'SELECT COUNT(*) AS n FROM item_analyses')).toEqual({ n: 1 });
+  });
+
+  it('写分析失败后不受网址去重阻挡，退避后并发只重试一次并共享上限', async () => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    await seed(db);
+    adapter.rawDb.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON item_analyses
+      WHEN NEW.item_id = 1 AND (SELECT COUNT(*) FROM sources) = 1
+      BEGIN SELECT RAISE(ABORT, '私密数据库信息'); END;`);
+    const env = { ASSETS, DB: db, FATHOM_CRON_MAX_NEW_ITEMS: '1' };
+    const first = await runFetchCycle(env);
+    expect(first.itemsAnalyzed).toBe(0);
+    expect(await d1First(db, 'SELECT status FROM items')).toEqual({ status: 'failed' });
+    await seed(db, 2);
+    vi.mocked(fetch).mockImplementation(async () => new Response(page + '<a href="/new">全新文章标题</a>'));
+    vi.setSystemTime(NOW + HOUR);
+    const results = await Promise.all([runFetchCycle(env), runFetchCycle(env)]);
+    expect(await d1First(db, 'SELECT status FROM items WHERE id = 1')).toEqual({ status: 'analyzed' });
+    expect(results.reduce((sum, r) => sum + r.itemsAnalyzed, 0)).toBe(1);
+    expect(first.errors).toHaveLength(1);
+    expect(JSON.stringify(first)).not.toContain('私密');
+  });
+
+  it('重试最多两次，按一小时、两小时退避，预算不足时不占用机会', async () => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    await seed(db, 1, 1440);
+    adapter.rawDb.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON item_analyses
+      BEGIN SELECT RAISE(ABORT, '写入失败'); END;`);
+    const env = { ASSETS, DB: db, FATHOM_LLM_API_KEY: 'mock', FATHOM_LLM_BASE_URL: 'https://llm.test' };
+    vi.mocked(fetch).mockImplementation(async input => String(input).includes('/chat/completions')
+      ? Response.json({ choices: [{ message: { content: '{}' } }] }) : new Response(page));
+    expect((await runFetchCycle(env)).status).toBe('error');
+    vi.setSystemTime(NOW + HOUR);
+    const budget = new SubrequestBudget(6);
+    expect((await runFetchCycle(env, { budget })).retries).toBe(0);
+    expect(budget.consumed).toBeLessThanOrEqual(6);
+    for (const [hour, retries] of [[1, 1], [2, 0], [3, 1], [6, 0]]) {
+      vi.setSystemTime(NOW + hour * HOUR);
+      expect((await runFetchCycle(env)).retries).toBe(retries);
+    }
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(await d1First(db, 'SELECT attempts FROM analysis_retries')).toEqual({ attempts: 2 });
+  });
+
+  it('信源超过批次时，失败和新源均轮转，额度耗尽不推进未请求的源', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    for (let id = 1; id <= 5; id++) await seed(db, id);
+    vi.mocked(fetch).mockImplementation(async input =>
+      new Response('<main/>', { status: String(input).endsWith('/1') ? 503 : 200 }));
+    const env = { ASSETS, DB: db };
+    expect((await runFetchCycle(env, { subrequestLimit: 6 })).sourcesProcessed).toBe(2);
+    expect(await d1All(db, 'SELECT source_id FROM source_attempts ORDER BY source_id'))
+      .toEqual([{ source_id: 1 }, { source_id: 2 }]);
+    for (let tick = 1; tick <= 2; tick++) {
+      vi.setSystemTime(NOW + tick * HOUR);
+      await runFetchCycle(env, { batchSize: 2 });
+    }
+    expect(vi.mocked(fetch).mock.calls.map(([input]) => String(input).slice(-1)))
+      .toEqual(['1', '2', '3', '4', '5', '1']);
+  });
+
+  it('候选批次写入失败时不清空旧错误或推进时间，重跑后恢复', async () => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    await seed(db);
+    adapter.rawDb.exec(`UPDATE sources SET last_error='抓取超时';
+      CREATE TRIGGER fail_enqueue BEFORE INSERT ON fetch_candidates
+      WHEN (SELECT COUNT(*) FROM sources) = 1
+      BEGIN SELECT RAISE(ABORT, '写入失败'); END;`);
+    const env = { ASSETS, DB: db };
+    await expect(runFetchCycle(env)).rejects.toThrow('写入失败');
+    expect(await d1First(db, 'SELECT last_error, last_fetched_at FROM sources'))
+      .toEqual({ last_error: '抓取超时', last_fetched_at: null });
+    expect(await d1First(db, 'SELECT status, lease_until FROM task_status'))
+      .toEqual({ status: 'error', lease_until: null });
+    await seed(db, 2);
+    expect((await runFetchCycle(env)).itemsAnalyzed).toBe(1);
+  });
+
+  it('模型超时使用已有规则评分时，保留分析并报告降级', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(page))
+      .mockRejectedValueOnce(new DOMException('私密信息', 'TimeoutError'));
+    const env = { ASSETS, DB: db, FATHOM_LLM_API_KEY: 'mock', FATHOM_LLM_BASE_URL: 'https://llm.test' };
+    const summary = await runFetchCycle(env);
+    expect(summary).toMatchObject({ status: 'partial', itemsAnalyzed: 1 });
+    expect(summary.errors).toHaveLength(1);
+    expect(JSON.stringify(summary)).not.toContain('私密');
+  });
+
+  it('仅恢复近期滞留记录，跳过新鲜、历史、已分析及禁用源记录', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db);
+    await seed(db, 2);
+    await db.prepare('UPDATE sources SET enabled = 0 WHERE id = 2').run();
+    for (const [id, age] of [2, 0, 100, 4, 3].entries()) {
+      await insertRow(db, 'items', {
+        id: id + 1, source_id: id === 3 ? 2 : 1, canonical_url: url + id, title: '待分析',
+        fetched_at: new Date(NOW - age * HOUR), status: 'pending',
+      });
+    }
+    await insertRow(db, 'item_analyses', { item_id: 5, one_liner: '保留原分析' });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('<main/>'));
+    await runFetchCycle({ ASSETS, DB: db });
+    expect(await d1All(db, 'SELECT item_id FROM item_analyses ORDER BY item_id'))
+      .toEqual([{ item_id: 1 }, { item_id: 5 }]);
+  });
+});
+
+describe('调度告警', () => {
+  it('租约生效期间显示运行中，超时告警，下一轮可以接管', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const env = { ASSETS, DB: db };
+    await insertRow(db, 'task_status', {
+      task: 'fetch', status: 'running', updated_at: new Date(NOW), lease_until: new Date(NOW + 60_000),
+    });
+    const active = await healthRoutes.request('/?live=1', {}, env);
+    expect(await active.json()).toMatchObject({ pipelineRunning: true });
+    expect(active.headers.get('Cache-Control')).toBe('no-store');
+    vi.setSystemTime(NOW + HOUR);
+    const stale = await healthRoutes.request('/?live=1', {}, env);
+    expect(await stale.json()).toMatchObject({
+      status: 'DEGRADED', pipelineRunning: false, tasks: [{ status: 'stale' }],
+    });
+    expect((await runFetchCycle(env)).alreadyRunning).toBe(false);
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json())
+      .toMatchObject({ status: 'UP', pipelineRunning: false });
+  });
+
+  it('部分失败保留最近成功时间，恢复后解除告警，调度停止后提示过期', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const env = { ASSETS, DB: db };
+    for (const id of [1, 2]) await seed(db, id);
+    vi.mocked(fetch).mockImplementation(async () => new Response('<main/>'));
+    await scheduled(env);
+    vi.setSystemTime(NOW + HOUR);
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('内部信息'));
+    await scheduled(env);
+    expect(await d1First(db, "SELECT status, last_success_at, failures FROM task_status WHERE task='hourly'"))
+      .toEqual({ status: 'partial', last_success_at: new Date(NOW).toISOString(), failures: 1 });
+    vi.setSystemTime(NOW + 2 * HOUR);
+    await scheduled(env);
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({ status: 'UP' });
+    vi.setSystemTime(NOW + 5 * HOUR);
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({
+      status: 'DEGRADED', tasks: expect.arrayContaining([expect.objectContaining({ task: 'hourly', status: 'stale' })]),
+    });
+  });
+
+  it('网页索引 HTTP 错误可发现，调度拒绝全失败，健康状态不泄露上游详情', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('私密响应', { status: 503 }));
+    await expect(scheduled({ ASSETS, DB: db })).rejects.toThrow();
+    const result = await healthRoutes.request('/?live=1', {}, { ASSETS, DB: db });
+    const body = await result.text();
+    expect(body).toContain('DEGRADED');
+    expect(body).not.toContain('私密');
+    expect(await d1First(db, 'SELECT last_fetched_at, last_error FROM sources')).toEqual({
+      last_fetched_at: null, last_error: expect.stringContaining('503'),
+    });
+  });
+
+  it('D1 故障不可当成任务成功或空闲', async () => {
+    const env = { ASSETS, DB: createFailingD1('内部数据库故障') };
+    await expect(scheduled(env)).rejects.toThrow();
+    const health = await healthRoutes.request('/?live=1', {}, env);
+    expect(await health.json()).toMatchObject({ status: 'DEGRADED', pipelineRunning: null });
+  });
+
+  it('模型发现单源失败保留成功时间，双源正常为空才更新', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'model_catalog_refresh_runs', { run_date: '2026-12-31', status: 'ok' });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('私密响应', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ data: [] }));
+    const env = { ASSETS, DB: db };
+    expect(await runDailyModelsRefresh(env)).toMatchObject({
+      status: 'partial', updatedAt: '2026-12-31', llmCalled: false,
+    });
+    expect(await runDailyModelsRefresh(env)).toMatchObject({
+      status: 'ok', updatedAt: '2027-01-01', llmCalled: false,
+    });
+  });
+
+  it('模型刷新记录写失败时返回脱敏错误，不宣告成功', async () => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    await insertRow(db, 'model_catalog_refresh_runs', { run_date: '2026-12-31', status: 'ok' });
+    adapter.rawDb.exec(`CREATE TRIGGER fail_log BEFORE INSERT ON model_catalog_refresh_runs
+      BEGIN SELECT RAISE(ABORT, '私密信息'); END;`);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ data: [] }));
+    const summary = await runDailyModelsRefresh({ ASSETS, DB: db });
+    expect(summary).toMatchObject({ status: 'error', updatedAt: '2026-12-31' });
+    expect(JSON.stringify(summary)).not.toContain('私密');
+  });
+
+  it('模型发现双源失败不更新目录时间，只保留上次成功日期', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'model_catalog_refresh_runs', { run_date: '2026-12-31', status: 'ok' });
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      if (sql.includes('FROM items i')) throw new Error('私密数据库信息');
+      return prepare(sql);
+    });
+    vi.mocked(fetch).mockRejectedValue(new DOMException('私密地址', 'TimeoutError'));
+    const result = await runDailyModelsRefresh({ ASSETS, DB: db });
+    expect(result.status).toBe('error');
+    expect(result.updatedAt).toBe('2026-12-31');
+    expect(JSON.stringify(result)).not.toContain('私密');
+    await expect(scheduled({ ASSETS, DB: db }, DAILY_MODELS_REFRESH_CRON)).rejects.toThrow();
+    expect(await d1First(db, "SELECT COUNT(*) AS n FROM model_catalog_refresh_runs WHERE status='ok'")).toEqual({ n: 1 });
+  });
+});

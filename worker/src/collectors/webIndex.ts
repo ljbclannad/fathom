@@ -268,7 +268,7 @@ export function parseWebIndexHtml(
 export async function collectWebIndex(source: SourceItem): Promise<CollectedSignal[]> {
   const endpoint = source.endpoint?.trim() ?? '';
   if (!endpoint) {
-    return [];
+    throw new Error('网页索引地址为空');
   }
 
   const cfg = source.configJson ?? {};
@@ -282,30 +282,25 @@ export async function collectWebIndex(source: SourceItem): Promise<CollectedSign
   const includePrefixes = parsePrefixList(cfg.linkPrefixes, cfg.linkPrefix);
   const excludePrefixes = parsePrefixList(cfg.excludePrefixes, cfg.excludePrefix);
 
-  try {
-    const response = await fetch(endpoint, {
-      headers: {
-        'User-Agent': 'FathomRadar/0.2 (+https://radar.manbangbang.com)',
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-      },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) {
-      return [];
-    }
-    const html = await response.text();
-    return parseWebIndexHtml(
-      html,
-      endpoint,
-      defaultAuthor,
-      defaultContentType,
-      provenance,
-      maxItems,
-      includePrefixes,
-      excludePrefixes
-    );
-  } catch {
-    // Gracefully handle network/timeout errors on index pages without crashing the pipeline
-    return [];
+  const response = await fetch(endpoint, {
+    headers: {
+      'User-Agent': 'FathomRadar/0.2 (+https://radar.manbangbang.com)',
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
   }
+  const html = await response.text();
+  return parseWebIndexHtml(
+    html,
+    endpoint,
+    defaultAuthor,
+    defaultContentType,
+    provenance,
+    maxItems,
+    includePrefixes,
+    excludePrefixes
+  );
 }

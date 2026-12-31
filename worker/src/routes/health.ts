@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
-import { d1First, getD1 } from '../dbD1';
+import { resolveCronBatchSize, resolveCronMaxNewItems } from '../collectors/pipeline';
+import { d1All, d1First, getD1 } from '../dbD1';
 import {
   formatCacheControl,
   HEALTH_CACHE_POLICY,
   isTruthyQueryFlag,
 } from '../lib/edgeCache';
-import type { AppEnv, HealthStatus } from '../types';
+import type { AppEnv, HealthStatus, TaskStatus } from '../types';
 
 export const healthRoutes = new Hono<AppEnv>();
 
@@ -26,7 +27,7 @@ healthRoutes.get('/', async (c) => {
       schemaVersion: null,
       llmMode,
       storageBackend: 'cloudflare-workers-d1',
-      pipelineRunning: false,
+      pipelineRunning: null,
       virtualThread: false,
       timestamp: new Date().toISOString(),
     };
@@ -37,44 +38,58 @@ healthRoutes.get('/', async (c) => {
 
   let dbUp = false;
   let schemaVersion: string | null = null;
+  let tasks: TaskStatus[] | undefined;
+  let schedule: HealthStatus['schedule'];
+  let pipelineRunning: boolean | null = null;
   try {
     const db = getD1(c.env);
-    const row = await d1First<{ ok?: unknown }>(db, 'SELECT 1 AS ok');
-    dbUp = Boolean(row) && Number(row?.ok) === 1;
-    if (dbUp) {
-      try {
-        const schemaRow = await d1First<{ count?: unknown }>(
-          db,
-          `SELECT COUNT(*) AS count
-           FROM sqlite_master
-           WHERE type = 'table'
-             AND name NOT LIKE 'sqlite_%'
-             AND name <> 'd1_migrations'`
-        );
-        const tableCount = Number(schemaRow?.count ?? 0);
-        if (Number.isFinite(tableCount) && tableCount > 0) {
-          schemaVersion = String(tableCount);
-        }
-      } catch {
-        schemaVersion = null;
-      }
-    }
+    // 保留旧字段的业务表计数语义，不用表数推断实际迁移版本。
+    const schema = await d1First<{ count: number }>(db,
+      `SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'
+       AND name NOT LIKE 'sqlite_%' AND name <> 'd1_migrations'`);
+    dbUp = !!schema;
+    if (schema?.count) schemaVersion = String(schema.count);
+    const now = Date.now();
+    const rows = await d1All<TaskStatus & { queued: number }>(db,
+      `SELECT task, CASE
+          WHEN status = 'running' AND lease_until <= ? THEN 'stale'
+          WHEN task = 'hourly' AND updated_at < ? THEN 'stale'
+          WHEN task IN ('models', 'cleanup') AND updated_at < ? THEN 'stale'
+          ELSE status END AS status,
+        updated_at AS updatedAt, last_success_at AS lastSuccessAt, failures,
+        (SELECT COUNT(*) FROM fetch_candidates q JOIN sources s ON s.id = q.source_id
+         WHERE s.enabled = 1) AS queued
+       FROM task_status ORDER BY task`,
+      [new Date(now).toISOString(), new Date(now - 2 * 3_600_000).toISOString(),
+        new Date(now - 26 * 3_600_000).toISOString()]);
+    tasks = rows.map(({ queued, ...task }) => task);
+    schedule = {
+      batchSize: resolveCronBatchSize(c.env),
+      maxNewItems: resolveCronMaxNewItems(c.env),
+      queued: rows[0]?.queued ?? 0,
+    };
+    pipelineRunning = tasks.some(t => t.task === 'fetch' && t.status === 'running');
   } catch {
-    dbUp = false;
+    // 未应用任务迁移或数据库不可用时，未知状态不能视作空闲。
   }
+  const degraded = !dbUp || !tasks || tasks.some(t =>
+    t.status === 'error' || t.status === 'partial' || t.status === 'stale'
+  );
 
   const status: HealthStatus = {
-    status: dbUp ? 'UP' : 'DEGRADED',
+    status: degraded ? 'DEGRADED' : 'UP',
     database: dbUp ? 'connected' : 'unreachable',
     schemaVersion,
     llmMode,
     storageBackend: 'cloudflare-workers-d1',
-    pipelineRunning: false,
+    pipelineRunning,
+    tasks,
+    schedule,
     virtualThread: false,
     timestamp: new Date().toISOString(),
   };
 
-  if (!dbUp) {
+  if (degraded || pipelineRunning) {
     c.header('X-Fathom-Skip-Cache', '1');
     c.header('Cache-Control', 'no-store');
     if (forceLive) {

@@ -30,6 +30,7 @@ export function createTestD1(options: CreateTestD1Options = {}): TestD1Context {
     if (options.seedSources !== false) {
       adapter.rawDb.exec(TEST_SEED_SQL);
     }
+    adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0004_feed_tasks.sql'), 'utf8'));
   }
   const close = () => {
     const index = openAdapters.indexOf(adapter);

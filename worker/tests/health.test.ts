@@ -46,8 +46,6 @@ function createCountingD1(db: D1Database): { db: D1Database; getCount: () => num
   return { db: wrapped, getCount: () => count };
 }
 
-const EXPECTED_SCHEMA_VERSION = '10';
-
 describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED non-caching', () => {
   const originalCachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
 
@@ -68,7 +66,13 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
       value: { default: mockCache.cache },
     });
 
-    const { db } = createTestD1();
+    const { db, adapter } = createTestD1();
+    const tables = adapter.rawDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ).all();
+    const businessTables = tables.filter(({ name }) =>
+      !String(name).startsWith('sqlite_') && name !== 'd1_migrations'
+    );
     const counting = createCountingD1(db);
     const env = createTestEnv({ DB: counting.db });
 
@@ -85,7 +89,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(body1).toMatchObject({
       status: 'UP',
       database: 'connected',
-      schemaVersion: EXPECTED_SCHEMA_VERSION,
+      schemaVersion: String(businessTables.length),
       llmMode: 'deepseek-chat',
       storageBackend: 'cloudflare-workers-d1',
       pipelineRunning: false,
@@ -93,7 +97,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     });
     expect(typeof body1.timestamp).toBe('string');
     expect(Number.isNaN(Date.parse(body1.timestamp))).toBe(false);
-    expect(counting.getCount()).toBe(2); // SELECT 1 + schema count
+    expect(counting.getCount()).toBe(2); // 业务表计数与任务状态
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
     // 2nd request hits edge cache with zero additional D1 queries
@@ -132,7 +136,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
       schemaVersion: null,
       llmMode: 'deepseek-chat',
       storageBackend: 'cloudflare-workers-d1',
-      pipelineRunning: false,
+      pipelineRunning: null,
       virtualThread: false,
     });
 
@@ -251,7 +255,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
       schemaVersion: null,
       llmMode: 'heuristic-fallback',
       storageBackend: 'cloudflare-workers-d1',
-      pipelineRunning: false,
+      pipelineRunning: null,
       virtualThread: false,
     });
     expect(typeof body.timestamp).toBe('string');

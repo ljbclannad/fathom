@@ -99,7 +99,7 @@ afterEach(() => {
 });
 
 describe('Cron source rotation, batch SQL deduplication, and subrequest budget', () => {
-  it('advances last_fetched_at UP FRONT before any external fetches, even if source #1 throws', async () => {
+  it('只在抓取成功后更新成功时间，失败信源保留上次成功时间并参与轮转', async () => {
     const { adapter, db } = createTestD1({ seedSources: false });
     await seedSource(db, makeSourceRow({
       id: 10,
@@ -149,10 +149,10 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       expect(summary.errors).toHaveLength(1);
       expect(summary.errors[0]).toContain('Failing GitHub Source');
 
-      // 第一次外部 fetch 发生时，两个 source 的轮转时间戳都已提前更新。
+      // 开始请求时，两个源都还没有成功。
       expect(claimedAtFetch).toHaveLength(2);
       for (const row of claimedAtFetch) {
-        expect(row.lastFetchedAt).not.toBe('2026-12-14T12:00:01.000Z');
+        expect(row.lastFetchedAt).toBe('2026-12-14T12:00:01.000Z');
         expect(row.lastFetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       }
 
@@ -162,7 +162,13 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       const source20 = adapter.rawDb
         .prepare('SELECT last_error FROM sources WHERE id = 20')
         .get() as { last_error: string | null };
-      expect(source10.last_error).toContain('simulated worker network abort');
+      expect(source10.last_error).toBe('抓取失败');
+      expect(summary.status).toBe('partial');
+      expect(await db.prepare('SELECT COUNT(*) FROM source_attempts').first('COUNT(*)')).toBe(2);
+      expect(await db.prepare('SELECT last_fetched_at FROM sources WHERE id = 10')
+        .first('last_fetched_at')).toBe('2026-12-14T12:00:01.000Z');
+      expect(await db.prepare('SELECT last_fetched_at FROM sources WHERE id = 20')
+        .first('last_fetched_at')).not.toBe('2026-12-14T12:00:01.000Z');
       expect(source20.last_error).toBeNull();
     } finally {
       fetchSpy.mockRestore();
@@ -375,7 +381,7 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
 
     try {
       const db1 = await seedScenario();
-      // Cap total new items per tick to 4 (maxNewPerSource default = 3 => 3 from busy-a + 1 from busy-b)
+      // 总额四条，两个繁忙信源各取两条。
       const summary = await runFetchCycle(
         createTestEnv({ FATHOM_CRON_MAX_NEW_ITEMS: '4' }),
         { batchSize: 6, dbOverride: db1 }
@@ -392,8 +398,7 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       expect(sources1.results.every((row) => row.last_error === null)).toBe(true);
 
       // Now test hard subrequest budget guard on a fresh DB:
-      // with subrequestLimit = 10, after select(1) + claim(1) + 3 source fetches(3) + clear_error(1) + dedup(1) = 7 used,
-      // only 3 remaining => at most 1 new item!
+      // 四次数据库往返和三次抓取后，剩余三次额度只够处理一条。
       llmCalls.length = 0;
       const db2 = await seedScenario();
       const budgetCappedSummary = await runFetchCycle(

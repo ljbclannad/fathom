@@ -244,8 +244,11 @@ sourcesRoutes.post('/', requireAdmin, async (c) => {
 
 // Static sub-routes registered before /:id
 sourcesRoutes.post('/fetch-now', requireAdmin, async (c) => {
-  const summary = await runFetchCycle(c.env);
-  return c.json(summary);
+  try {
+    return c.json(await runFetchCycle(c.env));
+  } catch {
+    return c.json({ error: 'FETCH_FAILED', message: '抓取任务失败，请检查任务状态' }, 503);
+  }
 });
 
 sourcesRoutes.post('/cleanup', requireAdmin, async (c) => {
@@ -508,7 +511,7 @@ sourcesRoutes.post('/:id/fetch', requireAdmin, async (c) => {
     if (msg.startsWith('Source not found:')) {
       return c.json({ error: 'NOT_FOUND', message: msg }, 404);
     }
-    return c.json({ error: 'BAD_REQUEST', message: msg }, 400);
+    return c.json({ error: 'FETCH_FAILED', message: '抓取任务失败，请检查任务状态' }, 503);
   }
 });
 
