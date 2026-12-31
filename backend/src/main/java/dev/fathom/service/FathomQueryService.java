@@ -838,7 +838,7 @@ public class FathomQueryService {
 
         OffsetDateTime todayCutoff = OffsetDateTime.now().minusHours(24);
 
-        long totalItems = items.size();
+        long totalItems = 0;
         long unreadItems = 0;
         long bookmarkedItems = 0;
         long todayItems = 0;
@@ -864,6 +864,14 @@ public class FathomQueryService {
             ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
             UserNoteEntity note = notesByItemId.get(item.getId());
 
+            if (note != null && Boolean.TRUE.equals(note.getIsBookmarked())) {
+                bookmarkedItems++;
+            }
+            if (analysis != null && "skip".equalsIgnoreCase(analysis.getVerdict())) {
+                continue;
+            }
+
+            totalItems++;
             boolean isRead = note != null && Boolean.TRUE.equals(note.getIsRead());
             boolean isUnread = !isRead;
             if (isUnread) {
@@ -871,9 +879,6 @@ public class FathomQueryService {
                 if (analysis != null && "must_read".equalsIgnoreCase(analysis.getVerdict())) {
                     mustReadUnread++;
                 }
-            }
-            if (note != null && Boolean.TRUE.equals(note.getIsBookmarked())) {
-                bookmarkedItems++;
             }
             OffsetDateTime effectiveTime = item.getPublishedAt() != null ? item.getPublishedAt() : item.getFetchedAt();
             if (effectiveTime != null && !effectiveTime.isBefore(todayCutoff)) {
@@ -1088,14 +1093,19 @@ public class FathomQueryService {
     public List<PackSummary> listPacks() {
         List<SourceEntity> sources = sourceMapper.selectList(null);
         List<ItemEntity> items = itemMapper.selectList(null);
-        Map<Long, String> sourcePackMap = sources.stream()
-                .collect(Collectors.toMap(SourceEntity::getId, SourceEntity::getPackCode, (a, b) -> a));
+        Map<Long, SourceEntity> sourcesById = sources.stream()
+                .collect(Collectors.toMap(SourceEntity::getId, Function.identity(), (a, b) -> a));
+        Map<Long, ItemAnalysisEntity> analysesByItemId = analysisMapper.selectList(null).stream()
+                .collect(Collectors.toMap(ItemAnalysisEntity::getItemId, Function.identity(), (a, b) -> a));
 
         Map<String, Long> itemCounts = new HashMap<>();
         for (ItemEntity item : items) {
-            String pack = item.getSourceId() != null
-                    ? sourcePackMap.getOrDefault(item.getSourceId(), "ai_agent")
-                    : String.valueOf(item.getMetadataJson().getOrDefault("pack_code", "ai_agent"));
+            ItemAnalysisEntity analysis = analysesByItemId.get(item.getId());
+            if (analysis != null && "skip".equalsIgnoreCase(analysis.getVerdict())) {
+                continue;
+            }
+            SourceEntity source = item.getSourceId() != null ? sourcesById.get(item.getSourceId()) : null;
+            String pack = resolveItemPack(item, source);
             itemCounts.merge(pack, 1L, Long::sum);
         }
 
