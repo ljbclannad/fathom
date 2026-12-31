@@ -20,6 +20,14 @@ export interface ResolveFeedCountParams {
   includesSkipped: boolean;
 }
 
+export function canResultsIncludeSkipped(verdict: string, hideSkip: boolean): boolean {
+  const normalizedVerdict = verdict.trim().toLowerCase();
+  if (normalizedVerdict === 'skip') {
+    return true;
+  }
+  return (!normalizedVerdict || normalizedVerdict === 'all') && !hideSkip;
+}
+
 export function resolveScopeTotal(
   stats: StatsSummary | undefined,
   pack: string,

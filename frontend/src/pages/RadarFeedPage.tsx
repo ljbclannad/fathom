@@ -25,7 +25,7 @@ import {
 import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { resolveFeedCountState } from '../lib/feedCount';
+import { canResultsIncludeSkipped, resolveFeedCountState } from '../lib/feedCount';
 import { useI18n } from '../lib/i18n';
 import {
   formatCompactRelativeDate,
@@ -485,6 +485,8 @@ export function RadarFeedPage() {
   const hiddenReadCount = Math.max(0, groupedSignals.length - displaySignals.length);
   const isInboxZero = hideRead && groupedSignals.length > 0 && displaySignals.length === 0;
 
+  const includesSkipped = canResultsIncludeSkipped(verdict, hideSkip);
+
   const feedCountState = useMemo(
     () =>
       resolveFeedCountState({
@@ -497,7 +499,7 @@ export function RadarFeedPage() {
         stats,
         pack,
         sourceId,
-        includesSkipped: !effectiveExcludeSkip,
+        includesSkipped,
       }),
     [
       isLoading,
@@ -509,7 +511,7 @@ export function RadarFeedPage() {
       stats,
       pack,
       sourceId,
-      effectiveExcludeSkip,
+      includesSkipped,
     ],
   );
 
