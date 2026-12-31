@@ -1,6 +1,7 @@
 export interface WorkerEnv {
   ASSETS: Fetcher;
   DATABASE_URL: string;
+  DB?: D1Database;
   FATHOM_ADMIN_PASSWORD?: string;
   FATHOM_AUTH_JWT_SECRET?: string;
   FATHOM_AUTH_TOKEN_TTL_HOURS?: string;
