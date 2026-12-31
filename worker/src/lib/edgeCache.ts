@@ -1,5 +1,11 @@
 import type { MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../types';
+import {
+  DEFAULT_MODELS_CACHE_VERSION,
+  resolveModelsCatalogCacheVersion,
+} from './modelsStore';
+
+export { DEFAULT_MODELS_CACHE_VERSION };
 
 export interface EdgeCachePolicy {
   maxAge: number;
@@ -197,48 +203,30 @@ export function getDefaultEdgeCache(): Cache | null {
 export function buildAssetVersionedCacheKey(
   reqUrl: string,
   baseHtmlRes: Response,
-  baseHtml: string
+  baseHtml: string,
+  modelsCacheVersion?: string
 ): Request {
   const assetFingerprint =
     baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
     baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
     'default';
 
-  const canonicalReq = buildCanonicalCacheKey(reqUrl);
+  const parsed = new URL(reqUrl);
+  parsed.searchParams.delete('__asset');
+  if (modelsCacheVersion) {
+    parsed.searchParams.delete('__mv');
+  }
+  const canonicalReq = buildCanonicalCacheKey(parsed.toString());
   const versionedUrl = new URL(canonicalReq.url);
   versionedUrl.searchParams.set('__asset', assetFingerprint);
+  if (modelsCacheVersion) {
+    versionedUrl.searchParams.set('__mv', modelsCacheVersion);
+  }
   return new Request(versionedUrl.toString(), { method: 'GET' });
 }
 
-export const MODELS_CACHE_VERSION_PATH = '/__internal/models-cache-version';
-export const DEFAULT_MODELS_CACHE_VERSION = '0';
-const MODELS_CACHE_VERSION_TTL_SECONDS = 86_400;
-
-function buildModelsCacheVersionKey(origin: string): Request {
-  return new Request(`${origin}${MODELS_CACHE_VERSION_PATH}`, { method: 'GET' });
-}
-
-export async function readModelsCacheVersion(
-  edgeCache: Cache | null,
-  origin: string
-): Promise<string> {
-  if (!edgeCache) {
-    return DEFAULT_MODELS_CACHE_VERSION;
-  }
-  try {
-    const cached = await edgeCache.match(buildModelsCacheVersionKey(origin));
-    if (!cached) {
-      return DEFAULT_MODELS_CACHE_VERSION;
-    }
-    const version = (await cached.text()).trim();
-    return version || DEFAULT_MODELS_CACHE_VERSION;
-  } catch {
-    return DEFAULT_MODELS_CACHE_VERSION;
-  }
-}
-
 async function buildModelsVersionedCacheKey(
-  edgeCache: Cache | null,
+  db: D1Database | undefined,
   rawUrl: string
 ): Promise<Request> {
   const parsed = new URL(rawUrl);
@@ -246,7 +234,7 @@ async function buildModelsVersionedCacheKey(
   parsed.searchParams.delete('__mv');
   const canonicalReq = buildCanonicalCacheKey(parsed.toString());
   const url = new URL(canonicalReq.url);
-  const version = await readModelsCacheVersion(edgeCache, url.origin);
+  const version = await resolveModelsCatalogCacheVersion(db);
   url.searchParams.set('__mv', version);
   return new Request(url.toString(), { method: 'GET' });
 }
@@ -260,12 +248,7 @@ export async function purgeModelsEdgeCache(
   options: PurgeModelsEdgeCacheOptions
 ): Promise<string[]> {
   const edgeCache = getDefaultEdgeCache();
-  if (!edgeCache) {
-    return [];
-  }
-  const canDelete = typeof edgeCache.delete === 'function';
-  const canPut = typeof edgeCache.put === 'function';
-  if (!canDelete && !canPut) {
+  if (!edgeCache || typeof edgeCache.delete !== 'function') {
     return [];
   }
 
@@ -286,39 +269,12 @@ export async function purgeModelsEdgeCache(
     return [];
   }
 
-  const nextVersion = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const keysToDelete = new Map<string, Request>();
   const addDeleteKey = (req: Request) => {
     keysToDelete.set(req.url, req);
   };
-  const purged: string[] = [];
 
   for (const origin of normalizedOrigins) {
-    // Rotate the /api/models cache generation sentinel so every arbitrary query variant
-    // (?q=..., ?category=..., combinations) misses immediately without enumerating keys.
-    if (canPut) {
-      const versionKey = buildModelsCacheVersionKey(origin);
-      try {
-        await edgeCache.put(
-          versionKey,
-          new Response(nextVersion, {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/plain; charset=utf-8',
-              'Cache-Control': `public, max-age=${MODELS_CACHE_VERSION_TTL_SECONDS}, s-maxage=${MODELS_CACHE_VERSION_TTL_SECONDS}`,
-            },
-          })
-        );
-        purged.push(versionKey.url);
-      } catch {
-        // Best-effort version rotation; never fail refresh
-      }
-    }
-
-    if (!canDelete) {
-      continue;
-    }
-
     addDeleteKey(buildCanonicalCacheKey(`${origin}/api/models`));
     addDeleteKey(buildCanonicalCacheKey(`${origin}/models`));
     addDeleteKey(buildCanonicalCacheKey(`${origin}/sitemap.xml`));
@@ -336,20 +292,19 @@ export async function purgeModelsEdgeCache(
     }
   }
 
-  if (canDelete) {
-    await Promise.all(
-      Array.from(keysToDelete.values()).map(async (key) => {
-        try {
-          const deleted = await edgeCache.delete(key);
-          if (deleted) {
-            purged.push(key.url);
-          }
-        } catch {
-          // Best-effort cache eviction; never fail refresh
+  const purged: string[] = [];
+  await Promise.all(
+    Array.from(keysToDelete.values()).map(async (key) => {
+      try {
+        const deleted = await edgeCache.delete(key);
+        if (deleted) {
+          purged.push(key.url);
         }
-      })
-    );
-  }
+      } catch {
+        // Best-effort cache eviction; never fail refresh
+      }
+    })
+  );
   return purged;
 }
 
@@ -385,8 +340,8 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   const edgeCache = getDefaultEdgeCache();
   const normalizedPath = normalizePathname(pathname);
   const cacheKey =
-    normalizedPath === '/api/models'
-      ? await buildModelsVersionedCacheKey(edgeCache, c.req.url)
+    edgeCache && normalizedPath === '/api/models'
+      ? await buildModelsVersionedCacheKey(c.env?.DB, c.req.url)
       : buildCanonicalCacheKey(c.req.url);
 
   if (edgeCache) {

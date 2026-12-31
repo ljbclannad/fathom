@@ -970,25 +970,33 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(timeoutSpy).toHaveBeenCalledWith(CRON_LLM_TIMEOUT_MS);
     });
 
-    it('purges edge cache entries for /api/models, /models, and /sitemap.xml on ok refresh and tolerates error/no-delete caches', async () => {
-      const store = new Map<string, Response>();
-      const match = vi.fn(async (req: RequestInfo | URL) => {
-        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
-        const hit = store.get(key);
-        return hit ? hit.clone() : undefined;
-      });
-      const put = vi.fn(async (req: RequestInfo | URL, res: Response) => {
-        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
-        store.set(key, res.clone());
-      });
-      const del = vi.fn(async (req: RequestInfo | URL) => {
-        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
-        return store.delete(key);
-      });
-      Object.defineProperty(globalThis, 'caches', {
-        configurable: true,
-        value: { default: { match, put, delete: del } as unknown as Cache },
-      });
+    it('invalidates /api/models and /models across PoPs via shared D1 generation and purges local /sitemap.xml', async () => {
+      const createPopCache = () => {
+        const store = new Map<string, Response>();
+        const match = vi.fn(async (req: RequestInfo | URL) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          const hit = store.get(key);
+          return hit ? hit.clone() : undefined;
+        });
+        const put = vi.fn(async (req: RequestInfo | URL, res: Response) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          store.set(key, res.clone());
+        });
+        const del = vi.fn(async (req: RequestInfo | URL) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          return store.delete(key);
+        });
+        return { store, match, put, del, cache: { match, put, delete: del } as unknown as Cache };
+      };
+      const setEdgeCache = (cache: Cache) => {
+        Object.defineProperty(globalThis, 'caches', {
+          configurable: true,
+          value: { default: cache },
+        });
+      };
+
+      const popACache = createPopCache();
+      const popBCache = createPopCache();
 
       const { db } = createTestD1({ seedSources: false });
       await seedModelCatalogIfEmpty(db);
@@ -998,7 +1006,8 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         env.FATHOM_AUTH_JWT_SECRET!
       );
 
-      // 1) Prime edge cache for /api/models (including arbitrary queries), /models, and /sitemap.xml
+      // 1) Prime remote PoP B for /api/models (including arbitrary queries) and /models
+      setEdgeCache(popBCache.cache);
       const apiPrime = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
       expect(apiPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
       const apiHit = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
@@ -1035,12 +1044,14 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       const ssrHit = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
       expect(ssrHit.headers.get('X-Fathom-Cache')).toBe('HIT');
 
+      // 2) Prime /sitemap.xml in PoP A (where refreshes execute)
+      setEdgeCache(popACache.cache);
       const sitemapPrime = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(sitemapPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
       const sitemapHit = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(sitemapHit.headers.get('X-Fathom-Cache')).toBe('HIT');
 
-      // 2) Seed candidate item; error refresh MUST NOT call delete or rotate cache version
+      // 3) Seed candidate item; error refresh MUST NOT call delete or churn the shared D1 generation
       await seedRefreshItem(db, {
         id: 2001,
         title: 'Introducing DeepSeek-V4',
@@ -1068,12 +1079,19 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         env
       );
       expect(((await errRes.json()) as ModelsRefreshRunSummary).status).toBe('error');
-      expect(del).not.toHaveBeenCalled();
-      expect(
-        store.has('https://radar.manbangbang.com/__internal/models-cache-version')
-      ).toBe(false);
+      expect(popACache.del).not.toHaveBeenCalled();
 
-      // 3) Successful refresh rotates /api/models cache version sentinel and evicts /models?__asset=... & /sitemap.xml
+      setEdgeCache(popBCache.cache);
+      const searchStillHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchStillHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      const ssrStillHit = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
+      expect(ssrStillHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      // 4) Successful refresh in PoP A appends status='ok' row to D1 and evicts local /sitemap.xml
+      setEdgeCache(popACache.cache);
       const todayIso = new Date().toISOString().slice(0, 10);
       vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1110,18 +1128,24 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(okSummary.status).toBe('ok');
       expect(okSummary.insertedCount).toBe(1);
       expect(okSummary.errorMessage).toBeNull();
-      expect(
-        store.has('https://radar.manbangbang.com/__internal/models-cache-version')
-      ).toBe(true);
 
-      const deletedUrls = del.mock.calls.map(([req]) =>
+      const deletedUrls = popACache.del.mock.calls.map(([req]) =>
         typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url
       );
       expect(deletedUrls).toContain('https://radar.manbangbang.com/api/models');
       expect(deletedUrls).toContain('https://radar.manbangbang.com/sitemap.xml');
       expect(deletedUrls.some((u) => u.startsWith('https://radar.manbangbang.com/models?__asset='))).toBe(true);
 
-      // Next anonymous reads (including arbitrary ?q= and ?category= queries) are MISS and immediately return the new model & updatedAt
+      const sitemapAfter = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(sitemapAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await sitemapAfter.text()).toContain(
+        `<loc>https://radar.manbangbang.com/models</loc>\n    <lastmod>${todayIso}T00:00:00.000Z</lastmod>`
+      );
+
+      // 5) Remote PoP B (never deleted or written to during refresh) immediately misses on all variants
+      setEdgeCache(popBCache.cache);
+      expect(popBCache.del).not.toHaveBeenCalled();
+
       const apiAfter = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
       expect(apiAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
       const apiAfterBody = (await apiAfter.json()) as ModelCatalogResponse;
@@ -1155,7 +1179,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         )
       ).toBe(true);
 
-      // Caller-supplied __mv cannot bypass version rotation
+      // Caller-supplied __mv cannot bypass the shared D1 generation
       const spoofedRes = await app.fetch(
         new Request('https://radar.manbangbang.com/api/models?q=deepseek&__mv=0'),
         env
@@ -1172,17 +1196,15 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(ssrAfterHtml).toContain('DeepSeek-V4');
       expect(ssrAfterHtml).toContain(`更新于 ${todayIso}`);
 
-      const sitemapAfter = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
-      expect(sitemapAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
-      expect(await sitemapAfter.text()).toContain(
-        `<loc>https://radar.manbangbang.com/models</loc>\n    <lastmod>${todayIso}T00:00:00.000Z</lastmod>`
+      const ssrSpoofedHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/models?__mv=0'),
+        env
       );
+      expect(ssrSpoofedHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await ssrSpoofedHit.text()).toContain('DeepSeek-V4');
 
-      // 4) Cache object without .delete method must not break refresh
-      Object.defineProperty(globalThis, 'caches', {
-        configurable: true,
-        value: { default: { match, put } as unknown as Cache },
-      });
+      // 6) Cache object without .delete method must not break refresh
+      setEdgeCache({ match: popACache.match, put: popACache.put } as unknown as Cache);
       vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('openrouter.ai')) {

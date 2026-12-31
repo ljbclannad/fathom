@@ -15,7 +15,11 @@ import {
 } from './collectors/pipeline';
 import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
 import { CRON_LLM_TIMEOUT_MS, runDailyModelsRefresh } from './lib/modelsRefresh';
-import { loadModelCatalog, queryModelsCatalogUpdatedAt } from './lib/modelsStore';
+import {
+  loadModelCatalog,
+  queryModelsCatalogUpdatedAt,
+  resolveModelsCatalogCacheVersion,
+} from './lib/modelsStore';
 import { getD1 } from './dbD1';
 import {
   buildAssetVersionedCacheKey,
@@ -513,7 +517,15 @@ app.get('/models', async (c) => {
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
   const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
-  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+  const modelsCacheVersion = edgeCache
+    ? await resolveModelsCatalogCacheVersion(c.env.DB)
+    : undefined;
+  const cacheKey = buildAssetVersionedCacheKey(
+    c.req.url,
+    baseHtmlRes,
+    baseHtml,
+    modelsCacheVersion
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
