@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
+import { d1First } from '../dbD1';
 import type { AppEnv } from '../types';
 import {
   DEFAULT_MODELS_CACHE_VERSION,
@@ -160,6 +161,7 @@ export function buildCanonicalCacheKey(rawUrl: string): Request {
 
   const normalizedEntries: Array<[string, string]> = [];
   for (const [key, rawValue] of url.searchParams.entries()) {
+    if (key === '__cv' || key === '__mv') continue;
     if (key === 'q') {
       const normalizedQ = rawValue.trim().toLowerCase();
       if (normalizedQ.length > 0) {
@@ -203,8 +205,7 @@ export function getDefaultEdgeCache(): Cache | null {
 export function buildAssetVersionedCacheKey(
   reqUrl: string,
   baseHtmlRes: Response,
-  baseHtml: string,
-  modelsCacheVersion?: string
+  baseHtml: string
 ): Request {
   const assetFingerprint =
     baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
@@ -213,30 +214,39 @@ export function buildAssetVersionedCacheKey(
 
   const parsed = new URL(reqUrl);
   parsed.searchParams.delete('__asset');
-  if (modelsCacheVersion) {
-    parsed.searchParams.delete('__mv');
-  }
   const canonicalReq = buildCanonicalCacheKey(parsed.toString());
   const versionedUrl = new URL(canonicalReq.url);
   versionedUrl.searchParams.set('__asset', assetFingerprint);
-  if (modelsCacheVersion) {
-    versionedUrl.searchParams.set('__mv', modelsCacheVersion);
-  }
   return new Request(versionedUrl.toString(), { method: 'GET' });
 }
 
-async function buildModelsVersionedCacheKey(
+// 在回源前固定版本。并发写入即使晚于这次读取，也只会把响应留在旧版本下。
+export async function resolveContentCache(
+  edgeCache: Cache | null,
   db: D1Database | undefined,
-  rawUrl: string
-): Promise<Request> {
-  const parsed = new URL(rawUrl);
-  // Remove any caller-supplied __mv before canonical sorting so parameter ordering stays deterministic.
-  parsed.searchParams.delete('__mv');
-  const canonicalReq = buildCanonicalCacheKey(parsed.toString());
-  const url = new URL(canonicalReq.url);
-  const version = await resolveModelsCatalogCacheVersion(db);
-  url.searchParams.set('__mv', version);
-  return new Request(url.toString(), { method: 'GET' });
+  cacheKey: Request
+): Promise<{ edgeCache: Cache | null; cacheKey: Request }> {
+  const bypass = { edgeCache: null, cacheKey };
+  if (!edgeCache || !db) return bypass;
+  const url = new URL(cacheKey.url);
+  try {
+    if (url.pathname === '/api/models' || url.pathname === '/models' || url.pathname === '/sitemap.xml') {
+      const version = await resolveModelsCatalogCacheVersion(db);
+      if (!version) return bypass;
+      url.searchParams.set('__mv', version.models);
+      if (url.pathname === '/sitemap.xml') url.searchParams.set('__cv', String(version.content));
+    } else {
+      const row = await d1First<{ content: number }>(
+        db, 'SELECT content FROM content_cache_version WHERE id = 1'
+      );
+      if (!row) return bypass;
+      url.searchParams.set('__cv', String(row.content));
+    }
+    return { edgeCache, cacheKey: new Request(url.toString()) };
+  } catch {
+    // 迁移未应用或版本读取失败时必须回源，不能命中旧键或污染默认版本。
+    return bypass;
+  }
 }
 
 export interface PurgeModelsEdgeCacheOptions {
@@ -337,12 +347,12 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
     return;
   }
 
-  const edgeCache = getDefaultEdgeCache();
   const normalizedPath = normalizePathname(pathname);
-  const cacheKey =
-    edgeCache && normalizedPath === '/api/models'
-      ? await buildModelsVersionedCacheKey(c.env?.DB, c.req.url)
-      : buildCanonicalCacheKey(c.req.url);
+  const baseKey = buildCanonicalCacheKey(c.req.url);
+  const isHealth = normalizedPath === '/api/health';
+  const { edgeCache, cacheKey } = isHealth
+    ? { edgeCache: getDefaultEdgeCache(), cacheKey: baseKey }
+    : await resolveContentCache(getDefaultEdgeCache(), c.env?.DB, baseKey);
 
   if (edgeCache) {
     try {
@@ -350,6 +360,7 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
       if (cached) {
         const headers = new Headers(cached.headers);
         headers.set('X-Fathom-Cache', 'HIT');
+        if (!isHealth) headers.set('Cache-Control', 'no-store');
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
         }
@@ -396,14 +407,15 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   }
 
   const cacheControl = formatCacheControl(policy);
-  c.header('Cache-Control', cacheControl);
+  c.header('Cache-Control', isHealth ? cacheControl : 'no-store');
   c.header('Vary', 'Authorization, Cookie');
-  c.header('X-Fathom-Cache', 'MISS');
+  c.header('X-Fathom-Cache', edgeCache || isHealth ? 'MISS' : 'BYPASS');
 
   if (edgeCache) {
     // Store a clean copy without Set-Cookie or origin-specific CORS headers
     const cloned = c.res.clone();
     const cacheHeaders = new Headers(cloned.headers);
+    cacheHeaders.set('Cache-Control', cacheControl);
     cacheHeaders.delete('Set-Cookie');
     cacheHeaders.delete('Access-Control-Allow-Origin');
     cacheHeaders.delete('Access-Control-Allow-Credentials');

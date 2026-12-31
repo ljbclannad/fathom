@@ -18,7 +18,6 @@ import { CRON_LLM_TIMEOUT_MS, runDailyModelsRefresh } from './lib/modelsRefresh'
 import {
   loadModelCatalog,
   queryModelsCatalogUpdatedAt,
-  resolveModelsCatalogCacheVersion,
 } from './lib/modelsStore';
 import { getD1 } from './dbD1';
 import {
@@ -30,6 +29,7 @@ import {
   HTML_LONG_CACHE_POLICY,
   HTML_SHORT_CACHE_POLICY,
   purgeModelsEdgeCache,
+  resolveContentCache,
 } from './lib/edgeCache';
 import { resolveIndexNowKey, submitIndexNowForItems } from './lib/indexnow';
 import {
@@ -126,6 +126,20 @@ function applyHtmlSecurityHeaders(headers: Headers): Headers {
   return headers;
 }
 
+async function resolveHtmlCache(
+  c: Context<AppEnv>,
+  authenticated: boolean,
+  url: string,
+  baseHtmlRes: Response,
+  baseHtml: string
+) {
+  return resolveContentCache(
+    authenticated ? null : getDefaultEdgeCache(),
+    c.env.DB,
+    buildAssetVersionedCacheKey(url, baseHtmlRes, baseHtml)
+  );
+}
+
 async function matchHtmlEdgeCache(
   edgeCache: Cache | null,
   cacheKey: Request
@@ -140,6 +154,7 @@ async function matchHtmlEdgeCache(
     }
     const headers = applyHtmlSecurityHeaders(new Headers(cached.headers));
     headers.set('X-Fathom-Cache', 'HIT');
+    headers.set('Cache-Control', 'no-store');
     if (!headers.get('Vary')) {
       headers.set('Vary', 'Authorization, Cookie');
     }
@@ -158,12 +173,14 @@ async function storeHtmlEdgeCache(
   c: Context<AppEnv>,
   edgeCache: Cache | null,
   cacheKey: Request,
-  response: Response
+  response: Response,
+  edgeCacheControl: string
 ): Promise<void> {
   if (!edgeCache) {
     return;
   }
   const toStore = response.clone();
+  toStore.headers.set('Cache-Control', edgeCacheControl);
   const putPromise = Promise.resolve(edgeCache.put(cacheKey, toStore)).catch(() => {
     // Best-effort cache write
   });
@@ -378,10 +395,11 @@ app.get('/', async (c) => {
     });
   }
 
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
   // Normalize benign tracking params (utm_*, ref, etc.) to the canonical "/" cache key
   const canonicalHomeUrl = new URL('/', c.req.url).toString();
-  const cacheKey = buildAssetVersionedCacheKey(canonicalHomeUrl, baseHtmlRes, baseHtml);
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, canonicalHomeUrl, baseHtmlRes, baseHtml
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -403,7 +421,7 @@ app.get('/', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_EDGE_CACHE_CONTROL
+      ? 'no-store'
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -412,13 +430,13 @@ app.get('/', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': !edgeCache || !seoSucceeded ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && seoSucceeded) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_EDGE_CACHE_CONTROL);
   }
 
   return response;
@@ -444,8 +462,9 @@ app.get('/weekly', async (c) => {
 
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
-  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, c.req.url, baseHtmlRes, baseHtml
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -475,7 +494,7 @@ app.get('/weekly', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_LONG_EDGE_CACHE_CONTROL
+      ? 'no-store'
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -484,13 +503,13 @@ app.get('/weekly', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': !edgeCache || !seoSucceeded ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && seoSucceeded) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_LONG_EDGE_CACHE_CONTROL);
   }
 
   return response;
@@ -516,15 +535,8 @@ app.get('/models', async (c) => {
 
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
-  const modelsCacheVersion = edgeCache
-    ? await resolveModelsCatalogCacheVersion(c.env.DB)
-    : undefined;
-  const cacheKey = buildAssetVersionedCacheKey(
-    c.req.url,
-    baseHtmlRes,
-    baseHtml,
-    modelsCacheVersion
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, c.req.url, baseHtmlRes, baseHtml
   );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
@@ -540,7 +552,7 @@ app.get('/models', async (c) => {
     ? 'private, no-store'
     : fromFallback
       ? 'public, max-age=30'
-      : HTML_LONG_EDGE_CACHE_CONTROL;
+      : 'no-store';
 
   const response = new Response(injectedHtml, {
     status: 200,
@@ -548,13 +560,13 @@ app.get('/models', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || fromFallback ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': !edgeCache || fromFallback ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && !fromFallback) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_LONG_EDGE_CACHE_CONTROL);
   }
 
   return response;
@@ -580,9 +592,10 @@ app.get('/digest', async (c) => {
 
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
   const canonicalDigestUrl = new URL('/digest', c.req.url).toString();
-  const cacheKey = buildAssetVersionedCacheKey(canonicalDigestUrl, baseHtmlRes, baseHtml);
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, canonicalDigestUrl, baseHtmlRes, baseHtml
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -604,7 +617,7 @@ app.get('/digest', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_LONG_EDGE_CACHE_CONTROL
+      ? 'no-store'
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -613,13 +626,13 @@ app.get('/digest', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': !edgeCache || !seoSucceeded ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && seoSucceeded) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_LONG_EDGE_CACHE_CONTROL);
   }
 
   return response;
@@ -645,9 +658,10 @@ app.get('/sources', async (c) => {
 
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
   const canonicalSourcesUrl = new URL('/sources', c.req.url).toString();
-  const cacheKey = buildAssetVersionedCacheKey(canonicalSourcesUrl, baseHtmlRes, baseHtml);
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, canonicalSourcesUrl, baseHtmlRes, baseHtml
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -669,7 +683,7 @@ app.get('/sources', async (c) => {
   const cacheControl = isAuthenticatedReq
     ? 'private, no-store'
     : seoSucceeded
-      ? HTML_LONG_EDGE_CACHE_CONTROL
+      ? 'no-store'
       : 'public, max-age=30';
 
   const response = new Response(injectedHtml, {
@@ -678,13 +692,13 @@ app.get('/sources', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq || !seoSucceeded ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': !edgeCache || !seoSucceeded ? 'BYPASS' : 'MISS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache && seoSucceeded) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_LONG_EDGE_CACHE_CONTROL);
   }
 
   return response;
@@ -742,9 +756,10 @@ app.get('/items/:id', async (c) => {
   }
 
   const baseHtml = await baseHtmlRes.text();
-  const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
   const canonicalItemUrl = new URL(`/items/${itemId}`, c.req.url).toString();
-  const cacheKey = buildAssetVersionedCacheKey(canonicalItemUrl, baseHtmlRes, baseHtml);
+  const { edgeCache, cacheKey } = await resolveHtmlCache(
+    c, isAuthenticatedReq, canonicalItemUrl, baseHtmlRes, baseHtml
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -797,7 +812,7 @@ app.get('/items/:id', async (c) => {
 
   const baseUrl = resolvePublicBaseUrl(c.env, c.req.url);
   const injectedHtml = injectItemOgTags(baseHtml, item, baseUrl);
-  const cacheControl = isAuthenticatedReq ? 'private, no-store' : HTML_EDGE_CACHE_CONTROL;
+  const cacheControl = isAuthenticatedReq ? 'private, no-store' : 'no-store';
 
   const response = new Response(injectedHtml, {
     status: 200,
@@ -805,13 +820,13 @@ app.get('/items/:id', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': isAuthenticatedReq ? 'BYPASS' : 'MISS',
+      'X-Fathom-Cache': edgeCache ? 'MISS' : 'BYPASS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
   if (edgeCache) {
-    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response);
+    await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_EDGE_CACHE_CONTROL);
   }
 
   return response;

@@ -334,9 +334,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
@@ -351,13 +349,13 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const callsAfterMiss = counting.getCount();
       expect(callsAfterMiss).toBeGreaterThan(0);
 
-      // 2nd request hits edge cache with zero additional DB queries and preserves security headers
+      // 再次请求只查询版本，并保留安全响应头
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
       expect(res2.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res2.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
-      expect(counting.getCount()).toBe(callsAfterMiss);
+      expect(counting.getCount()).toBe(callsAfterMiss + 1);
 
       const items = await querySitemapItems(db, 9999);
       expect(items).toHaveLength(22);
@@ -915,13 +913,11 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         );
       };
 
-      // 1. First anonymous GET /items/736 -> MISS, s-maxage=1800, all 4 security headers, writes edge cache
+      // 1. 首次匿名请求回源，保留四项安全响应头并写入边缘缓存
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('Vary')).toBe('Authorization, Cookie');
       assertAllSecurityHeaders(res1);
       const html1 = await res1.text();
@@ -933,16 +929,14 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(queriesAfterFirst).toBeGreaterThanOrEqual(3); // item lookup + related items + resonance lookup
       expect(mockCache.put).toHaveBeenCalledTimes(1);
 
-      // 2. Second anonymous GET /items/736 -> HIT, zero additional DB calls, preserves all 4 security headers
+      // 2. 命中时只查询版本，保留四项安全响应头
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
-      expect(res2.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
-      );
+      expect(res2.headers.get('Cache-Control')).toBe('no-store');
       assertAllSecurityHeaders(res2);
       expect(await res2.text()).toBe(html1);
-      expect(counting.getCount()).toBe(queriesAfterFirst);
+      expect(counting.getCount()).toBe(queriesAfterFirst + 1);
 
       // 3. Redeploy with new SPA index.html asset hash -> automatically invalidates cache (MISS) & serves v2 bundle
       assetsFetch.mockImplementationOnce(async () => {
@@ -1137,9 +1131,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       const html = await res1.text();
       expect(html).toContain('MCP 开发套件');
@@ -1150,7 +1142,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/weekly'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
-      expect(counting.getCount()).toBe(callCountAfterFirst);
+      expect(counting.getCount()).toBe(callCountAfterFirst + 1);
 
       // Redeploy with a new asset bundle hash automatically busts /weekly edge cache
       assetsFetch.mockImplementationOnce(async () => {
@@ -1338,9 +1330,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/llms.txt'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
@@ -1352,7 +1342,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(body1).toContain('- [01. 轻量 Agent 路由器 (91/100)](https://radar.manbangbang.com/items/612):');
       const callsAfterMiss = counting.getCount();
 
-      // 2nd request hits edge cache with zero additional DB queries and preserves security headers
+      // 再次请求只查询版本，并保留安全响应头
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/llms.txt'), env);
       expect(res2.status).toBe(200);
       expect(res2.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
@@ -1360,7 +1350,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res2.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res2.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       expect(await res2.text()).toBe(body1);
-      expect(counting.getCount()).toBe(callsAfterMiss);
+      expect(counting.getCount()).toBe(callsAfterMiss + 1);
 
       // Transient DB failure on an uncached key still returns HTTP 200 static sections and does not pin in edge cache
       mockCache.store.clear();
@@ -1612,9 +1602,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res1.headers.get('X-Frame-Options')).toBe('DENY');
       expect(res1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
@@ -1632,7 +1620,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const callsAfterFirst = counting.getCount();
       expect(callsAfterFirst).toBeGreaterThan(0);
 
-      // 2. Second anonymous GET / with benign utm params -> HIT with zero extra DB calls
+      // 2. 追踪参数不影响命中，只查询版本
       const res2 = await app.fetch(
         new Request('https://radar.manbangbang.com/?utm_source=twitter&ref=launch'),
         env
@@ -1640,7 +1628,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(res2.status).toBe(200);
       expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
       expect(await res2.text()).toBe(html1);
-      expect(counting.getCount()).toBe(callsAfterFirst);
+      expect(counting.getCount()).toBe(callsAfterFirst + 1);
 
       // 3. Filter/search query params (?q=mcp) bypass SSR DB query & return SPA shell cleanly
       const filteredRes = await app.fetch(
@@ -1651,7 +1639,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(filteredRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
       expect(filteredRes.headers.get('X-Frame-Options')).toBe('DENY');
       expect(await filteredRes.text()).toBe(v1Html);
-      expect(counting.getCount()).toBe(callsAfterFirst);
+      expect(counting.getCount()).toBe(callsAfterFirst + 1);
 
       // 4. Authenticated request bypasses edge cache cleanly
       const putCountBeforeAuth = mockCache.put.mock.calls.length;
@@ -1882,9 +1870,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const d1 = await app.fetch(new Request('https://radar.manbangbang.com/digest'), env);
       expect(d1.status).toBe(200);
       expect(d1.headers.get('X-Fathom-Cache')).toBe('MISS');
-      expect(d1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(d1.headers.get('Cache-Control')).toBe('no-store');
       expect(d1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(d1.headers.get('X-Frame-Options')).toBe('DENY');
       const d1Html = await d1.text();
@@ -1899,9 +1885,7 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       const s1 = await app.fetch(new Request('https://radar.manbangbang.com/sources'), env);
       expect(s1.status).toBe(200);
       expect(s1.headers.get('X-Fathom-Cache')).toBe('MISS');
-      expect(s1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(s1.headers.get('Cache-Control')).toBe('no-store');
       expect(s1.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
       const s1Html = await s1.text();
       expect(s1Html).toContain('OpenAI Blog（RSS 博客）');

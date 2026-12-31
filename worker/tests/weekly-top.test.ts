@@ -326,9 +326,7 @@ describe('GET /api/digests/weekly route parity & caching', () => {
       env
     );
     expect(res.status).toBe(200);
-    expect(res.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200'
-    );
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
 
     const body = (await res.json()) as WeeklyTopResponse;
     expect(body.days).toBe(7);
