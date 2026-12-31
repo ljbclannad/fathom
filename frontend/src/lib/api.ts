@@ -47,6 +47,20 @@ export function getStoredToken(): string | null {
   return null;
 }
 
+// 当前页面只使用初始化时的凭据，旧组件和离线排队的写入不能借用新账号。
+const pageToken = getStoredToken();
+const session = new AbortController();
+export const sessionSignal = session.signal;
+
+export function syncSession() {
+  if (pageToken !== getStoredToken()) session.abort();
+}
+
+function checkSession() {
+  syncSession();
+  sessionSignal.throwIfAborted();
+}
+
 export function setStoredToken(token: string | null): void {
   if (token) {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
@@ -55,6 +69,7 @@ export function setStoredToken(token: string | null): void {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
   }
+  syncSession();
 }
 
 export class ApiError extends Error {
@@ -68,21 +83,23 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function sessionFetch(url: string, init: RequestInit = {}) {
+  checkSession();
   const headers = new Headers(init.headers);
-  if (!headers.has('Content-Type') && init.body) {
-    headers.set('Content-Type', 'application/json');
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const login = url === `${API_BASE}/auth/login`;
+  if (pageToken && !login) headers.set('Authorization', `Bearer ${pageToken}`);
+  const response = await fetch(url, { ...init, headers, signal: sessionSignal });
+  checkSession();
+  if (pageToken && !login && (response.status === 401 || response.headers.has('X-Session-Invalid'))) {
+    setStoredToken(null);
+    checkSession();
   }
-  const token = getStoredToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  return response;
+}
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
-
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await sessionFetch(`${API_BASE}${path}`, init);
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     let code: string | undefined;
@@ -99,7 +116,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (response.status === 204) {
     return undefined as T;
   }
-  return response.json() as Promise<T>;
+  const result = await response.json();
+  checkSession();
+  return result as T;
 }
 
 export const api = {
@@ -123,11 +142,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
+    checkSession();
     setStoredToken(res.token);
     return res;
   },
 
   logout: () => {
+    syncSession();
+    if (sessionSignal.aborted) return;
     setStoredToken(null);
   },
 
@@ -316,16 +338,12 @@ export const api = {
 
   downloadLibraryMarkdown: async (params: { pack?: string; q?: string }) => {
     const url = api.libraryExportUrl(params);
-    const headers = new Headers();
-    const token = getStoredToken();
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-    const response = await fetch(url, { headers });
+    const response = await sessionFetch(url);
     if (!response.ok) {
       throw new ApiError(response.status, `Export failed (${response.status})`);
     }
     const blob = await response.blob();
+    checkSession();
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = disposition.match(/filename="?([^"]+)"?/i);
     const filename =

@@ -267,8 +267,9 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     const { db } = createTestD1();
     const env = createTestEnv({ DB: db });
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'alice', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'alice', displayName: 'Alice', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'alice', displayName: 'Alice', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
 

@@ -70,7 +70,7 @@ describe('worker entrypoint routing & middleware', () => {
   });
 
   it('resolves all /api/items static and dynamic routes without shadowing', async () => {
-    const env = createTestEnv();
+    const env = createTestEnv({ DB: createTestD1().db });
 
     // Static POST /api/items/ingest -> requireAdmin (401)
     const ingestRes = await app.fetch(
@@ -148,8 +148,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(batchAnonRes.status).toBe(401);
     expect(((await batchAnonRes.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const batchUserRes = await app.fetch(
@@ -289,8 +290,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(anonCleanup.status).toBe(401);
     expect(((await anonCleanup.json()) as { error: string }).error).toBe('AUTH_REQUIRED');
 
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const userCleanup = await app.fetch(
@@ -308,8 +310,9 @@ describe('worker entrypoint routing & middleware', () => {
     expect(((await userCleanup.json()) as { error: string }).error).toBe('FORBIDDEN');
 
     // 3. POST /api/sources/cleanup succeeds for ADMIN and clamps olderThanDays
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (1, '1', 'admin', 'ADMIN')").run();
     const adminJwt = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const adminCleanup = await app.fetch(
