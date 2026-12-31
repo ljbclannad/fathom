@@ -256,9 +256,9 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(resolveCachePolicy('/sources')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
     expect(resolveCachePolicy('/models')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
 
-    // /api/health default is cacheable; live/db/lite bypass edge cache
+    // 默认健康检查禁止缓存，实时和轻量探测继续走各自的路由响应。
     expect(resolveCachePolicy('/api/health')).toEqual(HEALTH_CACHE_POLICY);
-    expect(HEALTH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 1800, swr: 3600 });
+    expect(HEALTH_CACHE_POLICY).toEqual({ maxAge: 0, sMaxAge: 0, swr: 0 });
     expect(resolveCachePolicy('/api/health', new URLSearchParams('live=1'))).toBeNull();
     expect(resolveCachePolicy('/api/health', new URLSearchParams('db=1'))).toBeNull();
     expect(resolveCachePolicy('/api/health', new URLSearchParams('lite=1'))).toBeNull();
@@ -309,7 +309,7 @@ describe('Edge cache middleware & resilience protections', () => {
     ).toBe(true);
   });
 
-  it('caches public GET /api/items on MISS and serves HIT without calling DB a second time', async () => {
+  it('匿名列表在缓存命中时只读取共享版本', async () => {
     const mockCache = createMockEdgeCache();
     Object.defineProperty(globalThis, 'caches', {
       configurable: true,
@@ -321,40 +321,36 @@ describe('Edge cache middleware & resilience protections', () => {
     const counting = createCountingD1(db);
     const env = createTestEnv({ DB: counting.db });
 
-    // 1st request -> MISS, executes DB once and stores in edge cache
+    // 首次请求回源并写入边缘缓存
     const res1 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?limit=40&days=1'),
       env
     );
     expect(res1.status).toBe(200);
     expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
-    expect(res1.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
-    );
+    expect(res1.headers.get('Cache-Control')).toBe('no-store');
     expect(res1.headers.get('Vary')).toContain('Authorization');
     expect(res1.headers.get('Vary')).toContain('Cookie');
     const items1 = (await res1.json()) as ItemCard[];
     expect(items1).toHaveLength(1);
     expect(items1[0].id).toBe(101);
-    // 1 primary feed query + 1 resonance sibling lookback query on MISS
+    // 版本、列表与共振关联各查一次
     const callsAfterMiss = counting.getCount();
-    expect(callsAfterMiss).toBe(2);
+    expect(callsAfterMiss).toBe(3);
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
-    // 2nd request with reordered query params -> HIT, zero additional DB calls!
+    // 参数顺序变化仍命中，只查询版本
     const res2 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?days=1&limit=40'),
       env
     );
     expect(res2.status).toBe(200);
     expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
-    expect(res2.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
-    );
+    expect(res2.headers.get('Cache-Control')).toBe('no-store');
     const items2 = (await res2.json()) as ItemCard[];
     expect(items2).toHaveLength(1);
     expect(items2[0].id).toBe(101);
-    expect(counting.getCount()).toBe(callsAfterMiss);
+    expect(counting.getCount()).toBe(callsAfterMiss + 1);
   });
 
   it('strictly bypasses cache for Authorization Bearer and auth Cookie requests without polluting public cache', async () => {
@@ -653,7 +649,7 @@ describe('Edge cache middleware & resilience protections', () => {
     const callsAfterZhMiss = counting.getCount();
     expect(callsAfterZhMiss).toBeGreaterThan(0);
 
-    // 2. ?lang=zh&q=mcp (reordered params) -> HIT without DB call
+    // 2. 参数顺序变化仍命中，只查询版本
     const zhRes2 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/feed.xml?lang=zh&q=mcp'),
       env
@@ -661,7 +657,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(zhRes2.status).toBe(200);
     expect(zhRes2.headers.get('X-Fathom-Cache')).toBe('HIT');
     expect(await zhRes2.text()).toContain('<title>[91分] MCP 智能体框架</title>');
-    expect(counting.getCount()).toBe(callsAfterZhMiss);
+    expect(counting.getCount()).toBe(callsAfterZhMiss + 1);
 
     // 3. ?lang=en -> MISS (separate cache key, no collision with zh)
     const enRes = await app.fetch(
@@ -725,32 +721,28 @@ describe('Edge cache middleware & resilience protections', () => {
     const counting = createCountingD1(db);
     const env = createTestEnv({ DB: counting.db });
 
-    // 1. Anonymous search with uppercase q=MCP -> MISS with s-maxage=600
+    // 1. 大写搜索词首次回源，浏览器不复用响应
     const res1 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?q=MCP&days=30&limit=5'),
       env
     );
     expect(res1.status).toBe(200);
     expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
-    expect(res1.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
-    );
+    expect(res1.headers.get('Cache-Control')).toBe('no-store');
     expect(res1.headers.get('Vary')).toContain('Authorization');
     const callsAfterMiss = counting.getCount();
     expect(callsAfterMiss).toBeGreaterThanOrEqual(1);
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
-    // 2. Anonymous search with trimmed lowercase q=%20mcp%20 & reordered params -> HIT (0 extra DB calls)
+    // 2. 搜索词大小写、空格与参数顺序变化仍命中，只查询版本
     const res2 = await app.fetch(
       new Request('https://radar.manbangbang.com/api/items?limit=5&days=30&q=%20mcp%20'),
       env
     );
     expect(res2.status).toBe(200);
     expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
-    expect(res2.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
-    );
-    expect(counting.getCount()).toBe(callsAfterMiss);
+    expect(res2.headers.get('Cache-Control')).toBe('no-store');
+    expect(counting.getCount()).toBe(callsAfterMiss + 1);
 
     // 3. Authenticated Bearer search -> strict BYPASS, never hits public cache or writes to cache
     await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (9, '9', 'bob', 'USER')").run();

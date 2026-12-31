@@ -51,6 +51,14 @@ export interface LoadModelCatalogResult {
 
 const DATE_ONLY_REGEX = /^(\d{4}-\d{2}-\d{2})/;
 
+// 迁移尚未执行时也要屏蔽原始精选种子的跨库关联，不能全局封禁编号。
+const LEGACY_CURATED_LINKS = new Map([
+  ['gemini-live-duplex-1', 1328],
+  ['openai-skydive', 1057],
+  ['qwen-image-2-1', 945],
+  ['gemini-4-neon', 234],
+]);
+
 export function formatDateOnlyUtc(val: unknown): string | null {
   if (val === null || val === undefined) {
     return null;
@@ -320,6 +328,7 @@ export function mapModelCatalogRow(
       ? row.vendor_color.trim()
       : 'slate';
 
+  const relatedItemId = parseOptionalPositiveInt(row.related_item_id);
   const item: ModelCatalogItem = {
     slug,
     name,
@@ -335,7 +344,9 @@ export function mapModelCatalogRow(
     pricingTier,
     officialUrl,
     platforms: platforms.length > 0 ? platforms : ['web'],
-    relatedItemId: parseOptionalPositiveInt(row.related_item_id),
+    relatedItemId: source === 'curated' && LEGACY_CURATED_LINKS.get(slug) === relatedItemId
+      ? null
+      : relatedItemId,
     taglineZh: String(row.tagline_zh ?? '').trim(),
     taglineEn: String(row.tagline_en ?? '').trim(),
     whatItDoesZh: String(row.what_it_does_zh ?? '').trim(),
@@ -402,33 +413,25 @@ export async function queryModelsCatalogUpdatedAt(db: D1Database): Promise<strin
 
 export const DEFAULT_MODELS_CACHE_VERSION = '0';
 
-/**
- * Returns a globally consistent cache generation token backed by D1 so successful refreshes
- * invalidate /api/models and /models caches across all Cloudflare data centers.
- */
+// 目录写入、关联文章可见性与最近成功刷新共同确定版本，站点地图还依赖内容版本。
 export async function resolveModelsCatalogCacheVersion(
-  db?: D1Database | null
-): Promise<string> {
-  if (!db) {
-    return DEFAULT_MODELS_CACHE_VERSION;
-  }
-  try {
-    const row = await d1First<{ id?: number | string; run_date?: unknown }>(
-      db,
-      `SELECT id, run_date
-       FROM model_catalog_refresh_runs
-       WHERE status = 'ok'
-       ORDER BY id DESC
-       LIMIT 1`
-    );
-    if (!row || row.id === null || row.id === undefined) {
-      return DEFAULT_MODELS_CACHE_VERSION;
-    }
-    const runDate = formatDateOnlyUtc(row.run_date) ?? MODEL_CATALOG_UPDATED_AT;
-    return `${runDate}-r${String(row.id)}`;
-  } catch {
-    return DEFAULT_MODELS_CACHE_VERSION;
-  }
+  db: D1Database,
+  includeContent = false
+): Promise<string | null> {
+  const row = await d1First<{ content: number; models: number; id: number | null; run_date: string | null }>(
+    db,
+    `SELECT v.content, v.models, r.id, r.run_date
+     FROM content_cache_version v
+     LEFT JOIN model_catalog_refresh_runs r ON r.id = (
+       SELECT id FROM model_catalog_refresh_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1
+     )
+     WHERE v.id = 1`
+  );
+  if (!row) return null;
+  const runDate = formatDateOnlyUtc(row.run_date) ?? MODEL_CATALOG_UPDATED_AT;
+  const refresh = row.id === null ? DEFAULT_MODELS_CACHE_VERSION : `${runDate}-r${row.id}`;
+  const version = `${refresh}-m${row.models}`;
+  return includeContent ? `${version}-c${row.content}` : version;
 }
 
 function buildStaticCatalogWithRollingNew(nowMs: number): ModelCatalogItem[] {
@@ -496,6 +499,24 @@ export async function loadModelCatalog(
 
     if (mapped.length === 0) {
       throw new Error('No valid model_catalog_entries rows could be mapped');
+    }
+
+    // 与 /items/:id 的可见性保持一致，只按目录中的关联编号查找文章。
+    if (mapped.some(({ item }) => item.relatedItemId !== null)) {
+      const visible = await d1All<{ id: number }>(
+        db,
+        `SELECT i.id FROM items i
+         LEFT JOIN item_analyses a ON a.item_id = i.id
+         WHERE i.id IN (
+           SELECT related_item_id FROM model_catalog_entries WHERE related_item_id IS NOT NULL
+         ) AND LOWER(TRIM(COALESCE(a.verdict, ''))) <> 'skip'`
+      );
+      const visibleIds = new Set(visible.map(row => row.id));
+      for (const { item } of mapped) {
+        if (item.relatedItemId !== null && !visibleIds.has(item.relatedItemId)) {
+          item.relatedItemId = null;
+        }
+      }
     }
 
     const latestRunDate = await queryModelsCatalogUpdatedAt(db).catch(

@@ -174,12 +174,12 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
         expect(filtered.total).toBe(cat.count);
       }
 
-      // Linked late-2026 Fathom signal IDs match verified entries
+      // 旧库自增编号在新库中可能指向无关内容。
       const bySlug = new Map(MODEL_CATALOG.map((m) => [m.slug, m]));
-      expect(bySlug.get('gemini-live-duplex-1')?.relatedItemId).toBe(1328);
-      expect(bySlug.get('openai-skydive')?.relatedItemId).toBe(1057);
-      expect(bySlug.get('qwen-image-2-1')?.relatedItemId).toBe(945);
-      expect(bySlug.get('gemini-4-neon')?.relatedItemId).toBe(234);
+      expect(bySlug.get('gemini-live-duplex-1')?.relatedItemId).toBeNull();
+      expect(bySlug.get('openai-skydive')?.relatedItemId).toBeNull();
+      expect(bySlug.get('qwen-image-2-1')?.relatedItemId).toBeNull();
+      expect(bySlug.get('gemini-4-neon')?.relatedItemId).toBeNull();
     });
 
     it('supports category, access, freeOnly, newOnly, and case-insensitive bilingual q search', () => {
@@ -261,9 +261,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
         env
       );
       expect(res1.status).toBe(200);
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
 
       const body1 = (await res1.json()) as ModelCatalogResponse;
@@ -353,9 +351,7 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
       const res1 = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
       expect(res1.status).toBe(200);
       expect(res1.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-      expect(res1.headers.get('Cache-Control')).toBe(
-        'public, max-age=300, s-maxage=3600, stale-while-revalidate=7200'
-      );
+      expect(res1.headers.get('Cache-Control')).toBe('no-store');
       expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
       expect(res1.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res1.headers.get('X-Frame-Options')).toBe('DENY');

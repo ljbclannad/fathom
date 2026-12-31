@@ -260,7 +260,7 @@ export function ModelsGuidePage() {
   const isUnfiltered =
     scenario === 'all' && !directCnOnly && !freeOnly && debouncedQuery.length === 0;
 
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useQuery({
     queryKey: [
       'models-catalog',
       queryParams.category,
@@ -270,16 +270,18 @@ export function ModelsGuidePage() {
       queryParams.q ?? '',
     ],
     queryFn: () => api.fetchModels(queryParams),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     placeholderData: keepPreviousData,
     retry: 1,
   });
 
   useEffect(() => {
-    if (data && isUnfiltered) {
+    if (data && isUnfiltered && !isPlaceholderData) {
       setBaseStats({ total: data.total, newCount: data.newCount });
     }
-  }, [data, isUnfiltered]);
+  }, [data, isUnfiltered, isPlaceholderData]);
 
   const categoryCountMap = useMemo(() => {
     const map = new Map<string, number>();

@@ -46,8 +46,6 @@ function createCountingD1(db: D1Database): { db: D1Database; getCount: () => num
   return { db: wrapped, getCount: () => count };
 }
 
-const EXPECTED_SCHEMA_VERSION = '10';
-
 describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED non-caching', () => {
   const originalCachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
 
@@ -61,23 +59,29 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     }
   });
 
-  it('caches healthy UP response (MISS -> HIT with 0 extra SQL) and preserves backward-compatible JSON shape', async () => {
+  it('默认健康检查每次回源，不增加版本查询并保留原有响应字段', async () => {
     const mockCache = createMockEdgeCache();
     Object.defineProperty(globalThis, 'caches', {
       configurable: true,
       value: { default: mockCache.cache },
     });
 
-    const { db } = createTestD1();
+    const { db, adapter } = createTestD1();
+    const tables = adapter.rawDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ).all();
+    const businessTables = tables.filter(({ name }) =>
+      !String(name).startsWith('sqlite_') && name !== 'd1_migrations'
+    );
     const counting = createCountingD1(db);
     const env = createTestEnv({ DB: counting.db });
 
-    const res1 = await app.fetch(new Request('https://radar.manbangbang.com/api/health'), env);
+    const url = 'https://radar.manbangbang.com/api/health';
+    await mockCache.put(url, Response.json({ status: 'UP', schedule: { queued: 0 } }));
+    const res1 = await app.fetch(new Request(url), env);
     expect(res1.status).toBe(200);
-    expect(res1.headers.get('X-Fathom-Cache')).toBe('MISS');
-    expect(res1.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
-    );
+    expect(res1.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(res1.headers.get('Cache-Control')).toBe('no-store');
     expect(res1.headers.get('Vary')).toContain('Authorization');
     expect(res1.headers.get('Vary')).toContain('Cookie');
 
@@ -85,7 +89,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(body1).toMatchObject({
       status: 'UP',
       database: 'connected',
-      schemaVersion: EXPECTED_SCHEMA_VERSION,
+      schemaVersion: String(businessTables.length),
       llmMode: 'deepseek-chat',
       storageBackend: 'cloudflare-workers-d1',
       pipelineRunning: false,
@@ -96,16 +100,14 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(counting.getCount()).toBe(2); // SELECT 1 + schema count
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
-    // 2nd request hits edge cache with zero additional D1 queries
-    const res2 = await app.fetch(new Request('https://radar.manbangbang.com/api/health'), env);
+    const res2 = await app.fetch(new Request(url), env);
     expect(res2.status).toBe(200);
-    expect(res2.headers.get('X-Fathom-Cache')).toBe('HIT');
-    expect(res2.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=1800, stale-while-revalidate=3600'
-    );
-    const body2 = (await res2.json()) as HealthStatus;
-    expect(body2).toEqual(body1);
-    expect(counting.getCount()).toBe(2);
+    expect(res2.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(res2.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res2.json()).toMatchObject({ status: 'UP', database: 'connected' });
+    expect(counting.getCount()).toBe(4);
+    expect(mockCache.match).not.toHaveBeenCalled();
+    expect(mockCache.put).toHaveBeenCalledTimes(1);
   });
 
   it('never caches DEGRADED responses (no-store + X-Fathom-Skip-Cache: 1) and recovers cleanly on next UP check', async () => {
@@ -149,16 +151,18 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(mockCache.store.size).toBe(0);
     expect(((await appRes.json()) as HealthStatus).status).toBe('DEGRADED');
 
-    // Subsequent DB recovery immediately returns UP and populates edge cache
+    // 数据库恢复后立即返回正常状态，仍不缓存。
     const { db } = createTestD1();
     const recoveredRes = await app.fetch(
       new Request('https://radar.manbangbang.com/api/health'),
       createTestEnv({ DB: db })
     );
     expect(recoveredRes.status).toBe(200);
-    expect(recoveredRes.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(recoveredRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(recoveredRes.headers.get('Cache-Control')).toBe('no-store');
     expect(((await recoveredRes.json()) as HealthStatus).status).toBe('UP');
-    expect(mockCache.put).toHaveBeenCalledTimes(1);
+    expect(mockCache.match).not.toHaveBeenCalled();
+    expect(mockCache.put).not.toHaveBeenCalled();
   });
 
   it('bypasses edge cache and runs live DB checks for ?live=1 and ?db=1 (including DEGRADED state)', async () => {
@@ -172,17 +176,6 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     const counting = createCountingD1(db);
     const env = createTestEnv({ DB: counting.db });
 
-    // Populate public edge cache first via default /api/health
-    const cachedSeed = await app.fetch(
-      new Request('https://radar.manbangbang.com/api/health'),
-      env
-    );
-    expect(cachedSeed.headers.get('X-Fathom-Cache')).toBe('MISS');
-    expect(counting.getCount()).toBe(2);
-    expect(mockCache.put).toHaveBeenCalledTimes(1);
-
-    const matchCallsBefore = mockCache.match.mock.calls.length;
-
     // ?live=1 hits DB live and skips edge cache read/write
     const liveRes = await app.fetch(
       new Request('https://radar.manbangbang.com/api/health?live=1'),
@@ -191,9 +184,9 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(liveRes.status).toBe(200);
     expect(liveRes.headers.get('Cache-Control')).toBe('no-store');
     expect(liveRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
-    expect(mockCache.match).toHaveBeenCalledTimes(matchCallsBefore);
-    expect(mockCache.put).toHaveBeenCalledTimes(1);
-    expect(counting.getCount()).toBe(4);
+    expect(mockCache.match).not.toHaveBeenCalled();
+    expect(mockCache.put).not.toHaveBeenCalled();
+    expect(counting.getCount()).toBe(2);
     expect(((await liveRes.json()) as HealthStatus).database).toBe('connected');
 
     // ?db=1 also hits DB live and skips edge cache read/write
@@ -204,9 +197,9 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(dbRes.status).toBe(200);
     expect(dbRes.headers.get('Cache-Control')).toBe('no-store');
     expect(dbRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
-    expect(mockCache.match).toHaveBeenCalledTimes(matchCallsBefore);
-    expect(mockCache.put).toHaveBeenCalledTimes(1);
-    expect(counting.getCount()).toBe(6);
+    expect(mockCache.match).not.toHaveBeenCalled();
+    expect(mockCache.put).not.toHaveBeenCalled();
+    expect(counting.getCount()).toBe(4);
     expect(((await dbRes.json()) as HealthStatus).database).toBe('connected');
 
     // ?live=1 with unreachable DB returns DEGRADED + no-store + X-Fathom-Skip-Cache: 1 + BYPASS
@@ -218,7 +211,8 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     expect(liveDownRes.headers.get('Cache-Control')).toBe('no-store');
     expect(liveDownRes.headers.get('X-Fathom-Skip-Cache')).toBe('1');
     expect(liveDownRes.headers.get('X-Fathom-Cache')).toBe('BYPASS');
-    expect(mockCache.put).toHaveBeenCalledTimes(1);
+    expect(mockCache.match).not.toHaveBeenCalled();
+    expect(mockCache.put).not.toHaveBeenCalled();
     const liveDownBody = (await liveDownRes.json()) as HealthStatus;
     expect(liveDownBody.status).toBe('DEGRADED');
     expect(liveDownBody.database).toBe('unreachable');

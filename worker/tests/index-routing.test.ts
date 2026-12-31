@@ -281,9 +281,7 @@ describe('worker entrypoint routing & middleware', () => {
     );
     expect(feedRes.status).toBe(200);
     expect(feedRes.headers.get('Content-Type')).toBe('application/rss+xml; charset=UTF-8');
-    expect(feedRes.headers.get('Cache-Control')).toBe(
-      'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
-    );
+    expect(feedRes.headers.get('Cache-Control')).toBe('no-store');
     const xml = await feedRes.text();
     expect(xml).toContain('<rss version="2.0"');
     expect(xml).toContain('[92分] Agent &amp; Eval &lt;Guide&gt;');
