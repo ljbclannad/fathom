@@ -3,6 +3,7 @@ import { runFetchCycle, SubrequestBudget } from '../src/collectors/pipeline';
 import { d1All, d1First } from '../src/dbD1';
 import worker, { DAILY_MODELS_REFRESH_CRON, MAIN_FETCH_CRON } from '../src/index';
 import { runDailyModelsRefresh } from '../src/lib/modelsRefresh';
+import { queryModelsCatalogUpdatedAt, resolveModelsCatalogCacheVersion } from '../src/lib/modelsStore';
 import { healthRoutes } from '../src/routes/health';
 import type { WorkerEnv } from '../src/types';
 import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
@@ -302,10 +303,60 @@ describe('调度告警', () => {
     const env = { ASSETS, DB: db };
     expect(await runDailyModelsRefresh(env)).toMatchObject({
       status: 'partial', updatedAt: '2026-12-31', llmCalled: false,
+      errors: ['OpenRouter HTTP 503'], errorMessage: '模型发现部分失败；OpenRouter HTTP 503',
     });
+    expect(await d1First(db, "SELECT error_message FROM model_catalog_refresh_runs WHERE status = 'partial'"))
+      .toEqual({ error_message: '模型发现部分失败；OpenRouter HTTP 503' });
     expect(await runDailyModelsRefresh(env)).toMatchObject({
       status: 'ok', updatedAt: '2027-01-01', llmCalled: false,
+      errors: [], errorMessage: null,
     });
+  });
+
+  it.each([
+    ['OpenRouter 返回 503', false, true, 'partial', 1],
+    ['站内查询失败', true, false, 'partial', 1],
+    ['双源失败', true, true, 'error', 2],
+  ] as const)('%s时按独立故障告警，恢复后刷新成功时间和缓存版本', async (
+    _, itemsFailed, routerFailed, status, failures
+  ) => {
+    const { db } = createTestD1({ seedSources: false });
+    const env = { ASSETS, DB: db };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ data: [] }));
+    await scheduled(env, DAILY_MODELS_REFRESH_CRON);
+    const version = await resolveModelsCatalogCacheVersion(db);
+    expect(await queryModelsCatalogUpdatedAt(db)).toBe('2027-01-01');
+
+    vi.setSystemTime(NOW + 24 * HOUR);
+    const prepare = db.prepare.bind(db);
+    const query = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      if (itemsFailed && sql.includes('FROM items i')) throw new Error('私密数据库信息');
+      return prepare(sql);
+    });
+    if (routerFailed) vi.mocked(fetch).mockResolvedValueOnce(new Response('私密响应', { status: 503 }));
+    const run = scheduled(env, DAILY_MODELS_REFRESH_CRON);
+    if (status === 'error') await expect(run).rejects.toThrow();
+    else await run;
+    query.mockRestore();
+
+    const alert = { task: 'models', status, failures };
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({
+      status: 'DEGRADED', tasks: [{ ...alert, lastSuccessAt: new Date(NOW).toISOString() }],
+    });
+    expect(warn).toHaveBeenCalledWith('[fathom-worker] 定时任务告警', [alert]);
+    expect(await queryModelsCatalogUpdatedAt(db)).toBe('2027-01-01');
+    expect(await resolveModelsCatalogCacheVersion(db)).toBe(version);
+
+    warn.mockClear();
+    vi.setSystemTime(NOW + 48 * HOUR);
+    await scheduled(env, DAILY_MODELS_REFRESH_CRON);
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({
+      status: 'UP', tasks: [{ task: 'models', status: 'ok', failures: 0, lastSuccessAt: new Date().toISOString() }],
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(await queryModelsCatalogUpdatedAt(db)).toBe('2027-01-03');
+    expect(await resolveModelsCatalogCacheVersion(db)).not.toBe(version);
   });
 
   it('模型刷新记录写失败时返回脱敏错误，不宣告成功', async () => {
@@ -330,6 +381,7 @@ describe('调度告警', () => {
     vi.mocked(fetch).mockRejectedValue(new DOMException('私密地址', 'TimeoutError'));
     const result = await runDailyModelsRefresh({ ASSETS, DB: db });
     expect(result.status).toBe('error');
+    expect(result.errors).toEqual(['站内模型候选查询失败', 'OpenRouter 请求超时']);
     expect(result.updatedAt).toBe('2026-12-31');
     expect(JSON.stringify(result)).not.toContain('私密');
     await expect(scheduled({ ASSETS, DB: db }, DAILY_MODELS_REFRESH_CRON)).rejects.toThrow();

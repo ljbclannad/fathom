@@ -1372,9 +1372,10 @@ export async function runDailyModelsRefresh(
     status = synthesis.llmCalled ? 'error' : 'skipped';
   } else if (items === null || openRouterRes.error) {
     status = 'partial';
-    errors.unshift('模型发现部分失败');
   }
 
+  // 调度按 errors 的条数统计故障，汇总文案只用于展示和记录。
+  const errorPrefix = status === 'partial' ? '模型发现部分失败；' : '';
   try {
     await recordRefreshRun(db, {
       runDate,
@@ -1387,7 +1388,7 @@ export async function runDailyModelsRefresh(
       rejectedCount: synthesis.rejectedCount,
       llmCalled: synthesis.llmCalled,
       llmModel: synthesis.llmModel,
-      errorMessage: errors.join('；') || null,
+      errorMessage: errorPrefix + errors.join('；') || null,
     });
   } catch {
     status = 'error';
@@ -1412,7 +1413,7 @@ export async function runDailyModelsRefresh(
     rejectedCount: synthesis.rejectedCount,
     totalCatalogModels: existingSlugs.size,
     updatedAt,
-    errorMessage: errors.join('；') || null,
+    errorMessage: errorPrefix + errors.join('；') || null,
     errors,
   };
 }
