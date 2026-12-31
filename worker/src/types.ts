@@ -377,6 +377,7 @@ export interface ModelsRefreshRunSummary {
   rejectedCount: number;
   totalCatalogModels: number;
   updatedAt: string;
+  errorMessage?: string | null;
   errors: string[];
 }
 

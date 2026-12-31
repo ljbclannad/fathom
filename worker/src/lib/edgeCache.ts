@@ -1,5 +1,11 @@
 import type { MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../types';
+import {
+  DEFAULT_MODELS_CACHE_VERSION,
+  resolveModelsCatalogCacheVersion,
+} from './modelsStore';
+
+export { DEFAULT_MODELS_CACHE_VERSION };
 
 export interface EdgeCachePolicy {
   maxAge: number;
@@ -194,6 +200,114 @@ export function getDefaultEdgeCache(): Cache | null {
   return cfCaches.default ?? null;
 }
 
+export function buildAssetVersionedCacheKey(
+  reqUrl: string,
+  baseHtmlRes: Response,
+  baseHtml: string,
+  modelsCacheVersion?: string
+): Request {
+  const assetFingerprint =
+    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
+    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
+    'default';
+
+  const parsed = new URL(reqUrl);
+  parsed.searchParams.delete('__asset');
+  if (modelsCacheVersion) {
+    parsed.searchParams.delete('__mv');
+  }
+  const canonicalReq = buildCanonicalCacheKey(parsed.toString());
+  const versionedUrl = new URL(canonicalReq.url);
+  versionedUrl.searchParams.set('__asset', assetFingerprint);
+  if (modelsCacheVersion) {
+    versionedUrl.searchParams.set('__mv', modelsCacheVersion);
+  }
+  return new Request(versionedUrl.toString(), { method: 'GET' });
+}
+
+async function buildModelsVersionedCacheKey(
+  db: D1Database | undefined,
+  rawUrl: string
+): Promise<Request> {
+  const parsed = new URL(rawUrl);
+  // Remove any caller-supplied __mv before canonical sorting so parameter ordering stays deterministic.
+  parsed.searchParams.delete('__mv');
+  const canonicalReq = buildCanonicalCacheKey(parsed.toString());
+  const url = new URL(canonicalReq.url);
+  const version = await resolveModelsCatalogCacheVersion(db);
+  url.searchParams.set('__mv', version);
+  return new Request(url.toString(), { method: 'GET' });
+}
+
+export interface PurgeModelsEdgeCacheOptions {
+  assets?: Fetcher;
+  origins: readonly string[];
+}
+
+export async function purgeModelsEdgeCache(
+  options: PurgeModelsEdgeCacheOptions
+): Promise<string[]> {
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache || typeof edgeCache.delete !== 'function') {
+    return [];
+  }
+
+  const normalizedOrigins = Array.from(
+    new Set(
+      options.origins
+        .map((raw) => {
+          try {
+            return new URL(raw).origin;
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean)
+    )
+  );
+  if (normalizedOrigins.length === 0) {
+    return [];
+  }
+
+  const keysToDelete = new Map<string, Request>();
+  const addDeleteKey = (req: Request) => {
+    keysToDelete.set(req.url, req);
+  };
+
+  for (const origin of normalizedOrigins) {
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/api/models`));
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/models`));
+    addDeleteKey(buildCanonicalCacheKey(`${origin}/sitemap.xml`));
+
+    if (options.assets && typeof options.assets.fetch === 'function') {
+      try {
+        const baseHtmlRes = await options.assets.fetch(new Request(`${origin}/`));
+        if (baseHtmlRes.ok) {
+          const baseHtml = await baseHtmlRes.text();
+          addDeleteKey(buildAssetVersionedCacheKey(`${origin}/models`, baseHtmlRes, baseHtml));
+        }
+      } catch {
+        // Best-effort asset-versioned /models HTML cache eviction
+      }
+    }
+  }
+
+  const purged: string[] = [];
+  await Promise.all(
+    Array.from(keysToDelete.values()).map(async (key) => {
+      try {
+        const deleted = await edgeCache.delete(key);
+        if (deleted) {
+          purged.push(key.url);
+        }
+      } catch {
+        // Best-effort cache eviction; never fail refresh
+      }
+    })
+  );
+  return purged;
+}
+
 export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (c.req.method !== 'GET') {
     await next();
@@ -224,7 +338,11 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   }
 
   const edgeCache = getDefaultEdgeCache();
-  const cacheKey = buildCanonicalCacheKey(c.req.url);
+  const normalizedPath = normalizePathname(pathname);
+  const cacheKey =
+    edgeCache && normalizedPath === '/api/models'
+      ? await buildModelsVersionedCacheKey(c.env?.DB, c.req.url)
+      : buildCanonicalCacheKey(c.req.url);
 
   if (edgeCache) {
     try {
@@ -235,7 +353,6 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
         }
-        const normalizedPath = normalizePathname(pathname);
         if (normalizedPath === '/sitemap.xml' || normalizedPath === '/llms.txt') {
           if (!headers.has('X-Content-Type-Options')) {
             headers.set('X-Content-Type-Options', 'nosniff');

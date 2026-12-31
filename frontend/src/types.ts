@@ -387,3 +387,21 @@ export interface ModelsQueryParams {
   newOnly?: boolean;
   q?: string;
 }
+
+export interface ModelsRefreshRunSummary {
+  runDate: string;
+  status: 'ok' | 'skipped' | 'error';
+  seededCount: number;
+  discoveredItemCandidates: number;
+  discoveredOpenRouterCandidates: number;
+  dedupedCandidates: number;
+  llmCalled: boolean;
+  llmModel: string | null;
+  insertedCount: number;
+  updatedCount: number;
+  rejectedCount: number;
+  totalCatalogModels: number;
+  updatedAt: string;
+  errorMessage?: string | null;
+  errors: string[];
+}

@@ -43,8 +43,32 @@ export const MODELS_ITEM_SCAN_LIMIT = 80;
 export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 export const OPENROUTER_LOOKBACK_DAYS = 21;
 export const OPENROUTER_FETCH_TIMEOUT_MS = 5_000;
-export const MAX_LLM_CANDIDATES = 10;
-export const MAX_UPSERT_PER_RUN = 5;
+export const MAX_LLM_CANDIDATES = 8;
+export const MAX_UPSERT_PER_RUN = 3;
+export const HTTP_LLM_TIMEOUT_MS = 90_000;
+export const CRON_LLM_TIMEOUT_MS = 120_000;
+
+export type ModelsRefreshTrigger = 'http' | 'cron';
+
+export interface RunDailyModelsRefreshOptions {
+  nowMs?: number;
+  dbOverride?: D1Database;
+  trigger?: ModelsRefreshTrigger;
+  llmTimeoutMs?: number;
+}
+
+export function resolveModelsRefreshLlmTimeoutMs(
+  options?: Pick<RunDailyModelsRefreshOptions, 'trigger' | 'llmTimeoutMs'>
+): number {
+  if (
+    typeof options?.llmTimeoutMs === 'number' &&
+    Number.isFinite(options.llmTimeoutMs) &&
+    options.llmTimeoutMs > 0
+  ) {
+    return Math.floor(options.llmTimeoutMs);
+  }
+  return options?.trigger === 'cron' ? CRON_LLM_TIMEOUT_MS : HTTP_LLM_TIMEOUT_MS;
+}
 
 const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
@@ -842,7 +866,7 @@ export function validateAndSanitizeLlmModel(
 function buildRefreshSystemPrompt(): string {
   return [
     'You are Fathom\'s plain-language AI model catalog editor.',
-    'Review the candidate AI model announcements and select ONLY genuinely noteworthy, mainstream consumer- or developer-relevant NEW model releases (at most 5 entries; return {"models": []} if none merit inclusion).',
+    'Review the candidate AI model announcements and select ONLY genuinely noteworthy, mainstream consumer- or developer-relevant NEW or major-version model releases (at most ' + MAX_UPSERT_PER_RUN + ' entries per run; return {"models": []} if none merit inclusion).',
     'Skip minor point patches, duplicate announcements of models already in the existing catalog, pure developer SDK wrappers, benchmarks without a new model, or obscure experimental weights.',
     'Write warm, plain-language bilingual descriptions (Simplified Chinese + concise English) avoiding geek jargon (never use MoE, TTFT, FP8, SWE-Bench, Context Window, MCP, Agent Harness, or tokens/sec).',
     'Hard rules:',
@@ -885,7 +909,7 @@ function buildRefreshUserPrompt(
     'Existing catalog entries (do NOT duplicate these):',
     existingSummary || '(none)',
     '',
-    'New candidate releases to evaluate (select at most 5 worthy releases):',
+    `New candidate releases to evaluate (select at most ${MAX_UPSERT_PER_RUN} worthy new or major-version releases):`,
     ...candidateLines,
   ].join('\n');
 }
@@ -894,7 +918,8 @@ export async function synthesizeModelsWithLlm(
   env: Partial<WorkerEnv>,
   candidates: readonly ModelDiscoveryCandidate[],
   existingEntries: readonly ExistingCatalogIdentity[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  llmTimeoutMs: number = HTTP_LLM_TIMEOUT_MS
 ): Promise<{
   entries: SynthesizedModelEntry[];
   rejectedCount: number;
@@ -925,6 +950,10 @@ export async function synthesizeModelsWithLlm(
 
   const baseUrl = (env.FATHOM_LLM_BASE_URL?.trim() || DEFAULT_LLM_BASE_URL).replace(/\/+$/, '');
   const model = env.FATHOM_LLM_MODEL?.trim() || DEFAULT_LLM_MODEL;
+  const effectiveTimeoutMs =
+    typeof llmTimeoutMs === 'number' && Number.isFinite(llmTimeoutMs) && llmTimeoutMs > 0
+      ? Math.floor(llmTimeoutMs)
+      : HTTP_LLM_TIMEOUT_MS;
 
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
@@ -942,7 +971,7 @@ export async function synthesizeModelsWithLlm(
           { role: 'user', content: buildRefreshUserPrompt(candidates, existingEntries) },
         ],
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
     });
 
     if (!response.ok) {
@@ -1049,7 +1078,12 @@ export async function synthesizeModelsWithLlm(
       error: null,
     };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    const error = isTimeout
+      ? `LLM request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s`
+      : err instanceof Error
+        ? err.message
+        : String(err);
     console.warn(`[fathom-worker] Daily models LLM synthesis failed: ${error}`);
     return {
       entries: [],
@@ -1192,12 +1226,13 @@ async function recordRefreshRun(
 
 export async function runDailyModelsRefresh(
   env: Partial<WorkerEnv>,
-  options?: { nowMs?: number; dbOverride?: D1Database }
+  options?: RunDailyModelsRefreshOptions
 ): Promise<ModelsRefreshRunSummary> {
   const nowMs =
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
       ? options.nowMs
       : Date.now();
+  const llmTimeoutMs = resolveModelsRefreshLlmTimeoutMs(options);
   const runDate = formatDateOnlyUtc(nowMs) ?? new Date().toISOString().slice(0, 10);
   const errors: string[] = [];
 
@@ -1241,6 +1276,7 @@ export async function runDailyModelsRefresh(
       rejectedCount: 0,
       totalCatalogModels: MODEL_CATALOG.length,
       updatedAt: MODEL_CATALOG_UPDATED_AT,
+      errorMessage: message.slice(0, 1000),
       errors: [message],
     };
   }
@@ -1305,7 +1341,8 @@ export async function runDailyModelsRefresh(
     env,
     dedupedCandidates,
     existingEntries,
-    nowMs
+    nowMs,
+    llmTimeoutMs
   );
 
   if (synthesis.error) {
@@ -1383,6 +1420,7 @@ export async function runDailyModelsRefresh(
     rejectedCount: synthesis.rejectedCount,
     totalCatalogModels: existingSlugs.size,
     updatedAt,
+    errorMessage,
     errors,
   };
 }

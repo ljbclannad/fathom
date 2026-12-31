@@ -400,6 +400,37 @@ export async function queryModelsCatalogUpdatedAt(db: D1Database): Promise<strin
   return maxIsoDate([latestRunDate, MODEL_CATALOG_UPDATED_AT], MODEL_CATALOG_UPDATED_AT);
 }
 
+export const DEFAULT_MODELS_CACHE_VERSION = '0';
+
+/**
+ * Returns a globally consistent cache generation token backed by D1 so successful refreshes
+ * invalidate /api/models and /models caches across all Cloudflare data centers.
+ */
+export async function resolveModelsCatalogCacheVersion(
+  db?: D1Database | null
+): Promise<string> {
+  if (!db) {
+    return DEFAULT_MODELS_CACHE_VERSION;
+  }
+  try {
+    const row = await d1First<{ id?: number | string; run_date?: unknown }>(
+      db,
+      `SELECT id, run_date
+       FROM model_catalog_refresh_runs
+       WHERE status = 'ok'
+       ORDER BY id DESC
+       LIMIT 1`
+    );
+    if (!row || row.id === null || row.id === undefined) {
+      return DEFAULT_MODELS_CACHE_VERSION;
+    }
+    const runDate = formatDateOnlyUtc(row.run_date) ?? MODEL_CATALOG_UPDATED_AT;
+    return `${runDate}-r${String(row.id)}`;
+  } catch {
+    return DEFAULT_MODELS_CACHE_VERSION;
+  }
+}
+
 function buildStaticCatalogWithRollingNew(nowMs: number): ModelCatalogItem[] {
   return MODEL_CATALOG.map((model) => ({
     ...model,

@@ -8,8 +8,13 @@ import {
   MODEL_CATALOG_UPDATED_AT,
 } from '../src/lib/modelsCatalog';
 import {
+  CRON_LLM_TIMEOUT_MS,
   deduplicateDiscoveryCandidates,
   fetchOpenRouterCandidates,
+  HTTP_LLM_TIMEOUT_MS,
+  MAX_LLM_CANDIDATES,
+  MAX_UPSERT_PER_RUN,
+  resolveModelsRefreshLlmTimeoutMs,
   runDailyModelsRefresh,
   validateAndSanitizeLlmModel,
   type ModelDiscoveryCandidate,
@@ -377,7 +382,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       });
     });
 
-    it('synthesizes new models via 1 mocked DeepSeek call using FATHOM_LLM_*, merges OpenRouter, respects dedup & 5-upsert cap', async () => {
+    it('synthesizes new models via 1 mocked DeepSeek call using FATHOM_LLM_*, merges OpenRouter, respects dedup & 3-upsert cap', async () => {
       const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
       const { db } = createTestD1({ seedSources: false });
       await seedModelCatalogIfEmpty(db);
@@ -404,9 +409,15 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         publishedAt: '2026-12-22T08:00:00.000Z',
         score: 90,
       });
-      const llmRequests: Array<{ url: string; auth: string | null; model: string }> = [];
+      const llmRequests: Array<{
+        url: string;
+        auth: string | null;
+        model: string;
+        systemPrompt: string;
+        userPrompt: string;
+      }> = [];
 
-      // Return 6 valid models to prove the 5-upsert hard cap
+      // Return 6 valid models to prove the 3-upsert hard cap (4th-6th dropped)
       const sixValidModels = [
         makeValidLlmModel({ slug: 'deepseek-v4', name: 'DeepSeek-V4', relatedItemId: 2001 }),
         makeValidLlmModel({ slug: 'claude-4-5-sonnet', name: 'Claude 4.5 Sonnet', vendor: 'Anthropic', vendorBadge: 'A', vendorColor: 'amber', accessType: 'overseas', pricingTier: 'freemium', officialUrl: 'https://claude.ai/', relatedItemId: 2002 }),
@@ -460,11 +471,16 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         }
         if (url.includes('/chat/completions')) {
           const headers = new Headers(init?.headers);
-          const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            model?: string;
+            messages?: Array<{ role?: string; content?: string }>;
+          };
           llmRequests.push({
             url,
             auth: headers.get('Authorization'),
             model: body.model ?? '',
+            systemPrompt: body.messages?.find((m) => m.role === 'system')?.content ?? '',
+            userPrompt: body.messages?.find((m) => m.role === 'user')?.content ?? '',
           });
           return new Response(
             JSON.stringify({
@@ -482,21 +498,23 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         dbOverride: db,
       });
 
-      expect(llmRequests).toEqual([
-        {
-          url: 'https://api.deepseek.test/v1/chat/completions',
-          auth: 'Bearer test-deepseek-secret-key',
-          model: 'deepseek-chat',
-        },
-      ]);
+      expect(llmRequests).toHaveLength(1);
+      expect(llmRequests[0]).toMatchObject({
+        url: 'https://api.deepseek.test/v1/chat/completions',
+        auth: 'Bearer test-deepseek-secret-key',
+        model: 'deepseek-chat',
+      });
+      expect(llmRequests[0].systemPrompt).toContain(`at most ${MAX_UPSERT_PER_RUN} entries per run`);
+      expect(llmRequests[0].userPrompt).toContain(`at most ${MAX_UPSERT_PER_RUN} worthy`);
       expect(summary.status).toBe('ok');
+      expect(summary.errorMessage).toBeNull();
       expect(summary.llmCalled).toBe(true);
       expect(summary.llmModel).toBe('deepseek-chat');
       expect(summary.discoveredItemCandidates).toBe(3); // includes 1328 before dedup
       expect(summary.discoveredOpenRouterCandidates).toBe(4); // excludes old model
       expect(summary.dedupedCandidates).toBe(5); // deepseek-v4 merged + 1328 dropped
-      expect(summary.insertedCount).toBe(5);
-      expect(summary.rejectedCount).toBe(1); // 6th model dropped
+      expect(summary.insertedCount).toBe(3);
+      expect(summary.rejectedCount).toBe(3); // 4th-6th models dropped
       const insertedRows = await d1All<{ slug: string }>(
         db,
         `SELECT slug FROM model_catalog_entries WHERE source <> 'curated' ORDER BY slug ASC`
@@ -505,12 +523,58 @@ describe('Daily /models automated refresh & Neon persistence', () => {
         [
           'claude-4-5-sonnet',
           'deepseek-v4',
-          'glm-5-flash',
-          'minimax-m2',
           'mistral-large-3',
         ].sort()
       );
-      expect(summary.totalCatalogModels).toBe(17); // 12 curated preserved + 5 new
+      expect(summary.totalCatalogModels).toBe(15); // 12 curated preserved + 3 new
+    });
+
+    it('enforces updated timeout constants, trigger timeout resolution, and MAX_LLM_CANDIDATES = 8 cap', () => {
+      expect(HTTP_LLM_TIMEOUT_MS).toBe(90_000);
+      expect(CRON_LLM_TIMEOUT_MS).toBe(120_000);
+      expect(MAX_UPSERT_PER_RUN).toBe(3);
+      expect(MAX_LLM_CANDIDATES).toBe(8);
+
+      expect(resolveModelsRefreshLlmTimeoutMs()).toBe(90_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ trigger: 'http' })).toBe(90_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ trigger: 'cron' })).toBe(120_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ trigger: 'cron', llmTimeoutMs: 75_000 })).toBe(75_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ llmTimeoutMs: 0 })).toBe(90_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ trigger: 'cron', llmTimeoutMs: -1 })).toBe(120_000);
+      expect(resolveModelsRefreshLlmTimeoutMs({ llmTimeoutMs: Number.NaN })).toBe(90_000);
+
+      const itemCandidates: ModelDiscoveryCandidate[] = Array.from({ length: 4 }, (_, idx) => ({
+        source: 'auto_item',
+        name: `Scored Model ${idx + 1}`,
+        slugHint: `scored-model-${idx + 1}`,
+        vendorHint: 'OpenAI',
+        releasedAt: '2026-12',
+        url: `https://example.com/scored-${idx + 1}`,
+        relatedItemId: 3001 + idx,
+        summary: 'Major model launch',
+        score: 95 - idx,
+      }));
+      const openRouterCandidates: ModelDiscoveryCandidate[] = Array.from({ length: 8 }, (_, idx) => ({
+        source: 'auto_openrouter',
+        name: `Router Model ${idx + 1}`,
+        slugHint: `router-model-${idx + 1}`,
+        vendorHint: 'Mistral',
+        releasedAt: '2026-12',
+        url: `https://example.com/router-${idx + 1}`,
+        relatedItemId: null,
+        summary: 'OpenRouter model entry',
+        score: null,
+      }));
+
+      const deduped = deduplicateDiscoveryCandidates(itemCandidates, openRouterCandidates, []);
+      expect(deduped).toHaveLength(MAX_LLM_CANDIDATES);
+      expect(deduped.slice(0, 4).map((c) => c.slugHint)).toEqual([
+        'scored-model-1',
+        'scored-model-2',
+        'scored-model-3',
+        'scored-model-4',
+      ]);
+      expect(deduped.slice(4).every((c) => c.source === 'auto_openrouter')).toBe(true);
     });
 
     it('treats OpenRouter errors as non-fatal and still processes Neon item candidates', async () => {
@@ -815,6 +879,348 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       const summary = (await adminRes.json()) as ModelsRefreshRunSummary;
       expect(summary.status).toBe('ok');
       expect(summary.llmCalled).toBe(false);
+    });
+
+    it('uses 90s LLM timeout for HTTP refresh, 120s for Cron refresh, and records readable timeout errorMessage', async () => {
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      await seedRefreshItem(db, {
+        id: 2001,
+        title: 'Introducing DeepSeek-V4',
+        canonicalUrl: 'https://api-docs.deepseek.com/news/v4',
+        publishedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        score: 94,
+      });
+      const env = createTestEnv({ DB: db });
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      // 1) HTTP refresh passes 90_000ms and maps TimeoutError to a clear message
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        if (url.includes('/chat/completions')) {
+          throw new DOMException('The operation timed out.', 'TimeoutError');
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const adminJwt = await signJwt(
+        { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+        env.FATHOM_AUTH_JWT_SECRET!
+      );
+      const httpRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models/refresh', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminJwt.token}` },
+        }),
+        env
+      );
+      expect(httpRes.status).toBe(200);
+      const httpSummary = (await httpRes.json()) as ModelsRefreshRunSummary;
+      expect(httpSummary.status).toBe('error');
+      expect(httpSummary.errorMessage).toContain('LLM request timed out after 90s');
+      expect(httpSummary.errors.some((e) => e.includes('90s'))).toBe(true);
+      expect(timeoutSpy).toHaveBeenCalledWith(HTTP_LLM_TIMEOUT_MS);
+
+      const recordedRuns = await d1All<Record<string, unknown>>(
+        db,
+        'SELECT status, error_message FROM model_catalog_refresh_runs ORDER BY id ASC'
+      );
+      expect(recordedRuns).toHaveLength(1);
+      expect(recordedRuns[0].status).toBe('error');
+      expect(String(recordedRuns[0].error_message)).toContain('90s');
+
+      // 2) Cron refresh passes 120_000ms
+      timeoutSpy.mockClear();
+      vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        if (url.includes('/chat/completions')) {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: JSON.stringify({ models: [] }) } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const pending: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil: (p: Promise<unknown>) => {
+          pending.push(p);
+        },
+        passThroughOnException: () => {},
+      } as unknown as ExecutionContext;
+
+      await workerEntry.scheduled(
+        {
+          cron: DAILY_MODELS_REFRESH_CRON,
+          scheduledTime: Date.now(),
+          noRetry: () => {},
+        } as ScheduledController,
+        env,
+        ctx
+      );
+      await Promise.all(pending);
+      expect(timeoutSpy).toHaveBeenCalledWith(CRON_LLM_TIMEOUT_MS);
+    });
+
+    it('invalidates /api/models and /models across PoPs via shared D1 generation and purges local /sitemap.xml', async () => {
+      const createPopCache = () => {
+        const store = new Map<string, Response>();
+        const match = vi.fn(async (req: RequestInfo | URL) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          const hit = store.get(key);
+          return hit ? hit.clone() : undefined;
+        });
+        const put = vi.fn(async (req: RequestInfo | URL, res: Response) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          store.set(key, res.clone());
+        });
+        const del = vi.fn(async (req: RequestInfo | URL) => {
+          const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+          return store.delete(key);
+        });
+        return { store, match, put, del, cache: { match, put, delete: del } as unknown as Cache };
+      };
+      const setEdgeCache = (cache: Cache) => {
+        Object.defineProperty(globalThis, 'caches', {
+          configurable: true,
+          value: { default: cache },
+        });
+      };
+
+      const popACache = createPopCache();
+      const popBCache = createPopCache();
+
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      const env = createTestEnv({ DB: db });
+      const adminJwt = await signJwt(
+        { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+        env.FATHOM_AUTH_JWT_SECRET!
+      );
+
+      // 1) Prime remote PoP B for /api/models (including arbitrary queries) and /models
+      setEdgeCache(popBCache.cache);
+      const apiPrime = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
+      expect(apiPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const apiHit = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
+      expect(apiHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(((await apiHit.json()) as ModelCatalogResponse).total).toBe(12);
+
+      const searchPrime = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const searchHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(((await searchHit.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek',
+      ]);
+
+      const categoryPrime = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const categoryHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      const ssrPrime = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
+      expect(ssrPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const ssrHit = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
+      expect(ssrHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      // 2) Prime /sitemap.xml in PoP A (where refreshes execute)
+      setEdgeCache(popACache.cache);
+      const sitemapPrime = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(sitemapPrime.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const sitemapHit = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(sitemapHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      // 3) Seed candidate item; error refresh MUST NOT call delete or churn the shared D1 generation
+      await seedRefreshItem(db, {
+        id: 2001,
+        title: 'Introducing DeepSeek-V4',
+        canonicalUrl: 'https://api-docs.deepseek.com/news/v4',
+        publishedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        score: 94,
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        if (url.includes('/chat/completions')) {
+          return new Response('Upstream Error', { status: 502 });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const errRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models/refresh', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminJwt.token}` },
+        }),
+        env
+      );
+      expect(((await errRes.json()) as ModelsRefreshRunSummary).status).toBe('error');
+      expect(popACache.del).not.toHaveBeenCalled();
+
+      setEdgeCache(popBCache.cache);
+      const searchStillHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchStillHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      const ssrStillHit = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
+      expect(ssrStillHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      // 4) Successful refresh in PoP A appends status='ok' row to D1 and evicts local /sitemap.xml
+      setEdgeCache(popACache.cache);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        if (url.includes('/chat/completions')) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      models: [makeValidLlmModel({ slug: 'deepseek-v4', name: 'DeepSeek-V4', relatedItemId: 2001 })],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const okRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models/refresh', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminJwt.token}` },
+        }),
+        env
+      );
+      const okSummary = (await okRes.json()) as ModelsRefreshRunSummary;
+      expect(okSummary.status).toBe('ok');
+      expect(okSummary.insertedCount).toBe(1);
+      expect(okSummary.errorMessage).toBeNull();
+
+      const deletedUrls = popACache.del.mock.calls.map(([req]) =>
+        typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url
+      );
+      expect(deletedUrls).toContain('https://radar.manbangbang.com/api/models');
+      expect(deletedUrls).toContain('https://radar.manbangbang.com/sitemap.xml');
+      expect(deletedUrls.some((u) => u.startsWith('https://radar.manbangbang.com/models?__asset='))).toBe(true);
+
+      const sitemapAfter = await app.fetch(new Request('https://radar.manbangbang.com/sitemap.xml'), env);
+      expect(sitemapAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await sitemapAfter.text()).toContain(
+        `<loc>https://radar.manbangbang.com/models</loc>\n    <lastmod>${todayIso}T00:00:00.000Z</lastmod>`
+      );
+
+      // 5) Remote PoP B (never deleted or written to during refresh) immediately misses on all variants
+      setEdgeCache(popBCache.cache);
+      expect(popBCache.del).not.toHaveBeenCalled();
+
+      const apiAfter = await app.fetch(new Request('https://radar.manbangbang.com/api/models'), env);
+      expect(apiAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const apiAfterBody = (await apiAfter.json()) as ModelCatalogResponse;
+      expect(apiAfterBody.total).toBe(13);
+      expect(apiAfterBody.updatedAt).toBe(todayIso);
+      expect(apiAfterBody.models.some((m) => m.slug === 'deepseek-v4')).toBe(true);
+
+      const searchAfter = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(((await searchAfter.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek-v4',
+        'deepseek',
+      ]);
+      const searchAfterHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek'),
+        env
+      );
+      expect(searchAfterHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+
+      const categoryAfter = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?category=coding&access=direct_cn'),
+        env
+      );
+      expect(categoryAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(
+        ((await categoryAfter.json()) as ModelCatalogResponse).models.some(
+          (m) => m.slug === 'deepseek-v4'
+        )
+      ).toBe(true);
+
+      // Caller-supplied __mv cannot bypass the shared D1 generation
+      const spoofedRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models?q=deepseek&__mv=0'),
+        env
+      );
+      expect(spoofedRes.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(((await spoofedRes.json()) as ModelCatalogResponse).models.map((m) => m.slug)).toEqual([
+        'deepseek-v4',
+        'deepseek',
+      ]);
+
+      const ssrAfter = await app.fetch(new Request('https://radar.manbangbang.com/models'), env);
+      expect(ssrAfter.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const ssrAfterHtml = await ssrAfter.text();
+      expect(ssrAfterHtml).toContain('DeepSeek-V4');
+      expect(ssrAfterHtml).toContain(`更新于 ${todayIso}`);
+
+      const ssrSpoofedHit = await app.fetch(
+        new Request('https://radar.manbangbang.com/models?__mv=0'),
+        env
+      );
+      expect(ssrSpoofedHit.headers.get('X-Fathom-Cache')).toBe('HIT');
+      expect(await ssrSpoofedHit.text()).toContain('DeepSeek-V4');
+
+      // 6) Cache object without .delete method must not break refresh
+      setEdgeCache({ match: popACache.match, put: popACache.put } as unknown as Cache);
+      vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+      const noDeleteRes = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/models/refresh', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminJwt.token}` },
+        }),
+        env
+      );
+      expect(noDeleteRes.status).toBe(200);
+      expect(((await noDeleteRes.json()) as ModelsRefreshRunSummary).status).toBe('ok');
     });
 
     it('renders dynamic DB models and updatedAt in /models SSR and updates /sitemap.xml lastmod dynamically', async () => {

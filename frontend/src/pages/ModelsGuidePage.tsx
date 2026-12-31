@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   Lightbulb,
   Link2,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useI18n, type Locale, type TranslationKey } from '../lib/i18n';
 import { buildItemLinkState, type ItemNavigationState } from '../lib/navigation';
@@ -32,6 +34,7 @@ import type {
   ModelCategoryCode,
   ModelPlatform,
   ModelPricingTier,
+  ModelsRefreshRunSummary,
 } from '../types';
 import { FathomMascot } from '../components/FathomMascot';
 import { ModelVendorLogo } from '../components/ModelVendorLogo';
@@ -172,6 +175,8 @@ function buildFriendlyPitch(
 
 export function ModelsGuidePage() {
   const { locale, t } = useI18n();
+  const { isAdmin, requireAdmin } = useAuth();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
   const itemLinkState = useMemo(
@@ -192,6 +197,39 @@ export function ModelsGuidePage() {
   const pitchTimerRef = useRef<number | null>(null);
 
   const [baseStats, setBaseStats] = useState<{ total: number; newCount: number } | null>(null);
+  const [refreshFeedback, setRefreshFeedback] = useState<
+    | { kind: 'summary'; summary: ModelsRefreshRunSummary }
+    | { kind: 'error'; message: string }
+    | null
+  >(null);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setRefreshFeedback(null);
+    }
+  }, [isAdmin]);
+
+  const refreshMutation = useMutation({
+    mutationFn: () => api.refreshModels(),
+    retry: false,
+    onMutate: () => {
+      setRefreshFeedback(null);
+    },
+    onSuccess: (summary) => {
+      setRefreshFeedback({ kind: 'summary', summary });
+      if (summary.status === 'ok') {
+        if (summary.insertedCount > 0 || summary.updatedCount > 0) {
+          setBaseStats(null);
+        }
+        void queryClient.invalidateQueries({ queryKey: ['models-catalog'] });
+        void queryClient.invalidateQueries({ queryKey: ['models'] });
+      }
+    },
+    onError: (err) => {
+      const message = err instanceof Error && err.message ? err.message : '';
+      setRefreshFeedback({ kind: 'error', message });
+    },
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -329,6 +367,31 @@ export function ModelsGuidePage() {
                   <Calendar className="size-3" />
                   <span>{t('models.updatedAt', { date: data.updatedAt })}</span>
                 </Badge>
+              )}
+              {isAdmin && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    requireAdmin(() => {
+                      if (!refreshMutation.isPending) {
+                        refreshMutation.mutate();
+                      }
+                    })
+                  }
+                  disabled={refreshMutation.isPending}
+                  title={t('models.refreshNowTitle')}
+                  className="h-7 gap-1 rounded-full px-2.5 text-[11px] font-medium md:h-6"
+                  data-testid="models-admin-refresh"
+                >
+                  <RefreshCw
+                    className={cn('size-3', refreshMutation.isPending && 'animate-spin')}
+                  />
+                  <span>
+                    {refreshMutation.isPending ? t('models.refreshing') : t('models.refreshNow')}
+                  </span>
+                </Button>
               )}
             </div>
 
@@ -552,6 +615,74 @@ export function ModelsGuidePage() {
           </div>
         </div>
       </Card>
+
+      {/* Admin Refresh Feedback Banner */}
+      {isAdmin && refreshFeedback && (() => {
+        let tone: 'success' | 'warning' | 'error' = 'success';
+        let message = '';
+
+        if (refreshFeedback.kind === 'error') {
+          tone = 'error';
+          const reason = refreshFeedback.message || t('models.refreshErrorFallback');
+          message = t('models.refreshFailed', { reason });
+        } else {
+          const { summary } = refreshFeedback;
+          const fallbackReason =
+            summary.errorMessage ||
+            summary.errors.filter(Boolean).join('; ') ||
+            t('models.refreshErrorFallback');
+          if (summary.status === 'ok') {
+            tone = 'success';
+            message =
+              summary.insertedCount > 0 || summary.updatedCount > 0
+                ? t('models.refreshDoneChanges', {
+                    inserted: summary.insertedCount,
+                    updated: summary.updatedCount,
+                  })
+                : t('models.refreshDoneUpToDate');
+          } else if (summary.status === 'skipped') {
+            tone = 'warning';
+            message = t('models.refreshSkipped', { reason: fallbackReason });
+          } else {
+            tone = 'error';
+            message = t('models.refreshFailed', { reason: fallbackReason });
+          }
+        }
+
+        return (
+          <div
+            role={tone === 'error' ? 'alert' : 'status'}
+            data-testid="models-refresh-feedback"
+            className={cn(
+              'flex flex-row items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-xs shadow-xs sm:items-center',
+              tone === 'success' &&
+                'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-300',
+              tone === 'warning' &&
+                'border-amber-500/30 bg-amber-500/[0.08] text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300',
+              tone === 'error' &&
+                'border-destructive/30 bg-destructive/5 text-destructive',
+            )}
+          >
+            <div className="flex min-w-0 items-start gap-2.5 sm:items-center">
+              {tone === 'success' ? (
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 sm:mt-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 size-4 shrink-0 sm:mt-0" />
+              )}
+              <span className="min-w-0 break-words font-medium leading-relaxed">{message}</span>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setRefreshFeedback(null)}
+              className="h-6 shrink-0 px-2 text-current opacity-80 hover:bg-background/50 hover:opacity-100"
+            >
+              {t('common.dismiss')}
+            </Button>
+          </div>
+        );
+      })()}
 
       {/* Error State */}
       {error && (

@@ -14,17 +14,22 @@ import {
   SubrequestBudget,
 } from './collectors/pipeline';
 import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
-import { runDailyModelsRefresh } from './lib/modelsRefresh';
-import { loadModelCatalog, queryModelsCatalogUpdatedAt } from './lib/modelsStore';
+import { CRON_LLM_TIMEOUT_MS, runDailyModelsRefresh } from './lib/modelsRefresh';
+import {
+  loadModelCatalog,
+  queryModelsCatalogUpdatedAt,
+  resolveModelsCatalogCacheVersion,
+} from './lib/modelsStore';
 import { getD1 } from './dbD1';
 import {
-  buildCanonicalCacheKey,
+  buildAssetVersionedCacheKey,
   edgeCacheMiddleware,
   formatCacheControl,
   getDefaultEdgeCache,
   hasAuthCredentials,
   HTML_LONG_CACHE_POLICY,
   HTML_SHORT_CACHE_POLICY,
+  purgeModelsEdgeCache,
 } from './lib/edgeCache';
 import { resolveIndexNowKey, submitIndexNowForItems } from './lib/indexnow';
 import {
@@ -40,6 +45,7 @@ import { digestsRoutes, queryWeeklyTop } from './routes/digests';
 import {
   buildLlmsTxt,
   buildSitemapXml,
+  DEFAULT_PUBLIC_BASE_URL,
   DIGEST_SSR_LIMIT,
   HOME_SSR_LIMIT,
   injectDigestSeoHtml,
@@ -118,22 +124,6 @@ function applyHtmlSecurityHeaders(headers: Headers): Headers {
     }
   }
   return headers;
-}
-
-function buildAssetVersionedCacheKey(
-  reqUrl: string,
-  baseHtmlRes: Response,
-  baseHtml: string
-): Request {
-  const assetFingerprint =
-    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
-    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
-    'default';
-
-  const canonicalReq = buildCanonicalCacheKey(reqUrl);
-  const versionedUrl = new URL(canonicalReq.url);
-  versionedUrl.searchParams.set('__asset', assetFingerprint);
-  return new Request(versionedUrl.toString(), { method: 'GET' });
 }
 
 async function matchHtmlEdgeCache(
@@ -527,7 +517,15 @@ app.get('/models', async (c) => {
   const baseHtml = await baseHtmlRes.text();
   const isAuthenticatedReq = hasAuthCredentials(c.req.raw);
   const edgeCache = isAuthenticatedReq ? null : getDefaultEdgeCache();
-  const cacheKey = buildAssetVersionedCacheKey(c.req.url, baseHtmlRes, baseHtml);
+  const modelsCacheVersion = edgeCache
+    ? await resolveModelsCatalogCacheVersion(c.env.DB)
+    : undefined;
+  const cacheKey = buildAssetVersionedCacheKey(
+    c.req.url,
+    baseHtmlRes,
+    baseHtml,
+    modelsCacheVersion
+  );
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -872,7 +870,18 @@ export default {
       ctx.waitUntil(
         (async () => {
           try {
-            await runDailyModelsRefresh(env, { nowMs: scheduledTime });
+            const summary = await runDailyModelsRefresh(env, {
+              nowMs: scheduledTime,
+              trigger: 'cron',
+              llmTimeoutMs: CRON_LLM_TIMEOUT_MS,
+            });
+            if (summary.status === 'ok') {
+              const publicBaseUrl = resolvePublicBaseUrl(env, DEFAULT_PUBLIC_BASE_URL);
+              await purgeModelsEdgeCache({
+                assets: env.ASSETS,
+                origins: [publicBaseUrl],
+              });
+            }
           } catch (err) {
             console.warn('[fathom-worker] Scheduled daily models refresh failed:', err);
           }
