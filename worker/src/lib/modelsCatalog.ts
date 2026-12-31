@@ -49,10 +49,7 @@ const VALID_CATEGORIES = new Set<string>(MODEL_CATEGORIES_ORDER);
 const VALID_ACCESS_TYPES = new Set<string>(VALID_MODEL_ACCESS_TYPES);
 const RELEASED_MONTH_REGEX = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
-/**
- * Curated consumer-friendly catalog of new and everyday mainstream AI models.
- * Kept 100% aligned with Java backend's ModelCatalogService.
- */
+// 精选种子不能继承其他数据库的自增编号，缺少已验证关联时展示站内模型弹窗。
 export const MODEL_CATALOG: readonly ModelCatalogItem[] = [
   {
     slug: 'gemini-live-duplex-1',
@@ -69,7 +66,7 @@ export const MODEL_CATALOG: readonly ModelCatalogItem[] = [
     pricingTier: 'freemium',
     officialUrl: 'https://aistudio.google.com/',
     platforms: ['web', 'mobile', 'api'],
-    relatedItemId: 1328,
+    relatedItemId: null,
     taglineZh: '像打电话一样边看边听边聊，随时能插话打断',
     taglineEn: 'Natural live voice & video chat where you can interrupt anytime',
     whatItDoesZh:
@@ -113,7 +110,7 @@ export const MODEL_CATALOG: readonly ModelCatalogItem[] = [
     pricingTier: 'paid',
     officialUrl: 'https://chatgpt.com/',
     platforms: ['web', 'desktop'],
-    relatedItemId: 1057,
+    relatedItemId: null,
     taglineZh: '让 ChatGPT 直接看懂屏幕并帮你点鼠标、填表格、跑流程',
     taglineEn: 'Lets ChatGPT see your screen and handle clicks, forms, and workflows fast',
     whatItDoesZh:
@@ -157,7 +154,7 @@ export const MODEL_CATALOG: readonly ModelCatalogItem[] = [
     pricingTier: 'free',
     officialUrl: 'https://chat.qwen.ai/',
     platforms: ['web', 'mobile'],
-    relatedItemId: 945,
+    relatedItemId: null,
     taglineZh: '一句话画海报还能精准局部改图，中文字不乱码',
     taglineEn: 'Create posters and edit exact details with clean Chinese & English text',
     whatItDoesZh:
@@ -201,7 +198,7 @@ export const MODEL_CATALOG: readonly ModelCatalogItem[] = [
     pricingTier: 'freemium',
     officialUrl: 'https://gemini.google.com/',
     platforms: ['web', 'mobile', 'api'],
-    relatedItemId: 234,
+    relatedItemId: null,
     taglineZh: 'Google 新一代全能主力，读长资料、看图和日常问答全面升级',
     taglineEn: "Google's flagship all-rounder for long documents, photos, and daily help",
     whatItDoesZh:

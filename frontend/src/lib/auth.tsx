@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, getStoredToken, setStoredToken } from './api';
+import { api, getStoredToken, sessionSignal, setStoredToken, syncSession } from './api';
+import { useI18n } from './i18n';
 import type { UserProfile } from '../types';
 
 interface AuthContextValue {
@@ -20,6 +21,7 @@ interface AuthContextValue {
   requireAdmin: (action: () => void) => void;
 }
 
+const MAX_TIMER_DELAY = 2_147_483_647;
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function consumeAuthHash(): { token: string | null; error: string | null } {
@@ -40,11 +42,7 @@ function consumeAuthHash(): { token: string | null; error: string | null } {
   const token = params.get('auth_token');
   const error = params.get('auth_error');
 
-  if (token) {
-    setStoredToken(token);
-  }
-
-  // Clear sensitive token or error hash cleanly from the address bar
+  // 换号会重新加载页面，先从地址栏移除回调参数。
   const cleanUrl = `${window.location.pathname}${window.location.search}`;
   window.history.replaceState(null, '', cleanUrl);
 
@@ -53,6 +51,8 @@ function consumeAuthHash(): { token: string | null; error: string | null } {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const [unavailable, setUnavailable] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
@@ -62,66 +62,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAdmin = isAuthenticated && user?.role === 'ADMIN';
 
-  const invalidateUserScopedQueries = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['items'] });
-    void queryClient.invalidateQueries({ queryKey: ['item'] });
-    void queryClient.invalidateQueries({ queryKey: ['library'] });
-    void queryClient.invalidateQueries({ queryKey: ['stats'] });
-    void queryClient.invalidateQueries({ queryKey: ['webhooks'] });
-  }, [queryClient]);
+  useEffect(() => {
+    let active = true;
+    let timer: number | undefined;
+    const reset = () => {
+      // 先隐藏旧表单并销毁缓存，再让当前地址以新身份重新初始化。
+      document.documentElement.hidden = true;
+      queryClient.clear();
+      window.location.reload();
+    };
+    const readHash = () => {
+      const { token, error } = consumeAuthHash();
+      if (token) setStoredToken(token);
+      if (error) setAuthError(error);
+    };
+    sessionSignal.addEventListener('abort', reset);
+    window.addEventListener('storage', syncSession);
+    window.addEventListener('pageshow', syncSession);
+    window.addEventListener('hashchange', readHash);
+    readHash();
+    syncSession();
 
-  const refresh = useCallback(async () => {
-    try {
-      const me = await api.getAuthMe();
-      setGithubOAuthEnabled(Boolean(me.githubOAuthEnabled));
-      if (me.authenticated && me.user) {
-        setUser(me.user);
-        setIsAuthenticated(true);
-      } else {
-        setUser(null);
-        setIsAuthenticated(false);
-        if (getStoredToken()) {
+    const refresh = async () => {
+      try {
+        const me = await api.getAuthMe();
+        if (!active || sessionSignal.aborted) return;
+        setGithubOAuthEnabled(Boolean(me.githubOAuthEnabled));
+        if (me.authenticated && me.user) {
+          setUser(me.user);
+          setIsAuthenticated(true);
+          if (me.expiresAt) {
+            const remaining = Date.parse(me.expiresAt) - Date.now();
+            timer = window.setTimeout(
+              remaining > MAX_TIMER_DELAY ? refresh : api.logout,
+              Math.min(remaining, MAX_TIMER_DELAY),
+            );
+          }
+        } else if (getStoredToken()) {
           api.logout();
         }
+      } catch {
+        if (!active || sessionSignal.aborted) return;
+        if (getStoredToken()) setUnavailable(true);
+      } finally {
+        if (active && !sessionSignal.aborted) setChecking(false);
       }
-    } catch {
-      setUser(null);
-      setIsAuthenticated(false);
-    } finally {
-      setChecking(false);
-    }
+    };
+    if (!sessionSignal.aborted) void refresh();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      sessionSignal.removeEventListener('abort', reset);
+      window.removeEventListener('storage', syncSession);
+      window.removeEventListener('pageshow', syncSession);
+      window.removeEventListener('hashchange', readHash);
+    };
+  }, [queryClient]);
+
+  const login = useCallback(async (password: string) => {
+    await api.login(password);
+    setAuthError(null);
+    setLoginModalOpen(false);
   }, []);
-
-  useEffect(() => {
-    const { token, error } = consumeAuthHash();
-    if (error) {
-      setAuthError(error);
-    }
-    void refresh().then(() => {
-      if (token) {
-        invalidateUserScopedQueries();
-      }
-    });
-  }, [refresh, invalidateUserScopedQueries]);
-
-  const login = useCallback(
-    async (password: string) => {
-      const res = await api.login(password);
-      setUser(res.user);
-      setIsAuthenticated(Boolean(res.authenticated && res.user));
-      setAuthError(null);
-      setLoginModalOpen(false);
-      invalidateUserScopedQueries();
-    },
-    [invalidateUserScopedQueries]
-  );
-
-  const logout = useCallback(() => {
-    api.logout();
-    setUser(null);
-    setIsAuthenticated(false);
-    invalidateUserScopedQueries();
-  }, [invalidateUserScopedQueries]);
 
   const requireAuth = useCallback(
     (action: () => void) => {
@@ -145,6 +147,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [isAdmin]
   );
 
+  if (unavailable) {
+    return (
+      <div role="alert" className="mx-auto mt-16 flex justify-center gap-4">
+        <button onClick={() => window.location.reload()}>{t('models.refreshNow')}</button>
+        <button onClick={api.logout}>{t('nav.signOut')}</button>
+      </div>
+    );
+  }
+  if (checking) {
+    return (
+      <div aria-busy="true" className="mx-auto mt-16 size-6 animate-spin rounded-full border-2 border-t-transparent" />
+    );
+  }
+
   return (
     <AuthContext.Provider
       value={{
@@ -159,7 +175,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         openLoginModal: () => setLoginModalOpen(true),
         closeLoginModal: () => setLoginModalOpen(false),
         login,
-        logout,
+        logout: api.logout,
         requireAuth,
         requireAdmin,
       }}

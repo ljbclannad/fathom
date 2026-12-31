@@ -326,9 +326,7 @@ describe('GET /api/digests/weekly route parity & caching', () => {
       env
     );
     expect(res.status).toBe(200);
-    expect(res.headers.get('Cache-Control')).toBe(
-      'public, max-age=60, s-maxage=3600, stale-while-revalidate=7200'
-    );
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
 
     const body = (await res.json()) as WeeklyTopResponse;
     expect(body.days).toBe(7);
@@ -366,8 +364,9 @@ describe('GET /api/digests/weekly route parity & caching', () => {
     });
 
     // 2. Authenticated GET /api/digests/weekly?days=99&limit=50&pack=ai_agent
+    await env.DB!.prepare("UPDATE users SET github_id = '7' WHERE id = 7").run();
     const userJwt = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       env.FATHOM_AUTH_JWT_SECRET!
     );
     const authRes = await app.fetch(

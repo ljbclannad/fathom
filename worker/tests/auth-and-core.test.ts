@@ -51,7 +51,7 @@ describe('Web Crypto HS256 JWT', () => {
 
   it('signs and verifies a valid JWT preserving Unicode claims', async () => {
     const now = 1_750_000_000;
-    const issued = await signJwt(adminUser, TEST_SECRET, 3600, now);
+    const issued = await signJwt({ ...adminUser, subject: 'github:42' }, TEST_SECRET, 3600, now);
 
     expect(issued.token.split('.')).toHaveLength(3);
     expect(issued.expiresInSeconds).toBe(3600);
@@ -70,7 +70,7 @@ describe('Web Crypto HS256 JWT', () => {
 
   it('rejects expired JWTs', async () => {
     const now = 1_750_000_000;
-    const issued = await signJwt(adminUser, TEST_SECRET, 120, now);
+    const issued = await signJwt({ ...adminUser, subject: 'github:42' }, TEST_SECRET, 120, now);
 
     expect(await verifyJwt(issued.token, TEST_SECRET, now + 119)).not.toBeNull();
     expect(await verifyJwt(issued.token, TEST_SECRET, now + 120)).toBeNull();
@@ -86,7 +86,7 @@ describe('Web Crypto HS256 JWT', () => {
       avatarUrl: null,
       role: 'USER',
     };
-    const issued = await signJwt(normalUser, TEST_SECRET, 3600, now);
+    const issued = await signJwt({ ...normalUser, subject: 'github:42' }, TEST_SECRET, 3600, now);
     const [header, payload, signature] = issued.token.split('.');
 
     // Tamper payload (attempt role escalation USER -> ADMIN)
@@ -185,7 +185,7 @@ describe('Hono auth middlewares (attachUser, requireAuth, requireAdmin)', () => 
 
   it('enforces anonymous, USER, and ADMIN boundaries cleanly', async () => {
     const app = buildTestApp();
-    const env = makeTestEnv();
+    const env = makeTestEnv({ DB: createTestD1().db });
 
     // Anonymous
     const pubRes = await app.request('/public', {}, env);
@@ -200,8 +200,9 @@ describe('Hono auth middlewares (attachUser, requireAuth, requireAdmin)', () => 
     expect(anonAdminRes.status).toBe(401);
 
     // Regular USER token
+    await env.DB!.prepare("INSERT INTO users (id, github_id, username, role) VALUES (7, '7', 'reader', 'USER')").run();
     const userToken = await signJwt(
-      { id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:7', id: 7, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       TEST_SECRET
     );
     const userOk = await app.request(
@@ -221,8 +222,9 @@ describe('Hono auth middlewares (attachUser, requireAuth, requireAdmin)', () => 
     expect(((await userForbidden.json()) as { error: string }).error).toBe('FORBIDDEN');
 
     // ADMIN token
+    await env.DB!.prepare("UPDATE users SET github_id = '1' WHERE id = 1").run();
     const adminToken = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       TEST_SECRET
     );
     const adminOk = await app.request(
@@ -334,8 +336,9 @@ describe('Webhook payload formatting & delivery', () => {
   it('persists webhook CRUD and test results through D1', async () => {
     const { db } = createTestD1();
     const env = makeTestEnv({ DB: db });
+    await env.DB!.prepare("UPDATE users SET github_id = '1' WHERE id = 1").run();
     const adminToken = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       TEST_SECRET
     );
     const authHeaders = {

@@ -7,6 +7,7 @@ import { asD1Database, SqliteD1Database } from './sqliteD1';
 const migrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../migrations');
 export const TEST_INIT_SQL = readFileSync(resolve(migrationsDir, '0001_init.sql'), 'utf8');
 export const TEST_SEED_SQL = readFileSync(resolve(migrationsDir, '0002_seed_sources.sql'), 'utf8');
+export const TEST_CONTENT_CACHE_SQL = readFileSync(resolve(migrationsDir, '0003_content_cache.sql'), 'utf8');
 
 const openAdapters: SqliteD1Database[] = [];
 
@@ -30,6 +31,7 @@ export function createTestD1(options: CreateTestD1Options = {}): TestD1Context {
     if (options.seedSources !== false) {
       adapter.rawDb.exec(TEST_SEED_SQL);
     }
+    adapter.rawDb.exec(TEST_CONTENT_CACHE_SQL);
     adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0004_feed_tasks.sql'), 'utf8'));
   }
   const close = () => {

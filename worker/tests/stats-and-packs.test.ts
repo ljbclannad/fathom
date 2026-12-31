@@ -264,12 +264,14 @@ describe('GET /api/stats/summary & /api/packs exclude verdict=skip', () => {
     await seedMixedDataset(db);
     const env = createTestEnv(db);
 
+    await env.DB!.prepare("UPDATE users SET github_id = '10' WHERE id = 10").run();
     const userJwt = await signJwt(
-      { id: 10, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
+      { subject: 'github:10', id: 10, username: 'reader', displayName: 'Reader', avatarUrl: null, role: 'USER' },
       TEST_JWT_SECRET
     );
+    await env.DB!.prepare("UPDATE users SET github_id = '1' WHERE id = 1").run();
     const adminJwt = await signJwt(
-      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      { subject: 'github:1', id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
       TEST_JWT_SECRET
     );
 
