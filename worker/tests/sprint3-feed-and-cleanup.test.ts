@@ -25,7 +25,6 @@ const RFC_2822_UTC_REGEX =
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_FRONTEND_BASE_URL: 'https://fathom.dev',

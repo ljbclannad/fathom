@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as qaAndDigest from '../src/analyzer/qaAndDigest';
-import type { SqlClient } from '../src/db';
 import * as pipeline from '../src/collectors/pipeline';
 import {
   DEFAULT_CRON_BATCH_SIZE,
@@ -20,7 +19,6 @@ import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './help
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_ANALYSIS_LANGUAGE: 'zh-CN',
@@ -810,55 +808,53 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
     expect(cleanupHours).toEqual([3]);
 
     // ensureDailyDigest across hourly ticks spanning UTC midnight (23:00Z -> 00:00Z -> 01:00Z)
-    const storedDigests: Array<Record<string, unknown>> = [];
-    const digestSql = Object.assign(
-      vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT id') && text.includes('FROM daily_digests')) {
-          const dateParam = String(values[0]);
-          return storedDigests.filter((d) => d.digest_date === dateParam).map((d) => ({ id: d.id }));
-        }
-        if (text.includes('COUNT(*)::int AS cnt')) {
-          return [{ cnt: 3 }];
-        }
-        if (text.includes('FROM items i') && text.includes('LEFT JOIN item_analyses a')) {
-          return [];
-        }
-        if (text.includes('INSERT INTO daily_digests')) {
-          const row = {
-            id: storedDigests.length + 1,
-            digest_date: String(values[0]),
-            title: String(values[1]),
-            summary_markdown: String(values[2]),
-            item_count: Number(values[3]),
-            must_read_count: Number(values[4]),
-            top_items_json: JSON.parse(String(values[5])),
-            pushed_at: null,
-            created_at: '2026-12-29T00:00:00.000Z',
-          };
-          storedDigests.push(row);
-          return [row];
-        }
-        return [];
-      }),
-      { query: vi.fn(async () => []) }
-    ) as unknown as SqlClient;
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'items', {
+      id: 201,
+      canonical_url: 'https://example.dev/hourly-signal',
+      title: 'Hourly Signal',
+      author: 'tester',
+      raw_summary: 'Signal summary',
+      raw_content: '',
+      metadata_json: { pack_code: 'ai_engineering' },
+      status: 'analyzed',
+      published_at: '2026-12-28T22:00:00.000Z',
+      fetched_at: '2026-12-28T22:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 201,
+      one_liner: '小时级信号摘要',
+      title_zh: '小时级信号',
+      title_en: 'Hourly Signal',
+      summary_zh: '小时级信号摘要',
+      summary_en: 'Hourly signal summary',
+      highlights_zh_json: ['要点一'],
+      highlights_en_json: ['Highlight 1'],
+      verdict: 'must_read',
+      score: 89,
+      highlights_json: ['Highlight 1'],
+      fit_scenarios: 'AI 工程团队',
+      tags_json: ['signal'],
+      security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      model_name: 'test-model',
+      analyzed_at: '2026-12-28T22:10:00.000Z',
+    });
 
-    const envNoLlm = createTestEnv({ FATHOM_LLM_API_KEY: '' });
+    const envNoLlm = createTestEnv({ DB: db, FATHOM_LLM_API_KEY: '' });
     const res23 = await qaAndDigest.ensureDailyDigest(
       envNoLlm,
       { nowMs: Date.UTC(2026, 11, 28, 23, 0, 0) },
-      digestSql
+      db
     );
     const res00 = await qaAndDigest.ensureDailyDigest(
       envNoLlm,
       { nowMs: Date.UTC(2026, 11, 29, 0, 0, 0) },
-      digestSql
+      db
     );
     const res01 = await qaAndDigest.ensureDailyDigest(
       envNoLlm,
       { nowMs: Date.UTC(2026, 11, 29, 1, 0, 0) },
-      digestSql
+      db
     );
 
     expect(res23.generated).toBe(true);
@@ -871,7 +867,9 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
       digestDate: '2026-12-29',
       digest: null,
     });
-    expect(storedDigests).toHaveLength(2);
+    expect(
+      Number((await db.prepare('SELECT COUNT(*) AS cnt FROM daily_digests').first<{ cnt: number }>())?.cnt ?? 0)
+    ).toBe(2);
   });
 
   it('dispatches scheduled() at 02:00Z, 03:00Z, and 04:00Z running cleanup only at 03:00Z', async () => {

@@ -4,8 +4,8 @@
 # In production, set secret values with `wrangler secret put <NAME>`.
 # ==============================================================================
 
-# Neon PostgreSQL connection string (Flyway V1~V6 schema)
-DATABASE_URL=postgresql://user:password@ep-example-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require
+# Cloudflare D1 binding "DB" is configured in wrangler.toml.
+# Local D1 data is stored under .wrangler/state via `wrangler dev`.
 
 # Local admin password for POST /api/auth/login
 FATHOM_ADMIN_PASSWORD=change-me-strong-admin-password

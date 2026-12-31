@@ -19,7 +19,6 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
         });
       }),
     } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_CORS_ALLOWED_ORIGINS: 'https://allowed.example.com, https://preview.example.com',

@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { SqlClient } from '../src/db';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  askAboutItem,
   buildDeterministicDigestMarkdown,
   ensureDailyDigest,
   formatDigestDateUtc,
+  listDigests,
   resolveDigestCandidateDisplay,
   type DigestCandidate,
 } from '../src/analyzer/qaAndDigest';
@@ -14,11 +15,15 @@ import {
   inspectGitHubRepo,
 } from '../src/collectors/github';
 import type { SourceItem, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
+
+afterEach(() => {
+  closeAllTestD1();
+});
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_ANALYSIS_LANGUAGE: 'zh-CN',
@@ -238,102 +243,92 @@ describe('Daily digest auto-generation idempotency & bilingual titleZh formattin
     const fixedNowMs = Date.parse('2026-12-14T11:00:00Z');
     expect(formatDigestDateUtc(fixedNowMs)).toBe('2026-12-14');
 
-    const storedDigests: Array<Record<string, unknown>> = [];
-    let analyzedCount = 0;
-
-    const candidateRows = [
-      {
-        id: 101,
-        title: 'Worktree Harness v2 Released',
-        canonical_url: 'https://github.com/acme/worktree-harness/releases/tag/v2.0.0',
-        raw_summary: 'Parallel agent worktrees.',
-        metadata_json: { pack_code: 'ai_agent' },
-        published_at: '2026-12-14T09:00:00Z',
-        fetched_at: '2026-12-14T09:05:00Z',
-        source_name: 'Releases: acme/worktree-harness',
-        source_pack_code: 'ai_agent',
-        one_liner: '支持多 Agent 并行隔离的 Worktree 编排框架发布 v2。',
-        title_zh: 'Worktree 并行编排框架发布 v2，降低多 Agent 冲突',
-        title_en: 'Worktree Harness v2 Cuts Multi-Agent Conflicts',
-        summary_zh: '支持多 Agent 并行隔离的 Worktree 编排框架发布 v2。',
-        summary_en: 'Worktree orchestrator v2 isolates parallel coding agents cleanly.',
-        highlights_zh_json: ['自动回收临时 Git Worktree'],
-        highlights_en_json: ['Automatic ephemeral Git Worktree cleanup'],
-        verdict: 'must_read',
-        score: 91,
-        highlights_json: ['自动回收临时 Git Worktree'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-      },
-    ];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT id') && text.includes('FROM daily_digests')) {
-        const dateParam = String(values[0]);
-        return storedDigests.filter((d) => d.digest_date === dateParam).map((d) => ({ id: d.id }));
-      }
-      if (text.includes('COUNT(*)::int AS cnt') && text.includes('INNER JOIN item_analyses')) {
-        return [{ cnt: analyzedCount }];
-      }
-      if (text.includes('FROM items i') && text.includes('LEFT JOIN item_analyses a')) {
-        return candidateRows;
-      }
-      if (text.includes('INSERT INTO daily_digests')) {
-        const row = {
-          id: storedDigests.length + 1,
-          digest_date: String(values[0]),
-          title: String(values[1]),
-          summary_markdown: String(values[2]),
-          item_count: Number(values[3]),
-          must_read_count: Number(values[4]),
-          top_items_json: JSON.parse(String(values[5])),
-          pushed_at: null,
-          created_at: new Date(fixedNowMs).toISOString(),
-        };
-        storedDigests.push(row);
-        return [row];
-      }
-      return [];
-    });
-
-    const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
-    const env = createTestEnv({ FATHOM_LLM_API_KEY: '' });
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db, FATHOM_LLM_API_KEY: '' });
 
     // 1. No analyzed items yet -> skips cleanly without inserting
-    const emptyRes = await ensureDailyDigest(env, { nowMs: fixedNowMs }, mockSql);
+    const emptyRes = await ensureDailyDigest(env, { nowMs: fixedNowMs }, db);
     expect(emptyRes).toEqual({
       generated: false,
       reason: 'no_analyzed_items',
       digestDate: '2026-12-14',
       digest: null,
     });
-    expect(storedDigests).toHaveLength(0);
+    expect(
+      Number((await db.prepare('SELECT COUNT(*) AS cnt FROM daily_digests').first<{ cnt: number }>())?.cnt ?? 0)
+    ).toBe(0);
+
+    await insertRow(db, 'items', {
+      id: 101,
+      source_id: null,
+      canonical_url: 'https://github.com/acme/worktree-harness/releases/tag/v2.0.0',
+      content_type: 'release',
+      provenance: 'official',
+      title: 'Worktree Harness v2 Released',
+      author: 'acme',
+      raw_summary: 'Parallel agent worktrees.',
+      raw_content: '',
+      metadata_json: { pack_code: 'ai_agent' },
+      status: 'analyzed',
+      published_at: '2026-12-14T09:00:00.000Z',
+      fetched_at: '2026-12-14T09:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 101,
+      one_liner: '支持多 Agent 并行隔离的 Worktree 编排框架发布 v2。',
+      title_zh: 'Worktree 并行编排框架发布 v2，降低多 Agent 冲突',
+      title_en: 'Worktree Harness v2 Cuts Multi-Agent Conflicts',
+      summary_zh: '支持多 Agent 并行隔离的 Worktree 编排框架发布 v2。',
+      summary_en: 'Worktree orchestrator v2 isolates parallel coding agents cleanly.',
+      highlights_zh_json: ['自动回收临时 Git Worktree'],
+      highlights_en_json: ['Automatic ephemeral Git Worktree cleanup'],
+      verdict: 'must_read',
+      score: 91,
+      highlights_json: ['自动回收临时 Git Worktree'],
+      fit_scenarios: 'AI 工程团队',
+      tags_json: ['worktree'],
+      security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      model_name: 'test-model',
+      analyzed_at: '2026-12-14T09:10:00.000Z',
+    });
 
     // 2. Analyzed items exist & no digest for 2026-12-14 -> generates once using titleZh
-    analyzedCount = 5;
-    const firstGen = await ensureDailyDigest(env, { nowMs: fixedNowMs }, mockSql);
+    const firstGen = await ensureDailyDigest(env, { nowMs: fixedNowMs }, db);
     expect(firstGen.generated).toBe(true);
     expect(firstGen.reason).toBe('generated');
     expect(firstGen.digestDate).toBe('2026-12-14');
     expect(firstGen.digest?.summaryMarkdown).toContain('Worktree 并行编排框架发布 v2，降低多 Agent 冲突');
     expect(firstGen.digest?.topItems[0]?.title).toBe('Worktree 并行编排框架发布 v2，降低多 Agent 冲突');
-    expect(storedDigests).toHaveLength(1);
+    expect(
+      Number((await db.prepare('SELECT COUNT(*) AS cnt FROM daily_digests').first<{ cnt: number }>())?.cnt ?? 0)
+    ).toBe(1);
 
     // 3. Subsequent cron tick on the same day -> idempotent skip!
-    const secondRun = await ensureDailyDigest(env, { nowMs: fixedNowMs + 1_800_000 }, mockSql);
+    const secondRun = await ensureDailyDigest(env, { nowMs: fixedNowMs + 1_800_000 }, db);
     expect(secondRun).toEqual({
       generated: false,
       reason: 'already_exists',
       digestDate: '2026-12-14',
       digest: null,
     });
-    expect(storedDigests).toHaveLength(1);
+    expect(
+      Number((await db.prepare('SELECT COUNT(*) AS cnt FROM daily_digests').first<{ cnt: number }>())?.cnt ?? 0)
+    ).toBe(1);
 
     // 4. Next UTC day (00:00 UTC == 08:00 Asia/Shanghai) -> generates a fresh digest for 2026-12-15
     const nextDayMs = Date.parse('2026-12-15T00:00:00Z');
-    const nextDayGen = await ensureDailyDigest(env, { nowMs: nextDayMs }, mockSql);
+    const nextDayGen = await ensureDailyDigest(env, { nowMs: nextDayMs }, db);
     expect(nextDayGen.generated).toBe(true);
     expect(nextDayGen.digestDate).toBe('2026-12-15');
-    expect(storedDigests).toHaveLength(2);
+    expect(
+      Number((await db.prepare('SELECT COUNT(*) AS cnt FROM daily_digests').first<{ cnt: number }>())?.cnt ?? 0)
+    ).toBe(2);
+    const listed = await listDigests(env, 10);
+    expect(listed).toHaveLength(2);
+    expect(listed[0].digestDate).toBe('2026-12-15');
+
+    const ask = await askAboutItem(env, 101, 'What is this project?');
+    expect(ask?.modelName).toBe('extractive-fallback-v1');
+    expect(ask?.answer).toContain('Worktree Harness v2 Released');
   });
 });

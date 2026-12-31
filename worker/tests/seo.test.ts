@@ -327,7 +327,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: vi.fn() } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };
@@ -903,7 +902,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };
@@ -1132,7 +1130,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };
@@ -1334,7 +1331,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: vi.fn() } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };
@@ -1607,7 +1603,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };
@@ -1879,7 +1874,6 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
 
       const env: WorkerEnv = {
         ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-        DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
         FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
         DB: counting.db,
       };

@@ -5,8 +5,6 @@ import {
   resetLoginRateLimiter,
   signJwt,
 } from '../src/auth';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
 import { app } from '../src/index';
 import {
   buildCanonicalCacheKey,
@@ -117,7 +115,6 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
     ASSETS: {
       fetch: vi.fn(async () => new Response('ok', { status: 200 })),
     } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'correct-admin-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars!',
     ...overrides,
@@ -505,15 +502,11 @@ describe('Edge cache middleware & resilience protections', () => {
   });
 
   it('rate-limits POST /api/auth/login with 429 and Retry-After after 8 failed attempts from the same IP', async () => {
-    const env = createTestEnv();
+    const { db } = createTestD1();
+    const counting = createCountingD1(db);
+    const env = createTestEnv({ DB: counting.db });
     const attackerIp = '203.0.113.42';
     const otherIp = '198.51.100.77';
-
-    const dbSpy = vi.spyOn(db, 'getSql').mockReturnValue(
-      vi.fn(async () => [
-        { id: 1, username: 'admin', display_name: 'Admin', avatar_url: null, role: 'ADMIN' },
-      ]) as unknown as SqlClient
-    );
 
     // 8 failed attempts from attackerIp -> all 401
     for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS; i++) {
@@ -547,7 +540,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(blockedRes.headers.get('Retry-After')).toBe(String(LOGIN_RETRY_AFTER_SECONDS));
     const blockedBody = (await blockedRes.json()) as { error: string; message: string };
     expect(blockedBody.error).toBe('TOO_MANY_ATTEMPTS');
-    expect(dbSpy).not.toHaveBeenCalled();
+    expect(counting.getCount()).toBe(0);
 
     // A different IP is unaffected and succeeds cleanly (and clears its own counter)
     const failOtherRes = await app.fetch(
@@ -575,7 +568,7 @@ describe('Edge cache middleware & resilience protections', () => {
       env
     );
     expect(okOtherRes.status).toBe(200);
-    expect(dbSpy).toHaveBeenCalledTimes(1);
+    expect(counting.getCount()).toBe(1);
   });
 
   it('caches /api/feed.xml with separate normalized keys for ?q= and ?lang= without collisions', async () => {

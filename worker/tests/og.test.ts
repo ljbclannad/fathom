@@ -207,7 +207,6 @@ describe('og helpers & dynamic /items/:id injection', () => {
 
     const env: WorkerEnv = {
       ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
-      DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
       FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
       DB: db,
     };

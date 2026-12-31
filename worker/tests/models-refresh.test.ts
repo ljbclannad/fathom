@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
-import * as neonDb from '../src/db';
 import { d1All, d1First } from '../src/dbD1';
 import workerEntry, { app, DAILY_MODELS_REFRESH_CRON, MAIN_FETCH_CRON } from '../src/index';
 import {
@@ -127,7 +126,6 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
         })
       ),
     } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
     FATHOM_LLM_BASE_URL: 'https://api.deepseek.test/v1',
@@ -268,7 +266,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
     it('falls back gracefully to static MODEL_CATALOG with BYPASS cache headers when DB is missing or throws', async () => {
       // Missing D1 binding
-      const envNoDb = createTestEnv({ DATABASE_URL: '' });
+      const envNoDb = createTestEnv();
       const apiFallback1 = await app.fetch(
         new Request('https://radar.manbangbang.com/api/models'),
         envNoDb
@@ -706,14 +704,6 @@ describe('Daily /models automated refresh & Neon persistence', () => {
     it('isolates 10 1 * * * strictly to daily models refresh and keeps 0 * * * * on main fetch pipeline', async () => {
       const { db } = createTestD1({ seedSources: false });
       const env = createTestEnv({ DB: db });
-      const phase3SqlStatements: string[] = [];
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
-        phase3SqlStatements.push(strings.join(' '));
-        return [];
-      });
-      vi.spyOn(neonDb, 'getSql').mockReturnValue(
-        Object.assign(taggedSql, { query: vi.fn(async () => []) }) as unknown as ReturnType<typeof neonDb.getSql>
-      );
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('openrouter.ai')) {
@@ -751,10 +741,8 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(
         Number((await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM daily_digests'))?.cnt ?? 0)
       ).toBe(0);
-      expect(phase3SqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(false);
 
       // 2) Main hourly cron stays on digest + fetch pipeline and never touches model_catalog_refresh_runs
-      phase3SqlStatements.length = 0;
       const fetchCallsBefore = vi.mocked(globalThis.fetch).mock.calls.length;
       await workerEntry.scheduled(
         {
@@ -767,12 +755,14 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       );
       await Promise.all(pending.splice(0));
 
-      expect(phase3SqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(true);
       const runsAfterMainCron = await d1All<Record<string, unknown>>(
         db,
         'SELECT * FROM model_catalog_refresh_runs'
       );
       expect(runsAfterMainCron).toHaveLength(1);
+      expect(
+        Number((await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM daily_digests'))?.cnt ?? 0)
+      ).toBe(0);
       expect(vi.mocked(globalThis.fetch).mock.calls.length).toBe(fetchCallsBefore);
     });
 

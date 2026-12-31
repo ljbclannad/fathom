@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachUser,
   parseAdminGitHubLogins,
@@ -12,7 +12,8 @@ import {
   verifyJwt,
   verifyOAuthState,
 } from '../src/auth';
-import { asJson, toIso, toIsoOrNull } from '../src/db';
+import { fromJsonText, toIso, toIsoOrNull } from '../src/dbD1';
+import { app } from '../src/index';
 import { buildLibraryMarkdownExport } from '../src/routes/library';
 import {
   buildWebhookPayload,
@@ -20,14 +21,19 @@ import {
   sendWebhookPayload,
   validateWebhookUrl,
 } from '../src/routes/webhooks';
-import type { AppEnv, AuthUser, ItemCard, WorkerEnv } from '../src/types';
+import type { AppEnv, AuthUser, ItemCard, LoginResponse, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1 } from './helpers/d1Harness';
 
 const TEST_SECRET = 'test-jwt-secret-with-at-least-32-bytes-entropy!';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  closeAllTestD1();
+});
 
 function makeTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/fathom',
     FATHOM_AUTH_JWT_SECRET: TEST_SECRET,
     FATHOM_ADMIN_PASSWORD: 'super-secret-password',
     ...overrides,
@@ -324,14 +330,122 @@ describe('Webhook payload formatting & delivery', () => {
     expect(errResult.statusCode).toBe(502);
     expect(errResult.message).toContain('502');
   });
+
+  it('persists webhook CRUD and test results through D1', async () => {
+    const { db } = createTestD1();
+    const env = makeTestEnv({ DB: db });
+    const adminToken = await signJwt(
+      { id: 1, username: 'admin', displayName: 'Admin', avatarUrl: null, role: 'ADMIN' },
+      TEST_SECRET
+    );
+    const authHeaders = {
+      Authorization: `Bearer ${adminToken.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const createRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/webhooks', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: 'Ops Hook',
+          provider: 'slack',
+          webhookUrl: 'https://hooks.slack.com/services/T/B/X',
+          enabled: true,
+        }),
+      }),
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      id: number;
+      name: string;
+      provider: string;
+      enabled: boolean;
+    };
+    expect(created).toMatchObject({ name: 'Ops Hook', provider: 'slack', enabled: true });
+
+    const updateRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/webhooks', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          id: created.id,
+          name: 'Ops Hook Updated',
+          provider: 'slack',
+          webhookUrl: 'https://hooks.slack.com/services/T/B/X',
+          enabled: false,
+        }),
+      }),
+      env
+    );
+    expect(updateRes.status).toBe(200);
+    expect(await updateRes.json()).toMatchObject({
+      id: created.id,
+      name: 'Ops Hook Updated',
+      enabled: false,
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }));
+    try {
+      const testOk = await app.fetch(
+        new Request(`https://radar.manbangbang.com/api/webhooks/${created.id}/test`, {
+          method: 'POST',
+          headers: authHeaders,
+        }),
+        env
+      );
+      expect(testOk.status).toBe(200);
+      expect(((await testOk.json()) as { ok: boolean }).ok).toBe(true);
+      const afterOk = await db
+        .prepare('SELECT last_status, last_error, last_pushed_at FROM webhooks WHERE id = ?')
+        .bind(created.id)
+        .first<{ last_status: string; last_error: string | null; last_pushed_at: string | null }>();
+      expect(afterOk?.last_status).toBe('ok');
+      expect(afterOk?.last_error).toBeNull();
+      expect(afterOk?.last_pushed_at).toBeTruthy();
+
+      const testFail = await app.fetch(
+        new Request(`https://radar.manbangbang.com/api/webhooks/${created.id}/test`, {
+          method: 'POST',
+          headers: authHeaders,
+        }),
+        env
+      );
+      expect(testFail.status).toBe(200);
+      expect(((await testFail.json()) as { ok: boolean }).ok).toBe(false);
+      const afterFail = await db
+        .prepare('SELECT last_status, last_error FROM webhooks WHERE id = ?')
+        .bind(created.id)
+        .first<{ last_status: string; last_error: string | null }>();
+      expect(afterFail?.last_status).toBe('error');
+      expect(afterFail?.last_error).toContain('502');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const deleteRes = await app.fetch(
+      new Request(`https://radar.manbangbang.com/api/webhooks/${created.id}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      }),
+      env
+    );
+    expect(deleteRes.status).toBe(204);
+    const remaining = await db.prepare('SELECT COUNT(*) AS cnt FROM webhooks').first<{ cnt: number }>();
+    expect(Number(remaining?.cnt ?? 0)).toBe(0);
+  });
 });
 
 describe('DB helpers & library markdown export', () => {
-  it('parses JSONB values and formats ISO timestamps safely', () => {
-    expect(asJson('{"a":1}', {})).toEqual({ a: 1 });
-    expect(asJson({ a: 2 }, {})).toEqual({ a: 2 });
-    expect(asJson('invalid-json', ['fallback'])).toEqual(['fallback']);
-    expect(asJson(null, ['fallback'])).toEqual(['fallback']);
+  it('parses JSON text values and formats ISO timestamps safely', () => {
+    expect(fromJsonText('{"a":1}', {})).toEqual({ a: 1 });
+    expect(fromJsonText({ a: 2 }, {})).toEqual({ a: 2 });
+    expect(fromJsonText('invalid-json', ['fallback'])).toEqual(['fallback']);
+    expect(fromJsonText(null, ['fallback'])).toEqual(['fallback']);
 
     const iso = '2026-04-16T08:00:00.000Z';
     expect(toIso(new Date(iso))).toBe(iso);
@@ -339,6 +453,121 @@ describe('DB helpers & library markdown export', () => {
     expect(toIsoOrNull(null)).toBeNull();
     expect(toIsoOrNull('')).toBeNull();
     expect(typeof toIso(null)).toBe('string');
+  });
+
+  it('persists admin login, /me lookup, and GitHub OAuth upsert against D1', async () => {
+    const { db } = createTestD1();
+    const env = makeTestEnv({
+      DB: db,
+      FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+      FATHOM_GITHUB_OAUTH_CLIENT_ID: 'client-id',
+      FATHOM_GITHUB_OAUTH_CLIENT_SECRET: 'client-secret',
+    });
+
+    const loginRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'super-secret-password' }),
+      }),
+      env
+    );
+    expect(loginRes.status).toBe(200);
+    const login = (await loginRes.json()) as LoginResponse;
+    expect(login.authenticated).toBe(true);
+    expect(login.user).toMatchObject({ id: 1, username: 'admin', role: 'ADMIN' });
+
+    const meRow = await db
+      .prepare('UPDATE users SET display_name = ? WHERE username = ?')
+      .bind('Admin D1', 'admin')
+      .run();
+    expect(Number(meRow.meta.changes)).toBe(1);
+    const meRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/auth/me', {
+        headers: { Authorization: `Bearer ${login.token}` },
+      }),
+      env
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as { authenticated: boolean; user: AuthUser; role: string };
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.user.displayName).toBe('Admin D1');
+    expect(meBody.role).toBe('ADMIN');
+
+    // GitHub OAuth login -> callback upsert new user and update existing user
+    const oauthLoginRes = await app.fetch(
+      new Request('https://radar.manbangbang.com/api/auth/github/login'),
+      env
+    );
+    expect(oauthLoginRes.status).toBe(302);
+    const authorizeLocation = oauthLoginRes.headers.get('Location')!;
+    const state = new URL(authorizeLocation).searchParams.get('state')!;
+    expect(state).toBeTruthy();
+
+    let profileId = 12345;
+    let profileLogin = 'octocat';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/login/oauth/access_token')) {
+        return new Response(JSON.stringify({ access_token: 'oauth-token' }), { status: 200 });
+      }
+      if (url.includes('api.github.com/user')) {
+        return new Response(
+          JSON.stringify({
+            id: profileId,
+            login: profileLogin,
+            name: 'The Octocat',
+            avatar_url: 'https://avatars.example/octocat.png',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      const callbackRes = await app.fetch(
+        new Request(
+          `https://radar.manbangbang.com/api/auth/github/callback?code=abc&state=${encodeURIComponent(state)}`
+        ),
+        env
+      );
+      expect(callbackRes.status).toBe(302);
+      expect(callbackRes.headers.get('Location')).toContain('#auth_token=');
+      const created = await db
+        .prepare('SELECT github_id, username, display_name, role FROM users WHERE github_id = ?')
+        .bind('12345')
+        .first<{ github_id: string; username: string; display_name: string; role: string }>();
+      expect(created).toEqual({
+        github_id: '12345',
+        username: 'octocat',
+        display_name: 'The Octocat',
+        role: 'USER',
+      });
+
+      // Same GitHub user logs in with updated login -> updates existing row, no duplicate
+      profileId = 12345;
+      profileLogin = 'octocat-renamed';
+      const oauthLoginRes2 = await app.fetch(
+        new Request('https://radar.manbangbang.com/api/auth/github/login'),
+        env
+      );
+      const state2 = new URL(oauthLoginRes2.headers.get('Location')!).searchParams.get('state')!;
+      const callbackRes2 = await app.fetch(
+        new Request(
+          `https://radar.manbangbang.com/api/auth/github/callback?code=def&state=${encodeURIComponent(state2)}`
+        ),
+        env
+      );
+      expect(callbackRes2.status).toBe(302);
+      const rows = await db
+        .prepare('SELECT username, display_name FROM users WHERE github_id = ?')
+        .bind('12345')
+        .all<{ username: string; display_name: string }>();
+      expect(rows.results).toEqual([{ username: 'octocat-renamed', display_name: 'The Octocat' }]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('builds structured Markdown export for bookmarked items', () => {

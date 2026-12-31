@@ -15,6 +15,12 @@ run_worker_first = ["/", "/api/*", "/items", "/items/*", "/llms.txt", "/sitemap.
 [triggers]
 crons = ["0 * * * *", "10 1 * * *"]
 
+[[d1_databases]]
+binding = "DB"
+database_name = "fathom-db"
+database_id = "cd487690-00bc-4ca9-9edb-48e1021305f9"
+migrations_dir = "migrations"
+
 [vars]
 FATHOM_ANALYSIS_LANGUAGE = "zh-CN"
 FATHOM_DIGEST_HOURS = "24"

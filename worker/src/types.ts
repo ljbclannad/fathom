@@ -1,6 +1,6 @@
 export interface WorkerEnv {
   ASSETS: Fetcher;
-  DATABASE_URL: string;
+  /** Cloudflare D1 primary storage binding (configured in wrangler.toml). */
   DB?: D1Database;
   FATHOM_ADMIN_PASSWORD?: string;
   FATHOM_AUTH_JWT_SECRET?: string;

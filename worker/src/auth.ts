@@ -1,5 +1,5 @@
 import { Hono, type MiddlewareHandler } from 'hono';
-import { getSql } from './db';
+import { d1First, getD1, nowIso } from './dbD1';
 import type {
   AppEnv,
   AuthStatus,
@@ -463,60 +463,70 @@ async function upsertGitHubUser(
   name: string | null,
   avatarUrl: string | null
 ): Promise<AuthUser> {
-  const sql = getSql(env);
+  const db = getD1(env);
   const trimmedGithubId = githubId.trim();
   const trimmedLogin = login.trim();
   const displayName = name && name.trim() ? name.trim() : trimmedLogin;
   const resolvedRole = resolveGitHubRole(trimmedLogin, env.FATHOM_ADMIN_GITHUB_LOGINS);
 
-  const existingRows = await sql`
-    SELECT id, github_id, username, display_name, avatar_url, role
-    FROM users
-    WHERE github_id = ${trimmedGithubId}
-    LIMIT 1
-  `;
+  const existing = await d1First<Record<string, unknown>>(
+    db,
+    `SELECT id, github_id, username, display_name, avatar_url, role
+     FROM users
+     WHERE github_id = ?
+     LIMIT 1`,
+    [trimmedGithubId]
+  );
 
-  if (existingRows.length > 0) {
-    const existing = existingRows[0];
+  if (existing) {
     const existingId = Number(existing.id);
     let nextUsername = String(existing.username);
 
     if (trimmedLogin !== nextUsername) {
-      const conflict = await sql`
-        SELECT id FROM users WHERE username = ${trimmedLogin} LIMIT 1
-      `;
-      if (conflict.length === 0 || Number(conflict[0].id) === existingId) {
+      const conflict = await d1First<Record<string, unknown>>(
+        db,
+        'SELECT id FROM users WHERE username = ? LIMIT 1',
+        [trimmedLogin]
+      );
+      if (!conflict || Number(conflict.id) === existingId) {
         nextUsername = trimmedLogin;
       }
     }
 
-    const updated = await sql`
-      UPDATE users
-      SET username = ${nextUsername},
-          display_name = ${displayName},
-          avatar_url = ${avatarUrl},
-          role = ${resolvedRole},
-          updated_at = NOW()
-      WHERE id = ${existingId}
-      RETURNING id, username, display_name, avatar_url, role
-    `;
-    return mapUserRow(updated[0]);
+    const updated = await d1First<Record<string, unknown>>(
+      db,
+      `UPDATE users
+       SET username = ?,
+           display_name = ?,
+           avatar_url = ?,
+           role = ?,
+           updated_at = ?
+       WHERE id = ?
+       RETURNING id, username, display_name, avatar_url, role`,
+      [nextUsername, displayName, avatarUrl, resolvedRole, nowIso(), existingId]
+    );
+    return mapUserRow(updated as Record<string, unknown>);
   }
 
   let candidateUsername = trimmedLogin;
-  const usernameConflict = await sql`
-    SELECT id FROM users WHERE username = ${candidateUsername} LIMIT 1
-  `;
-  if (usernameConflict.length > 0) {
+  const usernameConflict = await d1First<Record<string, unknown>>(
+    db,
+    'SELECT id FROM users WHERE username = ? LIMIT 1',
+    [candidateUsername]
+  );
+  if (usernameConflict) {
     candidateUsername = `${trimmedLogin}-${trimmedGithubId}`;
   }
 
-  const inserted = await sql`
-    INSERT INTO users (github_id, username, display_name, avatar_url, role, created_at, updated_at)
-    VALUES (${trimmedGithubId}, ${candidateUsername}, ${displayName}, ${avatarUrl}, ${resolvedRole}, NOW(), NOW())
-    RETURNING id, username, display_name, avatar_url, role
-  `;
-  return mapUserRow(inserted[0]);
+  const timestamp = nowIso();
+  const inserted = await d1First<Record<string, unknown>>(
+    db,
+    `INSERT INTO users (github_id, username, display_name, avatar_url, role, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     RETURNING id, username, display_name, avatar_url, role`,
+    [trimmedGithubId, candidateUsername, displayName, avatarUrl, resolvedRole, timestamp, timestamp]
+  );
+  return mapUserRow(inserted as Record<string, unknown>);
 }
 
 export const authRoutes = new Hono<AppEnv>();
@@ -550,15 +560,17 @@ authRoutes.get('/me', async (c) => {
   if (currentUser) {
     let effective = currentUser;
     try {
-      const sql = getSql(c.env);
-      const rows = await sql`
-        SELECT id, username, display_name, avatar_url, role
-        FROM users
-        WHERE id = ${currentUser.id}
-        LIMIT 1
-      `;
-      if (rows.length > 0) {
-        effective = mapUserRow(rows[0]);
+      const db = getD1(c.env);
+      const row = await d1First<Record<string, unknown>>(
+        db,
+        `SELECT id, username, display_name, avatar_url, role
+         FROM users
+         WHERE id = ?
+         LIMIT 1`,
+        [currentUser.id]
+      );
+      if (row) {
+        effective = mapUserRow(row);
       }
     } catch {
       // Fall back to verified JWT claims if DB lookup transiently fails
@@ -616,14 +628,17 @@ authRoutes.post('/login', async (c) => {
 
   clearFailedLoginAttempts(clientIp);
 
-  const sql = getSql(c.env);
-  const rows = await sql`
-    INSERT INTO users (username, display_name, role, created_at, updated_at)
-    VALUES ('admin', 'Admin', 'ADMIN', NOW(), NOW())
-    ON CONFLICT (username) DO UPDATE SET updated_at = users.updated_at
-    RETURNING id, username, display_name, avatar_url, role
-  `;
-  const adminUser = mapUserRow(rows[0]);
+  const db = getD1(c.env);
+  const timestamp = nowIso();
+  const row = await d1First<Record<string, unknown>>(
+    db,
+    `INSERT INTO users (username, display_name, role, created_at, updated_at)
+     VALUES ('admin', 'Admin', 'ADMIN', ?, ?)
+     ON CONFLICT (username) DO UPDATE SET updated_at = users.updated_at
+     RETURNING id, username, display_name, avatar_url, role`,
+    [timestamp, timestamp]
+  );
+  const adminUser = mapUserRow(row as Record<string, unknown>);
   const issued = await signJwt(adminUser, getJwtSecret(c.env), getTokenTtlSeconds(c.env));
 
   const response: LoginResponse = {

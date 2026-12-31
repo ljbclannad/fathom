@@ -14,7 +14,6 @@ import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 function createTestEnv(db: D1Database, overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
     DB: db,

@@ -1,4 +1,14 @@
-import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import {
+  d1All,
+  d1First,
+  d1Run,
+  fromJsonText,
+  getD1,
+  nowIso,
+  toIso,
+  toIsoOrNull,
+  toJsonText,
+} from '../dbD1';
 import { sendWebhookPayload } from '../routes/webhooks';
 import type { DigestItem, ItemAskResponse, WorkerEnv } from '../types';
 import type { SecurityReport } from './securityScanner';
@@ -350,9 +360,10 @@ export async function askAboutItem(
     throw new Error('Question must not be blank');
   }
 
-  const sql = getSql(env);
-  const rows = (await sql`
-    SELECT
+  const db = getD1(env);
+  const row = await d1First<DbRow>(
+    db,
+    `SELECT
       i.*,
       a.one_liner,
       a.verdict,
@@ -362,11 +373,10 @@ export async function askAboutItem(
       a.security_report_json
     FROM items i
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id = ${itemId}
-    LIMIT 1
-  `) as DbRow[];
-
-  const row = rows[0];
+    WHERE i.id = ?
+    LIMIT 1`,
+    [itemId]
+  );
   if (!row) return null;
 
   const item: QaItemContext = {
@@ -378,7 +388,7 @@ export async function askAboutItem(
     author: String(row.author ?? ''),
     rawSummary: String(row.raw_summary ?? ''),
     rawContent: String(row.raw_content ?? ''),
-    metadata: asJson<Record<string, unknown>>(row.metadata_json, {}),
+    metadata: fromJsonText<Record<string, unknown>>(row.metadata_json, {}),
   };
 
   const hasAnalysis = row.one_liner != null || row.verdict != null;
@@ -387,9 +397,9 @@ export async function askAboutItem(
         oneLiner: String(row.one_liner ?? ''),
         verdict: String(row.verdict ?? 'skim'),
         score: Number(row.score ?? 50),
-        highlights: asJson<string[]>(row.highlights_json, []),
+        highlights: fromJsonText<string[]>(row.highlights_json, []),
         fitScenarios: String(row.fit_scenarios ?? ''),
-        securityReport: asJson<SecurityReport | null>(row.security_report_json, null),
+        securityReport: fromJsonText<SecurityReport | null>(row.security_report_json, null),
       }
     : null;
 
@@ -452,7 +462,7 @@ function normalizeOptionalText(val: unknown): string | null {
 }
 
 function parseStringArray(val: unknown): string[] {
-  const parsed = asJson<unknown>(val, []);
+  const parsed = fromJsonText<unknown>(val, []);
   if (!Array.isArray(parsed)) return [];
   return parsed
     .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
@@ -524,20 +534,22 @@ function mapDigestRow(row: DbRow): DigestItem {
     summaryMarkdown: String(row.summary_markdown ?? ''),
     itemCount: Number(row.item_count ?? 0),
     mustReadCount: Number(row.must_read_count ?? 0),
-    topItems: asJson<DigestItem['topItems']>(row.top_items_json, []),
+    topItems: fromJsonText<DigestItem['topItems']>(row.top_items_json, []),
     pushedAt: toIsoOrNull(row.pushed_at),
     createdAt: toIso(row.created_at),
   };
 }
 
 export async function listDigests(env: WorkerEnv, limit = 30): Promise<DigestItem[]> {
-  const sql = getSql(env);
+  const db = getD1(env);
   const max = limit <= 0 ? 30 : Math.min(Math.trunc(limit), 100);
-  const rows = (await sql`
-    SELECT * FROM daily_digests
-    ORDER BY digest_date DESC, created_at DESC
-    LIMIT ${max}
-  `) as DbRow[];
+  const rows = await d1All<DbRow>(
+    db,
+    `SELECT * FROM daily_digests
+     ORDER BY digest_date DESC, created_at DESC
+     LIMIT ?`,
+    [max]
+  );
   return rows.map(mapDigestRow);
 }
 
@@ -760,7 +772,7 @@ async function generateDigestMarkdownWithLlm(
 export async function generateDigest(
   env: WorkerEnv,
   options?: { hours?: number; push?: boolean; nowMs?: number },
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<DigestItem> {
   const hours =
     options?.hours && options.hours > 0 ? Math.min(Math.trunc(options.hours), 720) : 24;
@@ -772,9 +784,10 @@ export async function generateDigest(
   const cutoffIso = new Date(nowMs - hours * 3_600_000).toISOString();
   const digestDate = formatDigestDateUtc(nowMs);
 
-  const sql = sqlOverride ?? getSql(env);
-  const rows = (await sql`
-    SELECT
+  const db = dbOverride ?? getD1(env);
+  const rows = await d1All<DbRow>(
+    db,
+    `SELECT
       i.id,
       i.title,
       i.canonical_url,
@@ -798,15 +811,16 @@ export async function generateDigest(
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= ${cutoffIso}::timestamptz
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ?
     ORDER BY
       CASE WHEN LOWER(COALESCE(a.verdict, '')) = 'skip' THEN 1 ELSE 0 END ASC,
       COALESCE(a.score, 50) DESC,
-      COALESCE(i.published_at, i.fetched_at) DESC
-  `) as DbRow[];
+      COALESCE(i.published_at, i.fetched_at) DESC`,
+    [cutoffIso]
+  );
 
   const candidates: DigestCandidate[] = rows.map((row) => {
-    const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+    const metadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
     const packCode =
       typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
         ? row.source_pack_code
@@ -833,7 +847,7 @@ export async function generateDigest(
       highlights: parseStringArray(row.highlights_json),
       highlightsZh: parseStringArray(row.highlights_zh_json),
       highlightsEn: parseStringArray(row.highlights_en_json),
-      securityReport: asJson<SecurityReport | null>(row.security_report_json, null),
+      securityReport: fromJsonText<SecurityReport | null>(row.security_report_json, null),
       effectiveTime: toIso(row.published_at ?? row.fetched_at),
     };
   });
@@ -891,8 +905,9 @@ export async function generateDigest(
     );
   }
 
-  const inserted = (await sql`
-    INSERT INTO daily_digests (
+  const inserted = await d1All<DbRow>(
+    db,
+    `INSERT INTO daily_digests (
       digest_date,
       title,
       summary_markdown,
@@ -901,28 +916,30 @@ export async function generateDigest(
       top_items_json,
       created_at
     )
-    VALUES (
-      ${digestDate}::date,
-      ${title},
-      ${summaryMarkdown},
-      ${itemCount},
-      ${mustReadCount},
-      ${JSON.stringify(topItemsJson)}::jsonb,
-      NOW()
-    )
-    RETURNING *
-  `) as DbRow[];
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    RETURNING *`,
+    [
+      digestDate,
+      title,
+      summaryMarkdown,
+      itemCount,
+      mustReadCount,
+      toJsonText(topItemsJson),
+      nowIso(),
+    ]
+  );
 
   let digestRow = inserted[0];
   const digestId = Number(digestRow.id);
 
   if (push) {
-    const enabledWebhooks = (await sql`
-      SELECT id, name, provider, webhook_url
-      FROM webhooks
-      WHERE enabled = TRUE
-      ORDER BY id ASC
-    `) as DbRow[];
+    const enabledWebhooks = await d1All<DbRow>(
+      db,
+      `SELECT id, name, provider, webhook_url
+       FROM webhooks
+       WHERE enabled = 1
+       ORDER BY id ASC`
+    );
 
     let pushedSuccess = 0;
     for (const wh of enabledWebhooks) {
@@ -932,36 +949,50 @@ export async function generateDigest(
       try {
         const res = await sendWebhookPayload(provider, webhookUrl, title, summaryMarkdown);
         if (res.ok) pushedSuccess++;
-        await sql`
-          UPDATE webhooks
-          SET
-            last_pushed_at = NOW(),
-            last_status = ${res.ok ? 'ok' : 'error'},
-            last_error = ${res.ok ? null : truncateText(res.message, 500)},
-            updated_at = NOW()
-          WHERE id = ${whId}
-        `;
+        const timestamp = nowIso();
+        await d1Run(
+          db,
+          `UPDATE webhooks
+           SET
+             last_pushed_at = ?,
+             last_status = ?,
+             last_error = ?,
+             updated_at = ?
+           WHERE id = ?`,
+          [
+            timestamp,
+            res.ok ? 'ok' : 'error',
+            res.ok ? null : truncateText(res.message, 500),
+            timestamp,
+            whId,
+          ]
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        await sql`
-          UPDATE webhooks
-          SET
-            last_pushed_at = NOW(),
-            last_status = 'error',
-            last_error = ${truncateText(msg, 500)},
-            updated_at = NOW()
-          WHERE id = ${whId}
-        `.catch(() => {});
+        const timestamp = nowIso();
+        await d1Run(
+          db,
+          `UPDATE webhooks
+           SET
+             last_pushed_at = ?,
+             last_status = 'error',
+             last_error = ?,
+             updated_at = ?
+           WHERE id = ?`,
+          [timestamp, truncateText(msg, 500), timestamp, whId]
+        ).catch(() => {});
       }
     }
 
     if (pushedSuccess > 0) {
-      const updated = (await sql`
-        UPDATE daily_digests
-        SET pushed_at = NOW()
-        WHERE id = ${digestId}
-        RETURNING *
-      `) as DbRow[];
+      const updated = await d1All<DbRow>(
+        db,
+        `UPDATE daily_digests
+         SET pushed_at = ?
+         WHERE id = ?
+         RETURNING *`,
+        [nowIso(), digestId]
+      );
       if (updated[0]) {
         digestRow = updated[0];
       }
@@ -980,7 +1011,7 @@ export const generateDailyDigest = generateDigest;
 export async function ensureDailyDigest(
   env: WorkerEnv,
   options?: { hours?: number; push?: boolean; nowMs?: number },
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<EnsureDailyDigestResult> {
   const nowMs =
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
@@ -993,15 +1024,17 @@ export async function ensureDailyDigest(
     options?.hours && options.hours > 0 ? Math.min(Math.trunc(options.hours), 720) : defaultHours;
   const digestDate = formatDigestDateUtc(nowMs);
   const cutoffIso = new Date(nowMs - hours * 3_600_000).toISOString();
-  const sql = sqlOverride ?? getSql(env);
+  const db = dbOverride ?? getD1(env);
 
-  const existing = (await sql`
-    SELECT id
-    FROM daily_digests
-    WHERE digest_date = ${digestDate}::date
-    LIMIT 1
-  `) as DbRow[];
-  if (existing.length > 0) {
+  const existing = await d1First<DbRow>(
+    db,
+    `SELECT id
+     FROM daily_digests
+     WHERE digest_date = ?
+     LIMIT 1`,
+    [digestDate]
+  );
+  if (existing) {
     return {
       generated: false,
       reason: 'already_exists',
@@ -1010,13 +1043,15 @@ export async function ensureDailyDigest(
     };
   }
 
-  const analyzedRows = (await sql`
-    SELECT COUNT(*)::int AS cnt
-    FROM items i
-    INNER JOIN item_analyses a ON a.item_id = i.id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= ${cutoffIso}::timestamptz
-  `) as DbRow[];
-  const analyzedCount = Number(analyzedRows[0]?.cnt ?? 0);
+  const analyzedRow = await d1First<DbRow>(
+    db,
+    `SELECT COUNT(*) AS cnt
+     FROM items i
+     INNER JOIN item_analyses a ON a.item_id = i.id
+     WHERE COALESCE(i.published_at, i.fetched_at) >= ?`,
+    [cutoffIso]
+  );
+  const analyzedCount = Number(analyzedRow?.cnt ?? 0);
   if (analyzedCount <= 0) {
     return {
       generated: false,
@@ -1029,7 +1064,7 @@ export async function ensureDailyDigest(
   const digest = await generateDigest(
     env,
     { hours, push: Boolean(options?.push), nowMs },
-    sql
+    db
   );
   return {
     generated: true,

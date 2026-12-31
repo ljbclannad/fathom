@@ -88,7 +88,6 @@ function createTestEnv(assetsFetch?: ReturnType<typeof vi.fn>): WorkerEnv {
           })
         ),
     } as unknown as Fetcher,
-    DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
   };
 }
