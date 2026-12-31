@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
 import { app } from '../src/index';
@@ -27,6 +30,17 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
 }
 
 describe('worker entrypoint routing & middleware', () => {
+  it('Wrangler 配置的入口仅默认导出请求和定时任务处理器', async () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const config = readFileSync(resolve(root, 'wrangler.toml'), 'utf8');
+    const main = config.match(/^main\s*=\s*"([^"]+)"/m)?.[1];
+    if (!main) throw new Error('未找到 Wrangler 入口配置');
+    const entry = await import(resolve(root, main));
+    expect(Object.keys(entry)).toEqual(['default']);
+    expect(entry.default.fetch).toBeTypeOf('function');
+    expect(entry.default.scheduled).toBeTypeOf('function');
+  });
+
   it('sets CORS headers for same-origin and configured origins, and omits for disallowed origins', async () => {
     const env = createTestEnv();
 
