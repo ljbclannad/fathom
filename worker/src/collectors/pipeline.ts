@@ -1269,45 +1269,27 @@ export async function cleanupOldSkipNoise(
   const db = dbOverride ?? getD1(env);
   const cutoffIso = new Date(Date.now() - effectiveDays * 24 * 60 * 60 * 1000).toISOString();
 
-  const candidates = await d1All<{ id: number }>(
+  const deleted = await d1All<{ id: number }>(
     db,
-    `SELECT i.id
-     FROM items i
-     WHERE COALESCE(i.published_at, i.fetched_at) < ?
+    `DELETE FROM items
+     WHERE COALESCE(published_at, fetched_at) < ?
        AND EXISTS (
          SELECT 1
          FROM item_analyses ia
-         WHERE ia.item_id = i.id
+         WHERE ia.item_id = items.id
            AND LOWER(ia.verdict) = 'skip'
        )
        AND NOT EXISTS (
          SELECT 1
          FROM user_notes un
-         WHERE un.item_id = i.id
+         WHERE un.item_id = items.id
            AND (un.is_bookmarked = 1 OR TRIM(COALESCE(un.note_markdown, '')) <> '')
-       )`,
+       )
+     RETURNING id`,
     [cutoffIso]
   );
-  const ids = candidates
-    .map((row) => Number(row.id))
-    .filter((id) => Number.isSafeInteger(id) && id > 0);
-  if (ids.length === 0) {
-    return { deletedItems: 0, olderThanDays: effectiveDays };
-  }
-
-  const results = await d1Batch(
-    db,
-    chunkArray(ids, 80).map((chunk) => ({
-      sql: `DELETE FROM items WHERE id IN (${sqlPlaceholders(chunk.length)})`,
-      params: chunk,
-    }))
-  );
-  const deletedItems = results.reduce(
-    (sum, result) => sum + Math.max(0, Number(result.meta?.changes ?? 0)),
-    0
-  );
   return {
-    deletedItems,
+    deletedItems: deleted.length,
     olderThanDays: effectiveDays,
   };
 }
