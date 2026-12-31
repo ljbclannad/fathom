@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { getSql, toIsoOrNull, type SqlClient } from '../db';
+import { d1All, fromBoolInt, getD1, toIsoOrNull } from '../dbD1';
+import { ITEM_PACK_CODE_SQL } from './items';
 import {
   PACK_CATALOG,
   type AppEnv,
@@ -85,48 +86,47 @@ function countTechnicalTags(rows: Array<{ tag?: unknown; count?: unknown }>): nu
 }
 
 export async function queryTagStats(
-  sql: SqlClient,
+  db: D1Database,
   options?: { days?: string | number | null; limit?: string | number | null }
 ): Promise<TagStat[]> {
   const days = normalizeTagStatsDays(options?.days);
   const limit = normalizeTagStatsLimit(options?.limit);
+  const cutoffIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-  const windowRows = (await sql.query(
-    `
-      SELECT
-        LOWER(TRIM(t.tag)) AS tag,
-        COUNT(DISTINCT i.id)::int AS count
+  const windowRows = await d1All<{ tag?: unknown; count?: unknown }>(
+    db,
+    `SELECT
+        LOWER(TRIM(CAST(t.value AS TEXT))) AS tag,
+        COUNT(DISTINCT i.id) AS count
       FROM items i
       INNER JOIN item_analyses a ON a.item_id = i.id
-      CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t(tag)
+      JOIN json_each(CASE WHEN json_valid(a.tags_json) THEN a.tags_json ELSE '[]' END) AS t
       WHERE (a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
-        AND TRIM(t.tag) <> ''
-        AND COALESCE(i.published_at, i.fetched_at) >= NOW() - ($1::int * INTERVAL '1 day')
-      GROUP BY LOWER(TRIM(t.tag))
-      ORDER BY count DESC, tag ASC
-    `,
-    [days]
-  )) as Array<{ tag?: unknown; count?: unknown }>;
+        AND TRIM(CAST(t.value AS TEXT)) <> ''
+        AND COALESCE(i.published_at, i.fetched_at) >= ?
+      GROUP BY LOWER(TRIM(CAST(t.value AS TEXT)))
+      ORDER BY count DESC, tag ASC`,
+    [cutoffIso]
+  );
 
   if (countTechnicalTags(windowRows) >= MIN_WINDOW_TAG_COUNT) {
     return selectTopTags(windowRows, limit);
   }
 
-  const allTimeRows = (await sql.query(
-    `
-      SELECT
-        LOWER(TRIM(t.tag)) AS tag,
-        COUNT(DISTINCT i.id)::int AS count
+  const allTimeRows = await d1All<{ tag?: unknown; count?: unknown }>(
+    db,
+    `SELECT
+        LOWER(TRIM(CAST(t.value AS TEXT))) AS tag,
+        COUNT(DISTINCT i.id) AS count
       FROM items i
       INNER JOIN item_analyses a ON a.item_id = i.id
-      CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t(tag)
+      JOIN json_each(CASE WHEN json_valid(a.tags_json) THEN a.tags_json ELSE '[]' END) AS t
       WHERE (a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')
-        AND TRIM(t.tag) <> ''
-      GROUP BY LOWER(TRIM(t.tag))
-      ORDER BY count DESC, tag ASC
-    `,
+        AND TRIM(CAST(t.value AS TEXT)) <> ''
+      GROUP BY LOWER(TRIM(CAST(t.value AS TEXT)))
+      ORDER BY count DESC, tag ASC`,
     []
-  )) as Array<{ tag?: unknown; count?: unknown }>;
+  );
 
   return selectTopTags(allTimeRows, limit);
 }
@@ -135,44 +135,50 @@ export const statsRoutes = new Hono<AppEnv>();
 
 statsRoutes.get('/summary', async (c) => {
   const user = c.get('user') ?? null;
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
+
+  const itemQuery = user
+    ? d1All<Record<string, unknown>>(
+        db,
+        `SELECT
+            i.id,
+            i.source_id,
+            i.published_at,
+            i.fetched_at,
+            ${ITEM_PACK_CODE_SQL} AS pack_code,
+            a.verdict,
+            COALESCE(n.is_read, 0) AS is_read,
+            COALESCE(n.is_bookmarked, 0) AS is_bookmarked
+          FROM items i
+          LEFT JOIN sources s ON s.id = i.source_id
+          LEFT JOIN item_analyses a ON a.item_id = i.id
+          LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ?`,
+        [user.id]
+      )
+    : d1All<Record<string, unknown>>(
+        db,
+        `SELECT
+            i.id,
+            i.source_id,
+            i.published_at,
+            i.fetched_at,
+            ${ITEM_PACK_CODE_SQL} AS pack_code,
+            a.verdict,
+            0 AS is_read,
+            0 AS is_bookmarked
+          FROM items i
+          LEFT JOIN sources s ON s.id = i.source_id
+          LEFT JOIN item_analyses a ON a.item_id = i.id`
+      );
 
   const [sourceRows, itemRows] = await Promise.all([
-    sql`
-      SELECT id, name, pack_code
-      FROM sources
-      ORDER BY pack_code ASC, id ASC
-    `,
-    user
-      ? sql`
-          SELECT
-            i.id,
-            i.source_id,
-            i.published_at,
-            i.fetched_at,
-            COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent') AS pack_code,
-            a.verdict,
-            COALESCE(n.is_read, FALSE) AS is_read,
-            COALESCE(n.is_bookmarked, FALSE) AS is_bookmarked
-          FROM items i
-          LEFT JOIN sources s ON s.id = i.source_id
-          LEFT JOIN item_analyses a ON a.item_id = i.id
-          LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${user.id}
-        `
-      : sql`
-          SELECT
-            i.id,
-            i.source_id,
-            i.published_at,
-            i.fetched_at,
-            COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent') AS pack_code,
-            a.verdict,
-            FALSE AS is_read,
-            FALSE AS is_bookmarked
-          FROM items i
-          LEFT JOIN sources s ON s.id = i.source_id
-          LEFT JOIN item_analyses a ON a.item_id = i.id
-        `,
+    d1All<Record<string, unknown>>(
+      db,
+      `SELECT id, name, pack_code
+       FROM sources
+       ORDER BY pack_code ASC, id ASC`
+    ),
+    itemQuery,
   ]);
 
   const todayCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
@@ -201,9 +207,9 @@ statsRoutes.get('/summary', async (c) => {
 
   for (const row of itemRows) {
     totalItems++;
-    const isRead = user !== null && Boolean(row.is_read);
+    const isRead = user !== null && fromBoolInt(row.is_read);
     const isUnread = !isRead;
-    const isBookmarked = user !== null && Boolean(row.is_bookmarked);
+    const isBookmarked = user !== null && fromBoolInt(row.is_bookmarked);
 
     if (isUnread) {
       unreadItems++;
@@ -281,8 +287,8 @@ statsRoutes.get('/summary', async (c) => {
 });
 
 statsRoutes.get('/tags', async (c) => {
-  const sql = getSql(c.env);
-  const tags = await queryTagStats(sql, {
+  const db = getD1(c.env);
+  const tags = await queryTagStats(db, {
     days: c.req.query('days'),
     limit: c.req.query('limit'),
   });

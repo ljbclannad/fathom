@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
-import { asJson, getSql, toIsoOrNull, type SqlClient } from '../db';
-import { toSqlLikePattern } from '../lib/clustering';
+import { d1All, escapeLikePattern, fromJsonText, getD1, toIsoOrNull } from '../dbD1';
 import { DEFAULT_PUBLIC_BASE_URL, isSafeHttpUrl } from '../seo';
+import { ITEM_PACK_CODE_SQL } from './items';
 import { PACK_CATALOG, type AppEnv, type WorkerEnv } from '../types';
 
 export type RssFeedLang = 'zh' | 'en';
@@ -147,7 +147,7 @@ function normalizeNullableText(raw: unknown): string | null {
 }
 
 function asStringList(raw: unknown): string[] {
-  const parsed = asJson<unknown>(raw, []);
+  const parsed = fromJsonText<unknown>(raw, []);
   if (!Array.isArray(parsed)) return [];
   return parsed
     .filter((entry): entry is string => typeof entry === 'string')
@@ -244,7 +244,7 @@ function resolveBaseUrl(env: WorkerEnv, reqUrl: string): string {
 }
 
 function mapRowToCuratedRssItem(row: Record<string, unknown>): CuratedRssItem {
-  const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const metadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
   const sourcePack =
     typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
       ? row.source_pack_code.trim()
@@ -254,7 +254,7 @@ function mapRowToCuratedRssItem(row: Record<string, unknown>): CuratedRssItem {
       ? metadata.pack_code.trim()
       : 'ai_agent';
 
-  const sec = asJson<Record<string, unknown>>(row.security_report_json, {});
+  const sec = fromJsonText<Record<string, unknown>>(row.security_report_json, {});
   const hasSkillMd = Boolean(sec.has_skill_md ?? sec.hasSkillMd ?? false);
   const rawRisk = sec.risk_level ?? sec.riskLevel;
   const riskLevel = typeof rawRisk === 'string' && rawRisk.trim() ? rawRisk.trim() : 'low';
@@ -293,7 +293,7 @@ function mapRowToCuratedRssItem(row: Record<string, unknown>): CuratedRssItem {
 }
 
 export async function queryCuratedFeedItems(
-  sql: SqlClient,
+  db: D1Database,
   options: CuratedFeedOptions = {}
 ): Promise<CuratedRssItem[]> {
   const pack = normalizeRssPack(options.pack);
@@ -303,46 +303,42 @@ export async function queryCuratedFeedItems(
 
   const params: unknown[] = [minScore];
   const conditions: string[] = [
-    `COALESCE(a.score, 0) >= $1`,
+    `COALESCE(a.score, 0) >= ?`,
     `LOWER(COALESCE(a.verdict, '')) <> 'skip'`,
   ];
 
   if (pack) {
     params.push(pack.toLowerCase());
-    conditions.push(
-      `LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = $${params.length}`
-    );
+    conditions.push(`LOWER(${ITEM_PACK_CODE_SQL}) = ?`);
   }
 
   if (query) {
-    const likePattern = toSqlLikePattern(query);
-    if (likePattern) {
+    const likePattern = `%${escapeLikePattern(query)}%`;
+    const searchFields = [
+      "COALESCE(i.title, '')",
+      "COALESCE(a.title_zh, '')",
+      "COALESCE(a.title_en, '')",
+      "COALESCE(a.summary_zh, '')",
+      "COALESCE(a.summary_en, '')",
+      "COALESCE(a.one_liner, '')",
+      "COALESCE(a.tags_json, '')",
+      "COALESCE(s.name, '')",
+    ];
+    const searchClauses = searchFields.map((field) => {
       params.push(likePattern);
-      const p = `$${params.length}`;
-      conditions.push(
-        `(` +
-          `COALESCE(i.title, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.title_zh, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.title_en, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.summary_zh, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.summary_en, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.one_liner, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(a.tags_json::text, '') ILIKE ${p} ESCAPE '\\' ` +
-          `OR COALESCE(s.name, '') ILIKE ${p} ESCAPE '\\'` +
-        `)`
-      );
-    }
+      return `LOWER(${field}) LIKE LOWER(?) ESCAPE '\\'`;
+    });
+    conditions.push(`(${searchClauses.join(' OR ')})`);
   }
 
   params.push(limit);
-  const limitPlaceholder = `$${params.length}`;
 
   const queryText = `
     SELECT
       i.id,
       i.canonical_url,
       i.title,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       i.published_at,
       i.fetched_at,
       s.name AS source_name,
@@ -364,10 +360,10 @@ export async function queryCuratedFeedItems(
     INNER JOIN item_analyses a ON a.item_id = i.id
     WHERE ${conditions.join(' AND ')}
     ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC
-    LIMIT ${limitPlaceholder}
+    LIMIT ?
   `;
 
-  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+  const rows = await d1All<Record<string, unknown>>(db, queryText, params);
   return rows.map(mapRowToCuratedRssItem);
 }
 
@@ -540,8 +536,8 @@ feedRoutes.get('/', async (c) => {
   const lang = normalizeRssLang(c.req.query('lang'));
   const q = normalizeRssQuery(c.req.query('q'));
 
-  const sql = getSql(c.env);
-  const items = await queryCuratedFeedItems(sql, { pack, minScore, limit, q });
+  const db = getD1(c.env);
+  const items = await queryCuratedFeedItems(db, { pack, minScore, limit, q });
   const baseUrl = resolveBaseUrl(c.env, c.req.url);
   const xml = buildCuratedRssXml(items, { pack, minScore, limit, lang, q, baseUrl });
 

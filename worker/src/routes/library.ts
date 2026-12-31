@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { requireAuth } from '../auth';
-import { getSql } from '../db';
+import { getD1 } from '../dbD1';
 import type { AppEnv, ItemCard } from '../types';
 import { queryItemCards } from './items';
 
@@ -59,9 +59,9 @@ libraryRoutes.get('/', async (c) => {
     return c.json([]);
   }
 
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
   const items = await queryItemCards(
-    sql,
+    db,
     {
       pack: c.req.query('pack'),
       q: c.req.query('q'),
@@ -78,10 +78,10 @@ libraryRoutes.get('/', async (c) => {
 
 libraryRoutes.get('/export', requireAuth, async (c) => {
   const user = c.get('user')!;
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
 
   const saved = await queryItemCards(
-    sql,
+    db,
     {
       pack: c.req.query('pack'),
       q: c.req.query('q'),

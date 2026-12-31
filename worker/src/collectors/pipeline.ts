@@ -1,4 +1,18 @@
-import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import {
+  chunkArray,
+  d1All,
+  d1Batch,
+  d1First,
+  d1Run,
+  fromBoolInt,
+  fromJsonText,
+  getD1,
+  nowIso,
+  sqlPlaceholders,
+  toIso,
+  toIsoOrNull,
+  toJsonText,
+} from '../dbD1';
 import { extractEventKey } from '../lib/clustering';
 import { isPubliclyIndexableItem } from '../lib/indexnow';
 import type {
@@ -69,7 +83,7 @@ export interface RunFetchCycleOptions {
   subrequestLimit?: number;
   initialSubrequests?: number;
   budget?: SubrequestBudget;
-  sqlOverride?: SqlClient;
+  dbOverride?: D1Database;
 }
 
 export class SubrequestBudget {
@@ -152,9 +166,9 @@ export function mapSourceRow(row: DbRow): SourceItem {
     sourceType: String(row.source_type ?? ''),
     name: String(row.name ?? ''),
     endpoint: String(row.endpoint ?? ''),
-    configJson: asJson<Record<string, unknown>>(row.config_json, {}),
+    configJson: fromJsonText<Record<string, unknown>>(row.config_json, {}),
     fetchIntervalMin: Number(row.fetch_interval_min ?? 60),
-    enabled: Boolean(row.enabled),
+    enabled: fromBoolInt(row.enabled),
     lastFetchedAt: toIsoOrNull(row.last_fetched_at),
     lastError: row.last_error == null ? null : String(row.last_error),
     createdAt: toIso(row.created_at),
@@ -169,7 +183,7 @@ function normalizeNullableText(val: unknown): string | null {
 }
 
 function asStringList(val: unknown): string[] {
-  const parsed = asJson<unknown>(val, []);
+  const parsed = fromJsonText<unknown>(val, []);
   if (!Array.isArray(parsed)) return [];
   return parsed
     .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
@@ -218,10 +232,10 @@ async function runCollectorForSource(
 async function analyzeAndPersist(
   env: WorkerEnv,
   itemRow: DbRow,
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<VerificationResult | null> {
   try {
-    return await analyzeAndPersistOrThrow(env, itemRow, sqlOverride);
+    return await analyzeAndPersistOrThrow(env, itemRow, dbOverride);
   } catch {
     return null;
   }
@@ -233,7 +247,7 @@ function buildVerifiableAndSecurity(itemRow: DbRow): {
   securityReport: SecurityReport;
 } {
   const itemId = Number(itemRow.id);
-  const metadata = asJson<Record<string, unknown>>(itemRow.metadata_json, {});
+  const metadata = fromJsonText<Record<string, unknown>>(itemRow.metadata_json, {});
   const skillMd =
     typeof metadata.skill_md_content === 'string' && metadata.skill_md_content.trim()
       ? metadata.skill_md_content
@@ -256,95 +270,98 @@ function buildVerifiableAndSecurity(itemRow: DbRow): {
 }
 
 async function persistVerificationResult(
-  sql: SqlClient,
+  db: D1Database,
   itemId: number,
   result: VerificationResult
 ): Promise<void> {
   const highlightsZhText =
-    result.highlightsZh.length > 0 ? JSON.stringify(result.highlightsZh) : null;
+    result.highlightsZh.length > 0 ? toJsonText(result.highlightsZh) : null;
   const highlightsEnText =
-    result.highlightsEn.length > 0 ? JSON.stringify(result.highlightsEn) : null;
+    result.highlightsEn.length > 0 ? toJsonText(result.highlightsEn) : null;
+  const analyzedAt = nowIso();
 
-  await sql`
-    WITH upserted AS (
-      INSERT INTO item_analyses (
-        item_id,
-        one_liner,
-        title_zh,
-        title_en,
-        summary_zh,
-        summary_en,
-        highlights_zh_json,
-        highlights_en_json,
-        verdict,
-        score,
-        highlights_json,
-        fit_scenarios,
-        tags_json,
-        security_report_json,
-        model_name,
-        analyzed_at
-      )
-      VALUES (
-        ${itemId},
-        ${result.oneLiner},
-        ${result.titleZh},
-        ${result.titleEn},
-        ${result.summaryZh},
-        ${result.summaryEn},
-        ${highlightsZhText},
-        ${highlightsEnText},
-        ${result.verdict},
-        ${result.score},
-        ${JSON.stringify(result.highlights)}::jsonb,
-        ${result.fitScenarios},
-        ${JSON.stringify(result.tags)}::jsonb,
-        ${JSON.stringify(result.securityReport)}::jsonb,
-        ${result.modelName},
-        NOW()
-      )
-      ON CONFLICT (item_id) DO UPDATE SET
-        one_liner = EXCLUDED.one_liner,
-        title_zh = EXCLUDED.title_zh,
-        title_en = EXCLUDED.title_en,
-        summary_zh = EXCLUDED.summary_zh,
-        summary_en = EXCLUDED.summary_en,
-        highlights_zh_json = EXCLUDED.highlights_zh_json,
-        highlights_en_json = EXCLUDED.highlights_en_json,
-        verdict = EXCLUDED.verdict,
-        score = EXCLUDED.score,
-        highlights_json = EXCLUDED.highlights_json,
-        fit_scenarios = EXCLUDED.fit_scenarios,
-        tags_json = EXCLUDED.tags_json,
-        security_report_json = EXCLUDED.security_report_json,
-        model_name = EXCLUDED.model_name,
-        analyzed_at = NOW()
-      RETURNING item_id
-    )
-    UPDATE items SET status = 'analyzed' WHERE id IN (SELECT item_id FROM upserted)
-  `;
+  await d1Batch(db, [
+    {
+      sql: `INSERT INTO item_analyses (
+          item_id,
+          one_liner,
+          title_zh,
+          title_en,
+          summary_zh,
+          summary_en,
+          highlights_zh_json,
+          highlights_en_json,
+          verdict,
+          score,
+          highlights_json,
+          fit_scenarios,
+          tags_json,
+          security_report_json,
+          model_name,
+          analyzed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (item_id) DO UPDATE SET
+          one_liner = excluded.one_liner,
+          title_zh = excluded.title_zh,
+          title_en = excluded.title_en,
+          summary_zh = excluded.summary_zh,
+          summary_en = excluded.summary_en,
+          highlights_zh_json = excluded.highlights_zh_json,
+          highlights_en_json = excluded.highlights_en_json,
+          verdict = excluded.verdict,
+          score = excluded.score,
+          highlights_json = excluded.highlights_json,
+          fit_scenarios = excluded.fit_scenarios,
+          tags_json = excluded.tags_json,
+          security_report_json = excluded.security_report_json,
+          model_name = excluded.model_name,
+          analyzed_at = excluded.analyzed_at`,
+      params: [
+        itemId,
+        result.oneLiner,
+        result.titleZh,
+        result.titleEn,
+        result.summaryZh,
+        result.summaryEn,
+        highlightsZhText,
+        highlightsEnText,
+        result.verdict,
+        result.score,
+        toJsonText(result.highlights),
+        result.fitScenarios,
+        toJsonText(result.tags),
+        toJsonText(result.securityReport),
+        result.modelName,
+        analyzedAt,
+      ],
+    },
+    {
+      sql: `UPDATE items SET status = 'analyzed' WHERE id = ?`,
+      params: [itemId],
+    },
+  ]);
 }
 
 async function analyzeAndPersistOrThrow(
   env: WorkerEnv,
   itemRow: DbRow,
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<VerificationResult> {
-  const sql = sqlOverride ?? getSql(env);
+  const db = dbOverride ?? getD1(env);
   const { itemId, verifiable, securityReport } = buildVerifiableAndSecurity(itemRow);
 
   try {
     const result = await analyzeItem(verifiable, securityReport, env);
-    await persistVerificationResult(sql, itemId, result);
+    await persistVerificationResult(db, itemId, result);
     return result;
   } catch (err) {
-    await sql`UPDATE items SET status = 'failed' WHERE id = ${itemId}`.catch(() => {});
+    await d1Run(db, `UPDATE items SET status = 'failed' WHERE id = ?`, [itemId]).catch(() => {});
     throw err;
   }
 }
 
 async function insertSignalRow(
-  sql: SqlClient,
+  db: D1Database,
   signal: CollectedSignal,
   source: SourceItem | null,
   contentType: string,
@@ -352,8 +369,9 @@ async function insertSignalRow(
   rawContent: string,
   metadata: Record<string, unknown>
 ): Promise<DbRow | null> {
-  const inserted = (await sql`
-    INSERT INTO items (
+  const inserted = await d1All<DbRow>(
+    db,
+    `INSERT INTO items (
       source_id,
       canonical_url,
       content_type,
@@ -366,24 +384,24 @@ async function insertSignalRow(
       status,
       published_at,
       fetched_at
-    )
-    VALUES (
-      ${source ? source.id : null},
-      ${signal.canonicalUrl},
-      ${contentType},
-      ${signal.provenance || 'community'},
-      ${truncateText(signal.title, 500)},
-      ${truncateText(signal.author, 190)},
-      ${rawSummary},
-      ${rawContent},
-      ${JSON.stringify(metadata)}::jsonb,
-      'pending',
-      ${signal.publishedAt || new Date().toISOString()}::timestamptz,
-      NOW()
-    )
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (canonical_url) DO NOTHING
-    RETURNING *
-  `) as DbRow[];
+    RETURNING *`,
+    [
+      source ? source.id : null,
+      signal.canonicalUrl,
+      contentType,
+      signal.provenance || 'community',
+      truncateText(signal.title, 500),
+      truncateText(signal.author, 190),
+      rawSummary,
+      rawContent,
+      toJsonText(metadata),
+      'pending',
+      toIso(signal.publishedAt),
+      nowIso(),
+    ]
+  );
 
   return inserted[0] ?? null;
 }
@@ -393,9 +411,9 @@ async function enrichAndInsertSignal(
   signal: CollectedSignal,
   source: SourceItem | null,
   allowGitHubInspection: boolean,
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<DbRow | null> {
-  const sql = sqlOverride ?? getSql(env);
+  const db = dbOverride ?? getD1(env);
   const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
   if (source) {
     metadata.pack_code = source.packCode;
@@ -422,14 +440,14 @@ async function enrichAndInsertSignal(
     }
   }
 
-  return insertSignalRow(sql, signal, source, contentType, rawSummary, rawContent, metadata);
+  return insertSignalRow(db, signal, source, contentType, rawSummary, rawContent, metadata);
 }
 
 export async function runFetchCycle(
   env: WorkerEnv,
   options?: RunFetchCycleOptions
 ): Promise<FetchRunSummary> {
-  const sql = options?.sqlOverride ?? getSql(env);
+  const db = options?.dbOverride ?? getD1(env);
   const budget =
     options?.budget ??
     new SubrequestBudget(
@@ -448,20 +466,24 @@ export async function runFetchCycle(
   budget.record(1);
 
   if (options?.sourceId != null) {
-    sourceRows = (await sql`
-      SELECT * FROM sources WHERE id = ${options.sourceId} LIMIT 1
-    `) as DbRow[];
+    sourceRows = await d1All<DbRow>(
+      db,
+      `SELECT * FROM sources WHERE id = ? LIMIT 1`,
+      [options.sourceId]
+    );
     if (sourceRows.length === 0) {
       throw new Error(`Source not found: ${options.sourceId}`);
     }
   } else {
     const limit = resolveCronBatchSize(env, options?.batchSize);
-    sourceRows = (await sql`
-      SELECT * FROM sources
-      WHERE enabled = TRUE
-      ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
-      LIMIT ${limit}
-    `) as DbRow[];
+    sourceRows = await d1All<DbRow>(
+      db,
+      `SELECT * FROM sources
+       WHERE enabled = 1
+       ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
+       LIMIT ?`,
+      [limit]
+    );
   }
 
   const sources = sourceRows.map(mapSourceRow);
@@ -481,9 +503,13 @@ export async function runFetchCycle(
   // Guarantees zero starvation even if Cloudflare kills an invocation mid-source.
   const selectedSourceIds = sources.map((s) => s.id);
   budget.record(1);
-  await sql.query(
-    'UPDATE sources SET last_fetched_at = NOW(), updated_at = NOW() WHERE id = ANY($1::bigint[])',
-    [selectedSourceIds]
+  const rotationTimestamp = nowIso();
+  await d1Batch(
+    db,
+    chunkArray(selectedSourceIds, 80).map((ids) => ({
+      sql: `UPDATE sources SET last_fetched_at = ?, updated_at = ? WHERE id IN (${sqlPlaceholders(ids.length)})`,
+      params: [rotationTimestamp, rotationTimestamp, ...ids],
+    }))
   );
 
   const collectedSources: Array<{ source: SourceItem; signals: CollectedSignal[] }> = [];
@@ -514,20 +540,26 @@ export async function runFetchCycle(
   // (even when 0 new items are found or subrequest budget caps new-item analysis).
   if (collectedSources.length > 0) {
     budget.record(1);
-    await sql
-      .query(
-        'UPDATE sources SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = ANY($1::bigint[])',
-        [collectedSources.map((entry) => entry.source.id)]
-      )
-      .catch(() => {});
+    const successTimestamp = nowIso();
+    const collectedIds = collectedSources.map((entry) => entry.source.id);
+    await d1Batch(
+      db,
+      chunkArray(collectedIds, 80).map((ids) => ({
+        sql: `UPDATE sources SET last_fetched_at = ?, last_error = NULL, updated_at = ? WHERE id IN (${sqlPlaceholders(ids.length)})`,
+        params: [successTimestamp, successTimestamp, ...ids],
+      }))
+    ).catch(() => {});
   }
   for (const failed of failedSources) {
     budget.record(1);
-    await sql`
-      UPDATE sources
-      SET last_fetched_at = NOW(), last_error = ${truncateText(failed.reason, 500)}, updated_at = NOW()
-      WHERE id = ${failed.source.id}
-    `.catch(() => {});
+    const failedTimestamp = nowIso();
+    await d1Run(
+      db,
+      `UPDATE sources
+       SET last_fetched_at = ?, last_error = ?, updated_at = ?
+       WHERE id = ?`,
+      [failedTimestamp, truncateText(failed.reason, 500), failedTimestamp, failed.source.id]
+    ).catch(() => {});
   }
 
   // Phase 2: ONE single batch SQL deduplication query across all collected candidate URLs.
@@ -550,13 +582,16 @@ export async function runFetchCycle(
     budget.canSpend(1)
   ) {
     budget.record(1);
-    const existingRows = (await sql.query(
-      'SELECT canonical_url FROM items WHERE canonical_url = ANY($1::text[])',
-      [uniqueCandidateUrls]
-    )) as DbRow[];
-    for (const row of existingRows) {
-      const url = typeof row.canonical_url === 'string' ? row.canonical_url : '';
-      if (url) existingUrlSet.add(url);
+    for (const chunk of chunkArray(uniqueCandidateUrls, 80)) {
+      const existingRows = await d1All<DbRow>(
+        db,
+        `SELECT canonical_url FROM items WHERE canonical_url IN (${sqlPlaceholders(chunk.length)})`,
+        chunk
+      );
+      for (const row of existingRows) {
+        const url = typeof row.canonical_url === 'string' ? row.canonical_url : '';
+        if (url) existingUrlSet.add(url);
+      }
     }
   }
 
@@ -641,7 +676,7 @@ export async function runFetchCycle(
 
       budget.record(1);
       const inserted = await insertSignalRow(
-        sql,
+        db,
         signal,
         source,
         contentType,
@@ -658,7 +693,7 @@ export async function runFetchCycle(
       totalNewProcessed++;
 
       budget.record(llmEnabled ? 2 : 1);
-      const analysis = await analyzeAndPersist(env, inserted, sql);
+      const analysis = await analyzeAndPersist(env, inserted, db);
       if (analysis) {
         itemsAnalyzed++;
         const insertedId = Number(inserted.id);
@@ -691,7 +726,7 @@ export async function runFetchCycle(
  * When 0 items are missing, costs only 1 tiny SQL query and 0 LLM calls.
  */
 export async function healTopRecentBilingualGaps(
-  sql: SqlClient,
+  db: D1Database,
   env: WorkerEnv,
   budget: SubrequestBudget,
   maxHeal = DEFAULT_SELF_HEAL_MAX_ITEMS
@@ -709,9 +744,10 @@ export async function healTopRecentBilingualGaps(
   }
 
   budget.record(1);
-  const topRows = (await sql.query(
-    `
-      WITH recent_top AS (
+  const cutoffIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const topRows = await d1All<DbRow>(
+    db,
+    `WITH recent_top AS (
         SELECT
           i.id,
           i.canonical_url,
@@ -726,11 +762,11 @@ export async function healTopRecentBilingualGaps(
           COALESCE(i.published_at, i.fetched_at) AS effective_at
         FROM items i
         INNER JOIN item_analyses a ON a.item_id = i.id
-        WHERE COALESCE(i.published_at, i.fetched_at) >= NOW() - INTERVAL '7 days'
+        WHERE COALESCE(i.published_at, i.fetched_at) >= ?
           AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
-          AND COALESCE(a.score, 0) >= $2
+          AND COALESCE(a.score, 0) >= ?
         ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-        LIMIT $1
+        LIMIT ?
       )
       SELECT
         rt.id,
@@ -746,13 +782,12 @@ export async function healTopRecentBilingualGaps(
         rt.summary_en
       FROM recent_top rt
       INNER JOIN items i ON i.id = rt.id
-      WHERE NULLIF(BTRIM(COALESCE(rt.title_zh, '')), '') IS NULL
-        OR NULLIF(BTRIM(COALESCE(rt.summary_en, '')), '') IS NULL
+      WHERE NULLIF(TRIM(COALESCE(rt.title_zh, '')), '') IS NULL
+        OR NULLIF(TRIM(COALESCE(rt.summary_en, '')), '') IS NULL
       ORDER BY rt.score DESC, rt.effective_at DESC NULLS LAST, rt.id DESC
-      LIMIT $3
-    `,
-    [SELF_HEAL_TOP_WINDOW, SELF_HEAL_MIN_SCORE, effectiveMaxHeal]
-  )) as DbRow[];
+      LIMIT ?`,
+    [cutoffIso, SELF_HEAL_MIN_SCORE, SELF_HEAL_TOP_WINDOW, effectiveMaxHeal]
+  );
 
   const candidates = topRows.filter(
     (row) => !normalizeNullableText(row.title_zh) || !normalizeNullableText(row.summary_en)
@@ -781,7 +816,7 @@ export async function healTopRecentBilingualGaps(
         continue;
       }
       budget.record(1);
-      await persistVerificationResult(sql, itemId, result);
+      await persistVerificationResult(db, itemId, result);
       healed++;
     } catch {
       // Best-effort per-item repair: never fail the scheduled Cron tick.
@@ -796,9 +831,10 @@ export async function getItemDetailById(
   itemId: number,
   userId: number | null = null
 ): Promise<ItemDetail | null> {
-  const sql = getSql(env);
-  const rows = (await sql`
-    SELECT
+  const db = getD1(env);
+  const row = await d1First<DbRow>(
+    db,
+    `SELECT
       i.*,
       s.name AS source_name,
       s.pack_code AS source_pack_code,
@@ -820,25 +856,25 @@ export async function getItemDetailById(
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id = ${itemId}
-    LIMIT 1
-  `) as DbRow[];
-
-  const row = rows[0];
+    WHERE i.id = ?
+    LIMIT 1`,
+    [itemId]
+  );
   if (!row) return null;
 
   let noteRow: DbRow | null = null;
   if (userId != null) {
-    const notes = (await sql`
-      SELECT is_bookmarked, is_read, note_markdown, updated_at
-      FROM user_notes
-      WHERE user_id = ${userId} AND item_id = ${itemId}
-      LIMIT 1
-    `) as DbRow[];
-    noteRow = notes[0] ?? null;
+    noteRow = await d1First<DbRow>(
+      db,
+      `SELECT is_bookmarked, is_read, note_markdown, updated_at
+       FROM user_notes
+       WHERE user_id = ? AND item_id = ?
+       LIMIT 1`,
+      [userId, itemId]
+    );
   }
 
-  const metadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const metadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
   const packCode =
     typeof row.source_pack_code === 'string' && row.source_pack_code.trim()
       ? row.source_pack_code
@@ -893,7 +929,7 @@ export async function getItemDetailById(
           highlights: asStringList(row.highlights_json),
           fitScenarios: String(row.fit_scenarios ?? ''),
           tags: asStringList(row.tags_json),
-          securityReport: asJson<SecurityReport>(
+          securityReport: fromJsonText<SecurityReport>(
             row.security_report_json,
             defaultSecurityReport()
           ),
@@ -903,8 +939,8 @@ export async function getItemDetailById(
       : null,
     note: noteRow
       ? {
-          isBookmarked: Boolean(noteRow.is_bookmarked),
-          isRead: Boolean(noteRow.is_read),
+          isBookmarked: fromBoolInt(noteRow.is_bookmarked),
+          isRead: fromBoolInt(noteRow.is_read),
           noteMarkdown: String(noteRow.note_markdown ?? ''),
           updatedAt: toIsoOrNull(noteRow.updated_at),
         }
@@ -955,14 +991,15 @@ export async function ingestManualUrl(
   const canonicalUrl = canonicalizeUrl(input.url);
   validateSafeHttpUrl(canonicalUrl);
 
-  const sql = getSql(env);
-  const existingRows = (await sql`
-    SELECT * FROM items WHERE canonical_url = ${canonicalUrl} LIMIT 1
-  `) as DbRow[];
+  const db = getD1(env);
+  const existing = await d1First<DbRow>(
+    db,
+    `SELECT * FROM items WHERE canonical_url = ? LIMIT 1`,
+    [canonicalUrl]
+  );
 
-  if (existingRows.length > 0) {
-    const existing = existingRows[0];
-    await analyzeAndPersist(env, existing);
+  if (existing) {
+    await analyzeAndPersist(env, existing, db);
     const detail = await getItemDetailById(env, Number(existing.id), userId);
     if (!detail) {
       throw new Error(`Failed to reload item ${existing.id}`);
@@ -1039,18 +1076,19 @@ export async function ingestManualUrl(
     publishedAt: new Date().toISOString(),
   };
 
-  let savedRow = await enrichAndInsertSignal(env, signal, null, false);
+  let savedRow = await enrichAndInsertSignal(env, signal, null, false, db);
   if (!savedRow) {
-    const retryRows = (await sql`
-      SELECT * FROM items WHERE canonical_url = ${canonicalUrl} LIMIT 1
-    `) as DbRow[];
-    savedRow = retryRows[0] ?? null;
+    savedRow = await d1First<DbRow>(
+      db,
+      `SELECT * FROM items WHERE canonical_url = ? LIMIT 1`,
+      [canonicalUrl]
+    );
   }
   if (!savedRow) {
     throw new Error('Failed to persist ingested URL');
   }
 
-  await analyzeAndPersist(env, savedRow);
+  await analyzeAndPersist(env, savedRow, db);
   const detail = await getItemDetailById(env, Number(savedRow.id), userId);
   if (!detail) {
     throw new Error(`Failed to load ingested item ${savedRow.id}`);
@@ -1063,31 +1101,32 @@ export async function reanalyzeItemById(
   itemId: number,
   userId: number | null = null
 ): Promise<ItemDetail | null> {
-  const sql = getSql(env);
-  const rows = (await sql`
-    SELECT * FROM items WHERE id = ${itemId} LIMIT 1
-  `) as DbRow[];
-  const itemRow = rows[0];
+  const db = getD1(env);
+  const itemRow = await d1First<DbRow>(
+    db,
+    `SELECT * FROM items WHERE id = ? LIMIT 1`,
+    [itemId]
+  );
   if (!itemRow) return null;
 
-  await analyzeAndPersist(env, itemRow);
+  await analyzeAndPersist(env, itemRow, db);
   return getItemDetailById(env, itemId, userId);
 }
 
 export const MISSING_BILINGUAL_SQL_CONDITION = `(
   a.id IS NULL
-  OR COALESCE(a.one_liner, '') !~ '[\\u4e00-\\u9fff]'
-  OR NULLIF(BTRIM(COALESCE(a.title_zh, '')), '') IS NULL
-  OR NULLIF(BTRIM(COALESCE(a.summary_zh, '')), '') IS NULL
-  OR NULLIF(BTRIM(COALESCE(a.summary_en, '')), '') IS NULL
+  OR COALESCE(a.one_liner, '') NOT GLOB '*[一-鿿]*'
+  OR NULLIF(TRIM(COALESCE(a.title_zh, '')), '') IS NULL
+  OR NULLIF(TRIM(COALESCE(a.summary_zh, '')), '') IS NULL
+  OR NULLIF(TRIM(COALESCE(a.summary_en, '')), '') IS NULL
 )`;
 
 export async function reanalyzeBatch(
   env: WorkerEnv,
   options?: ReanalyzeBatchRequest,
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<ReanalyzeBatchResponse> {
-  const sql = sqlOverride ?? getSql(env);
+  const db = dbOverride ?? getD1(env);
   const limit = normalizeBatchLimit(options?.limit);
   const minScore = normalizeMinScore(options?.minScore);
   const filterMissingBilingual =
@@ -1108,21 +1147,21 @@ export async function reanalyzeBatch(
       SELECT i.*
       FROM items i
       LEFT JOIN item_analyses a ON a.item_id = i.id
-      WHERE COALESCE(a.score, 0) >= $1
+      WHERE COALESCE(a.score, 0) >= ?
         AND ${MISSING_BILINGUAL_SQL_CONDITION}
       ${orderBySql}
-      LIMIT $2
+      LIMIT ?
     `
     : `
       SELECT i.*
       FROM items i
       LEFT JOIN item_analyses a ON a.item_id = i.id
-      WHERE COALESCE(a.score, 0) >= $1
+      WHERE COALESCE(a.score, 0) >= ?
       ${orderBySql}
-      LIMIT $2
+      LIMIT ?
     `;
 
-  const selectedRows = (await sql.query(selectSql, [minScore, limit])) as DbRow[];
+  const selectedRows = await d1All<DbRow>(db, selectSql, [minScore, limit]);
 
   let processed = 0;
   let updated = 0;
@@ -1139,7 +1178,7 @@ export async function reanalyzeBatch(
           processedIds.push(itemId);
         }
         try {
-          await analyzeAndPersistOrThrow(env, itemRow, sql);
+          await analyzeAndPersistOrThrow(env, itemRow, db);
           updated++;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
@@ -1149,45 +1188,42 @@ export async function reanalyzeBatch(
     );
   }
 
-  const missingRemainingRows = (await sql.query(
-    `
-      SELECT COUNT(*)::int AS remaining
-      FROM items i
-      LEFT JOIN item_analyses a ON a.item_id = i.id
-      WHERE COALESCE(a.score, 0) >= $1
-        AND ${MISSING_BILINGUAL_SQL_CONDITION}
-    `,
+  const missingRemainingRow = await d1First<DbRow>(
+    db,
+    `SELECT COUNT(*) AS remaining
+     FROM items i
+     LEFT JOIN item_analyses a ON a.item_id = i.id
+     WHERE COALESCE(a.score, 0) >= ?
+       AND ${MISSING_BILINGUAL_SQL_CONDITION}`,
     [minScore]
-  )) as DbRow[];
-  const remainingMissingBilingual =
-    missingRemainingRows.length > 0 ? Number(missingRemainingRows[0].remaining ?? 0) : 0;
+  );
+  const remainingMissingBilingual = Number(missingRemainingRow?.remaining ?? 0);
 
   let remaining: number;
   if (filterMissingBilingual) {
     remaining = remainingMissingBilingual;
   } else if (processedIds.length > 0) {
-    const remainingRows = (await sql.query(
-      `
-        SELECT COUNT(*)::int AS remaining
-        FROM items i
-        LEFT JOIN item_analyses a ON a.item_id = i.id
-        WHERE COALESCE(a.score, 0) >= $1
-          AND NOT (i.id = ANY($2::bigint[]))
-      `,
-      [minScore, processedIds]
-    )) as DbRow[];
-    remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
+    // processedIds 最多为 MAX_REANALYZE_BATCH_LIMIT（20），远低于 80 参数分块上限。
+    const remainingRow = await d1First<DbRow>(
+      db,
+      `SELECT COUNT(*) AS remaining
+       FROM items i
+       LEFT JOIN item_analyses a ON a.item_id = i.id
+       WHERE COALESCE(a.score, 0) >= ?
+         AND i.id NOT IN (${sqlPlaceholders(processedIds.length)})`,
+      [minScore, ...processedIds]
+    );
+    remaining = Number(remainingRow?.remaining ?? 0);
   } else {
-    const remainingRows = (await sql.query(
-      `
-        SELECT COUNT(*)::int AS remaining
-        FROM items i
-        LEFT JOIN item_analyses a ON a.item_id = i.id
-        WHERE COALESCE(a.score, 0) >= $1
-      `,
+    const remainingRow = await d1First<DbRow>(
+      db,
+      `SELECT COUNT(*) AS remaining
+       FROM items i
+       LEFT JOIN item_analyses a ON a.item_id = i.id
+       WHERE COALESCE(a.score, 0) >= ?`,
       [minScore]
-    )) as DbRow[];
-    remaining = remainingRows.length > 0 ? Number(remainingRows[0].remaining ?? 0) : 0;
+    );
+    remaining = Number(remainingRow?.remaining ?? 0);
   }
 
   const failed = Math.max(0, processed - updated);
@@ -1227,36 +1263,49 @@ export function normalizeCleanupOlderThanDays(raw: number | string | null | unde
 export async function cleanupOldSkipNoise(
   env: WorkerEnv,
   olderThanDays?: number | string | null,
-  sqlOverride?: SqlClient
+  dbOverride?: D1Database
 ): Promise<CleanupItemsResponse> {
   const effectiveDays = normalizeCleanupOlderThanDays(olderThanDays);
-  const sql = sqlOverride ?? getSql(env);
+  const db = dbOverride ?? getD1(env);
+  const cutoffIso = new Date(Date.now() - effectiveDays * 24 * 60 * 60 * 1000).toISOString();
 
-  const rows = (await sql.query(
-    `
-      WITH deleted AS (
-        DELETE FROM items i
-        WHERE COALESCE(i.published_at, i.fetched_at) < NOW() - ($1::int * INTERVAL '1 day')
-          AND EXISTS (
-            SELECT 1
-            FROM item_analyses ia
-            WHERE ia.item_id = i.id
-              AND LOWER(ia.verdict) = 'skip'
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM user_notes un
-            WHERE un.item_id = i.id
-              AND (un.is_bookmarked = TRUE OR COALESCE(TRIM(un.note_markdown), '') <> '')
-          )
-        RETURNING i.id
-      )
-      SELECT COUNT(*)::int AS deleted_items FROM deleted
-    `,
-    [effectiveDays]
-  )) as DbRow[];
+  const candidates = await d1All<{ id: number }>(
+    db,
+    `SELECT i.id
+     FROM items i
+     WHERE COALESCE(i.published_at, i.fetched_at) < ?
+       AND EXISTS (
+         SELECT 1
+         FROM item_analyses ia
+         WHERE ia.item_id = i.id
+           AND LOWER(ia.verdict) = 'skip'
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM user_notes un
+         WHERE un.item_id = i.id
+           AND (un.is_bookmarked = 1 OR TRIM(COALESCE(un.note_markdown, '')) <> '')
+       )`,
+    [cutoffIso]
+  );
+  const ids = candidates
+    .map((row) => Number(row.id))
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (ids.length === 0) {
+    return { deletedItems: 0, olderThanDays: effectiveDays };
+  }
 
-  const deletedItems = rows.length > 0 ? Math.max(0, Number(rows[0].deleted_items ?? 0)) : 0;
+  const results = await d1Batch(
+    db,
+    chunkArray(ids, 80).map((chunk) => ({
+      sql: `DELETE FROM items WHERE id IN (${sqlPlaceholders(chunk.length)})`,
+      params: chunk,
+    }))
+  );
+  const deletedItems = results.reduce(
+    (sum, result) => sum + Math.max(0, Number(result.meta?.changes ?? 0)),
+    0
+  );
   return {
     deletedItems,
     olderThanDays: effectiveDays,

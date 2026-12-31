@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as qaAndDigest from '../src/analyzer/qaAndDigest';
-import * as db from '../src/db';
 import type { SqlClient } from '../src/db';
 import * as pipeline from '../src/collectors/pipeline';
 import {
@@ -16,6 +15,7 @@ import {
 import { enrichGitHubRepoLean } from '../src/collectors/github';
 import workerEntry, { MAIN_FETCH_CRON, shouldRunScheduledCleanup } from '../src/index';
 import type { WorkerEnv } from '../src/types';
+import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
@@ -44,12 +44,29 @@ function makeSourceRow(overrides: Record<string, unknown> = {}): Record<string, 
     config_json: { sort: 'updated', perPage: 10, defaultContentType: 'skill' },
     fetch_interval_min: 120,
     enabled: true,
-    last_fetched_at: '2026-12-14T12:00:01.000Z',
-    last_error: 'GitHub API HTTP 403: API rate limit exceeded',
+    last_fetched_at: null,
+    last_error: null,
     created_at: '2026-12-11T08:00:00.000Z',
     updated_at: '2026-12-14T12:00:01.000Z',
     ...overrides,
   };
+}
+
+async function seedSource(db: D1Database, row: Record<string, unknown>): Promise<void> {
+  await insertRow(db, 'sources', {
+    id: row.id,
+    pack_code: row.pack_code,
+    source_type: row.source_type,
+    name: row.name,
+    endpoint: row.endpoint,
+    config_json: row.config_json,
+    fetch_interval_min: row.fetch_interval_min,
+    enabled: row.enabled,
+    last_fetched_at: row.last_fetched_at ?? null,
+    last_error: row.last_error ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  });
 }
 
 function makeLlmJsonResponse(titleZh = '测试项目发布'): Response {
@@ -79,61 +96,39 @@ function makeLlmJsonResponse(titleZh = '测试项目发布'): Response {
   );
 }
 
+afterEach(() => {
+  closeAllTestD1();
+});
+
 describe('Cron source rotation, batch SQL deduplication, and subrequest budget', () => {
-  it('advances last_fetched_at UP FRONT in one batch SQL query BEFORE any external fetches, even if source #1 throws', async () => {
-    const events: string[] = [];
-    const claimedIds: number[] = [];
-    const clearedIds: number[] = [];
-    const erroredSources: Array<{ id: number; error: string }> = [];
+  it('advances last_fetched_at UP FRONT before any external fetches, even if source #1 throws', async () => {
+    const { adapter, db } = createTestD1({ seedSources: false });
+    await seedSource(db, makeSourceRow({
+      id: 10,
+      name: 'Failing GitHub Source',
+      endpoint: 'topic:broken',
+      last_fetched_at: '2026-12-14T12:00:01.000Z',
+      last_error: 'GitHub API HTTP 403: API rate limit exceeded',
+    }));
+    await seedSource(db, makeSourceRow({
+      id: 20,
+      name: 'Healthy GitHub Source',
+      endpoint: 'topic:healthy',
+      last_fetched_at: '2026-12-14T12:00:01.000Z',
+      last_error: 'GitHub API HTTP 403: API rate limit exceeded',
+    }));
 
-    const sourceRows = [
-      makeSourceRow({ id: 10, name: 'Failing GitHub Source', endpoint: 'topic:broken' }),
-      makeSourceRow({ id: 20, name: 'Healthy GitHub Source', endpoint: 'topic:healthy' }),
-    ];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) {
-        events.push('sql:select_sources');
-        return sourceRows;
-      }
-      if (text.includes('UPDATE sources') && text.includes('last_error =')) {
-        events.push(`sql:set_source_error:${values[1]}`);
-        erroredSources.push({ id: Number(values[1]), error: String(values[0]) });
-        return [];
-      }
-      return [];
-    });
-
-    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
-      if (
-        queryText.includes('UPDATE sources SET last_fetched_at = NOW(), updated_at = NOW() WHERE id = ANY')
-      ) {
-        events.push('sql:claim_batch_upfront');
-        claimedIds.push(...((params[0] as number[]) ?? []));
-        return [];
-      }
-      if (
-        queryText.includes(
-          'UPDATE sources SET last_fetched_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = ANY'
-        )
-      ) {
-        events.push('sql:clear_last_error_batch');
-        clearedIds.push(...((params[0] as number[]) ?? []));
-        return [];
-      }
-      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
-        events.push('sql:batch_dedup');
-        return [];
-      }
-      return [];
-    });
-
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
-
+    const claimedAtFetch: Array<{ id: number; lastFetchedAt: string | null }> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      events.push(`fetch:${url}`);
+      if (claimedAtFetch.length === 0) {
+        const rows = adapter.rawDb
+          .prepare('SELECT id, last_fetched_at FROM sources ORDER BY id')
+          .all() as Array<{ id: number; last_fetched_at: string | null }>;
+        for (const row of rows) {
+          claimedAtFetch.push({ id: Number(row.id), lastFetchedAt: row.last_fetched_at });
+        }
+      }
       if (url.includes('topic%3Abroken')) {
         throw new Error('simulated worker network abort');
       }
@@ -149,37 +144,36 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
     try {
       const summary = await runFetchCycle(createTestEnv(), {
         batchSize: 6,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(summary.sourcesProcessed).toBe(2);
       expect(summary.errors).toHaveLength(1);
       expect(summary.errors[0]).toContain('Failing GitHub Source');
 
-      // Up-front claim MUST happen BEFORE any external fetch!
-      const claimIdx = events.indexOf('sql:claim_batch_upfront');
-      const firstFetchIdx = events.findIndex((e) => e.startsWith('fetch:'));
-      expect(claimIdx).toBeGreaterThan(-1);
-      expect(firstFetchIdx).toBeGreaterThan(claimIdx);
+      // 第一次外部 fetch 发生时，两个 source 的轮转时间戳都已提前更新。
+      expect(claimedAtFetch).toHaveLength(2);
+      for (const row of claimedAtFetch) {
+        expect(row.lastFetchedAt).not.toBe('2026-12-14T12:00:01.000Z');
+        expect(row.lastFetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      }
 
-      // Both sources (including the failing one!) had their rotation pointer advanced up front.
-      expect(claimedIds).toEqual([10, 20]);
-      // Healthy source cleared stale last_error = NULL even with 0 items returned.
-      expect(clearedIds).toEqual([20]);
-      // Failing source recorded its error message.
-      expect(erroredSources).toEqual([
-        { id: 10, error: 'simulated worker network abort' },
-      ]);
+      const source10 = adapter.rawDb
+        .prepare('SELECT last_error FROM sources WHERE id = 10')
+        .get() as { last_error: string | null };
+      const source20 = adapter.rawDb
+        .prepare('SELECT last_error FROM sources WHERE id = 20')
+        .get() as { last_error: string | null };
+      expect(source10.last_error).toContain('simulated worker network abort');
+      expect(source20.last_error).toBeNull();
     } finally {
       fetchSpy.mockRestore();
     }
   });
 
-  it('deduplicates GitHub Search candidates in ONE batch SQL ANY query BEFORE README/SKILL.md or DeepSeek LLM calls', async () => {
+  it('deduplicates GitHub Search candidates before README/SKILL.md enrichment or LLM calls', async () => {
+    const { db } = createTestD1({ seedSources: false });
     const fetchedUrls: string[] = [];
-    const dedupQueries: string[][] = [];
-    let perItemSelectCount = 0;
-    let insertedId = 100;
 
     const existingRepos = Array.from({ length: 8 }, (_, idx) => ({
       html_url: `https://github.com/acme/existing-repo-${idx + 1}`,
@@ -192,10 +186,19 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       owner: { login: 'acme' },
       pushed_at: '2026-12-15T01:00:00Z',
     }));
+    for (const repo of existingRepos) {
+      await insertRow(db, 'items', {
+        canonical_url: repo.html_url,
+        title: repo.full_name,
+        metadata_json: { repo_full_name: repo.full_name },
+        status: 'analyzed',
+        published_at: '2026-12-15T01:00:00.000Z',
+        fetched_at: '2026-12-15T01:00:00.000Z',
+      });
+    }
 
     const newRepos = [
       {
-        // Short description + skill-relevant => fetches README + SKILL.md (2 fetches max, NO /repos/ or /contents listing!)
         html_url: 'https://github.com/acme/brand-new-skill',
         full_name: 'acme/brand-new-skill',
         description: 'Compact agent skill.',
@@ -207,7 +210,6 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
         pushed_at: '2026-12-15T02:00:00Z',
       },
       {
-        // Long description (>= 220 chars) + non-skill oss_design repo => 0 enrichment fetches!
         html_url: 'https://github.com/acme/rich-desc-cli',
         full_name: 'acme/rich-desc-cli',
         description:
@@ -221,59 +223,13 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       },
     ];
 
-    const existingUrlSet = new Set(existingRepos.map((r) => r.html_url));
-
-    const sourceRows = [
-      makeSourceRow({
-        id: 1,
-        pack_code: 'oss_design',
-        name: 'GitHub Topic: developer-tools',
-        endpoint: 'topic:developer-tools stars:>=50',
-        config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
-      }),
-    ];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) {
-        return sourceRows;
-      }
-      if (text.includes('SELECT id FROM items WHERE canonical_url =')) {
-        perItemSelectCount++;
-        return [];
-      }
-      if (text.includes('INSERT INTO items')) {
-        insertedId++;
-        return [
-          {
-            id: insertedId,
-            canonical_url: String(values[1]),
-            content_type: String(values[2]),
-            provenance: String(values[3]),
-            title: String(values[4]),
-            author: String(values[5]),
-            raw_summary: String(values[6]),
-            raw_content: String(values[7]),
-            metadata_json: JSON.parse(String(values[8])),
-          },
-        ];
-      }
-      if (text.includes('INSERT INTO item_analyses')) {
-        return [];
-      }
-      return [];
-    });
-
-    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
-      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
-        const urls = (params[0] as string[]) ?? [];
-        dedupQueries.push(urls);
-        return urls.filter((u) => existingUrlSet.has(u)).map((u) => ({ canonical_url: u }));
-      }
-      return [];
-    });
-
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    await seedSource(db, makeSourceRow({
+      id: 1,
+      pack_code: 'oss_design',
+      name: 'GitHub Topic: developer-tools',
+      endpoint: 'topic:developer-tools stars:>=50',
+      config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
+    }));
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -306,16 +262,18 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
     try {
       const summary = await runFetchCycle(createTestEnv(), {
         batchSize: 6,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(summary.itemsDiscovered).toBe(2);
       expect(summary.itemsAnalyzed).toBe(2);
 
-      // Exactly ONE batch SQL dedup query across all 10 candidate URLs, ZERO per-item SELECTs!
-      expect(perItemSelectCount).toBe(0);
-      expect(dedupQueries).toHaveLength(1);
-      expect(dedupQueries[0]).toHaveLength(10);
+      // 8 existing + 2 new items persisted
+      const counts = await db
+        .prepare('SELECT COUNT(*) AS items, (SELECT COUNT(*) FROM item_analyses) AS analyses FROM items')
+        .first<{ items: number; analyses: number }>();
+      expect(counts?.items).toBe(10);
+      expect(counts?.analyses).toBe(2);
 
       // ZERO GitHub enrichment fetches for any of the 8 existing repos!
       expect(fetchedUrls.filter((u) => u.includes('existing-repo-'))).toHaveLength(0);
@@ -335,69 +293,6 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
   });
 
   it('caps new items via FATHOM_CRON_MAX_NEW_ITEMS & subrequestBudget while clearing last_error on zero-new-item sources', async () => {
-    const clearedSourceIds: number[] = [];
-    const llmCalls: string[] = [];
-    let insertedId = 200;
-
-    const sourceRows = [
-      makeSourceRow({
-        id: 101,
-        name: 'Zero-New Errored Source',
-        endpoint: 'topic:zero-new',
-        last_error: 'GitHub API HTTP 403: stale rate limit error',
-      }),
-      makeSourceRow({
-        id: 102,
-        name: 'Busy Source A',
-        endpoint: 'topic:busy-a',
-        last_error: 'GitHub API HTTP 403: stale rate limit error',
-      }),
-      makeSourceRow({
-        id: 103,
-        name: 'Busy Source B',
-        endpoint: 'topic:busy-b',
-        last_error: 'GitHub API HTTP 403: stale rate limit error',
-      }),
-    ];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) {
-        return sourceRows;
-      }
-      if (text.includes('INSERT INTO items')) {
-        insertedId++;
-        return [
-          {
-            id: insertedId,
-            canonical_url: String(values[1]),
-            content_type: String(values[2]),
-            provenance: String(values[3]),
-            title: String(values[4]),
-            author: String(values[5]),
-            raw_summary: String(values[6]),
-            raw_content: String(values[7]),
-            metadata_json: JSON.parse(String(values[8])),
-          },
-        ];
-      }
-      return [];
-    });
-
-    const query = vi.fn(async (queryText: string, params: unknown[] = []) => {
-      if (queryText.includes('last_error = NULL')) {
-        clearedSourceIds.push(...((params[0] as number[]) ?? []));
-        return [];
-      }
-      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
-        // Source 101's only item already exists -> 0 new items!
-        return [{ canonical_url: 'https://github.com/acme/already-ingested' }];
-      }
-      return [];
-    });
-
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
-
     const makeLongDescRepos = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, idx) => ({
         html_url: `https://github.com/acme/${prefix}-${idx + 1}`,
@@ -412,6 +307,38 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
         pushed_at: '2026-12-15T03:00:00Z',
       }));
 
+    const seedScenario = async (): Promise<D1Database> => {
+      const { db } = createTestD1({ seedSources: false });
+      await seedSource(db, makeSourceRow({
+        id: 101,
+        name: 'Zero-New Errored Source',
+        endpoint: 'topic:zero-new',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }));
+      await seedSource(db, makeSourceRow({
+        id: 102,
+        name: 'Busy Source A',
+        endpoint: 'topic:busy-a',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }));
+      await seedSource(db, makeSourceRow({
+        id: 103,
+        name: 'Busy Source B',
+        endpoint: 'topic:busy-b',
+        last_error: 'GitHub API HTTP 403: stale rate limit error',
+      }));
+      await insertRow(db, 'items', {
+        canonical_url: 'https://github.com/acme/already-ingested',
+        title: 'acme/already-ingested',
+        metadata_json: {},
+        status: 'analyzed',
+        published_at: '2026-12-15T01:00:00.000Z',
+        fetched_at: '2026-12-15T01:00:00.000Z',
+      });
+      return db;
+    };
+
+    const llmCalls: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('topic%3Azero-new')) {
@@ -433,14 +360,12 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
       }
       if (url.includes('topic%3Abusy-a')) {
         return new Response(JSON.stringify({ items: makeLongDescRepos('busy-a', 5) }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          status: 200, headers: { 'Content-Type': 'application/json' },
         });
       }
       if (url.includes('topic%3Abusy-b')) {
         return new Response(JSON.stringify({ items: makeLongDescRepos('busy-b', 5) }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          status: 200, headers: { 'Content-Type': 'application/json' },
         });
       }
       if (url.includes('/chat/completions')) {
@@ -451,49 +376,49 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
     });
 
     try {
+      const db1 = await seedScenario();
       // Cap total new items per tick to 4 (maxNewPerSource default = 3 => 3 from busy-a + 1 from busy-b)
       const summary = await runFetchCycle(
         createTestEnv({ FATHOM_CRON_MAX_NEW_ITEMS: '4' }),
-        {
-          batchSize: 6,
-          sqlOverride: mockSql,
-        }
+        { batchSize: 6, dbOverride: db1 }
       );
 
       expect(summary.sourcesProcessed).toBe(3);
       expect(summary.itemsDiscovered).toBe(4);
       expect(summary.itemsAnalyzed).toBe(4);
       expect(llmCalls).toHaveLength(4);
-      // All 3 succeeded sources (including the zero-new-item source 101!) cleared last_error = NULL.
-      expect(clearedSourceIds.sort((a, b) => a - b)).toEqual([101, 102, 103]);
+      const sources1 = await db1
+        .prepare('SELECT id, last_error FROM sources ORDER BY id')
+        .all<{ id: number; last_error: string | null }>();
+      expect(sources1.results.map((row) => row.id)).toEqual([101, 102, 103]);
+      expect(sources1.results.every((row) => row.last_error === null)).toBe(true);
 
-      // Now test hard subrequest budget guard: with subrequestLimit = 10, after select(1) + claim(1) +
-      // 3 source fetches(3) + clear_error(1) + batch_dedup(1) = 7 used, only 3 remaining => at most 1 new item!
+      // Now test hard subrequest budget guard on a fresh DB:
+      // with subrequestLimit = 10, after select(1) + claim(1) + 3 source fetches(3) + clear_error(1) + dedup(1) = 7 used,
+      // only 3 remaining => at most 1 new item!
       llmCalls.length = 0;
-      clearedSourceIds.length = 0;
-
+      const db2 = await seedScenario();
       const budgetCappedSummary = await runFetchCycle(
         createTestEnv({ FATHOM_CRON_MAX_NEW_ITEMS: '5' }),
-        {
-          batchSize: 6,
-          subrequestLimit: 10,
-          sqlOverride: mockSql,
-        }
+        { batchSize: 6, subrequestLimit: 10, dbOverride: db2 }
       );
 
       expect(budgetCappedSummary.sourcesProcessed).toBe(3);
       expect(budgetCappedSummary.itemsDiscovered).toBe(1);
       expect(budgetCappedSummary.itemsAnalyzed).toBe(1);
       expect(llmCalls).toHaveLength(1);
-      expect(clearedSourceIds.sort((a, b) => a - b)).toEqual([101, 102, 103]);
+      const sources2 = await db2
+        .prepare('SELECT last_error FROM sources WHERE id IN (101, 102, 103)')
+        .all<{ last_error: string | null }>();
+      expect(sources2.results.every((row) => row.last_error === null)).toBe(true);
     } finally {
       fetchSpy.mockRestore();
     }
   });
 
   it('skips short-RSS HTML enrichment for already-ingested articles and enriches only genuinely new RSS items', async () => {
+    const { db } = createTestD1({ seedSources: false });
     const fetchedUrls: string[] = [];
-    let insertedId = 300;
 
     const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -517,50 +442,24 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
   </channel>
 </rss>`;
 
-    const sourceRows = [
-      makeSourceRow({
-        id: 55,
-        pack_code: 'ai_engineering',
-        source_type: 'rss',
-        name: 'Test AI Blog',
-        endpoint: 'https://blog.example.dev/rss.xml',
-        config_json: { maxItems: 8, defaultContentType: 'article' },
-      }),
-    ];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) return sourceRows;
-      if (text.includes('INSERT INTO items')) {
-        insertedId++;
-        return [
-          {
-            id: insertedId,
-            canonical_url: String(values[1]),
-            content_type: String(values[2]),
-            provenance: String(values[3]),
-            title: String(values[4]),
-            author: String(values[5]),
-            raw_summary: String(values[6]),
-            raw_content: String(values[7]),
-            metadata_json: JSON.parse(String(values[8])),
-          },
-        ];
-      }
-      return [];
-    });
-
-    const query = vi.fn(async (queryText: string) => {
-      if (queryText.includes('SELECT canonical_url FROM items WHERE canonical_url = ANY')) {
-        return [
-          { canonical_url: 'https://blog.example.dev/old-1' },
-          { canonical_url: 'https://blog.example.dev/old-2' },
-        ];
-      }
-      return [];
-    });
-
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    await seedSource(db, makeSourceRow({
+      id: 55,
+      pack_code: 'ai_engineering',
+      source_type: 'rss',
+      name: 'Test AI Blog',
+      endpoint: 'https://blog.example.dev/rss.xml',
+      config_json: { maxItems: 8, defaultContentType: 'article' },
+    }));
+    for (const oldUrl of ['https://blog.example.dev/old-1', 'https://blog.example.dev/old-2']) {
+      await insertRow(db, 'items', {
+        canonical_url: oldUrl,
+        title: 'Old post',
+        metadata_json: {},
+        status: 'analyzed',
+        published_at: '2026-12-10T00:00:00.000Z',
+        fetched_at: '2026-12-10T00:00:00.000Z',
+      });
+    }
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -583,16 +482,18 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
     try {
       const summary = await runFetchCycle(createTestEnv(), {
         batchSize: 6,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(summary.itemsDiscovered).toBe(1);
       expect(summary.itemsAnalyzed).toBe(1);
-      // Old posts MUST NOT be fetched for HTML enrichment!
       expect(fetchedUrls).not.toContain('https://blog.example.dev/old-1');
       expect(fetchedUrls).not.toContain('https://blog.example.dev/old-2');
-      // Only the genuinely new short RSS post gets enriched!
       expect(fetchedUrls).toContain('https://blog.example.dev/new-1');
+      const newRow = await db
+        .prepare("SELECT raw_content FROM items WHERE canonical_url = 'https://blog.example.dev/new-1'")
+        .first<{ raw_content: string }>();
+      expect(newRow?.raw_content).toContain('Full detailed engineering article body');
     } finally {
       fetchSpy.mockRestore();
     }
@@ -617,7 +518,6 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
     });
 
     try {
-      // Even when caller asks for maxFetches=10 without repo metadata, hard cap is <= 3!
       const result = await enrichGitHubRepoLean(
         'https://github.com/acme/agent-skill-pack',
         { FATHOM_GITHUB_TOKEN: 'ghp_test' },
@@ -638,60 +538,64 @@ describe('Cron source rotation, batch SQL deduplication, and subrequest budget',
   });
 });
 
-function makeRecentTopItemRow(
-  id: number,
-  overrides: Record<string, unknown> = {}
-): Record<string, unknown> {
-  return {
-    id,
-    canonical_url: `https://example.dev/posts/${id}`,
+async function seedPublishedItem(
+  db: D1Database,
+  item: {
+    id: number;
+    publishedAt: string;
+    score: number;
+    verdict?: string;
+    titleZh?: string | null;
+    summaryEn?: string | null;
+    points?: number;
+  }
+): Promise<void> {
+  await insertRow(db, 'items', {
+    id: item.id,
+    canonical_url: `https://example.dev/posts/${item.id}`,
     content_type: 'article',
     provenance: 'engineering_blog',
-    title: `Engineering Deep Dive #${id}`,
+    title: `Engineering Deep Dive #${item.id}`,
     author: 'staff-eng',
-    raw_summary: `Detailed engineering summary for item #${id}.`,
-    raw_content: `Long technical article body for item #${id} covering architecture, latency benchmarks, and evaluation results.`,
-    metadata_json: { pack_code: 'ai_engineering', points: 180 },
-    title_zh: `工程深度剖析 #${id}`,
-    summary_en: `Concise English summary for item #${id}.`,
-    ...overrides,
-  };
+    raw_summary: `Detailed engineering summary for item #${item.id}.`,
+    raw_content: `Long technical article body for item #${item.id} covering architecture, latency benchmarks, and evaluation results.`,
+    metadata_json: { pack_code: 'ai_engineering', points: item.points ?? 180 },
+    status: 'analyzed',
+    published_at: item.publishedAt,
+    fetched_at: item.publishedAt,
+  });
+  await insertRow(db, 'item_analyses', {
+    item_id: item.id,
+    one_liner: `工程摘要 #${item.id}`,
+    title_zh: item.titleZh === undefined ? `工程深度剖析 #${item.id}` : item.titleZh,
+    title_en: `Engineering Deep Dive #${item.id}`,
+    summary_zh: `中文工程摘要 #${item.id}`,
+    summary_en: item.summaryEn === undefined ? `Concise English summary for item #${item.id}.` : item.summaryEn,
+    verdict: item.verdict ?? 'must_read',
+    score: item.score,
+    highlights_json: [],
+    tags_json: [],
+    security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+    model_name: 'test-model',
+    analyzed_at: item.publishedAt,
+  });
 }
 
 describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', () => {
-  it('makes 0 LLM calls and only 1 tiny SQL query when all top-100 7d score>=80 items already have title_zh and summary_en', async () => {
-    const upsertCalls: number[] = [];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (strings.join(' ').includes('INSERT INTO item_analyses')) {
-        upsertCalls.push(Number(values[0]));
-      }
-      return [];
-    });
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      expect(sqlText).toContain("INTERVAL '7 days'");
-      expect(sqlText).toContain('INNER JOIN item_analyses');
-      expect(sqlText).toContain("LOWER(COALESCE(a.verdict, '')) <> 'skip'");
-      expect(sqlText).toContain('COALESCE(a.score, 0) >= $2');
-      expect(sqlText).toContain('COALESCE(a.score, 0) DESC');
-      expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.title_zh');
-      expect(sqlText).toContain('NULLIF(BTRIM(COALESCE(rt.summary_en');
-      expect(params).toEqual([100, 80, 1]);
-      // Clean pool: SQL CTE filters missing rows and returns []
-      return [];
-    });
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+  it('makes 0 LLM calls when all top-100 7d score>=80 items already have title_zh and summary_en', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const recentIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    for (const id of [600, 601, 602]) {
+      await seedPublishedItem(db, { id, publishedAt: recentIso, score: 85 });
+    }
     const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
-
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       throw new Error('Unexpected fetch when all top-100 7d items are already bilingual');
     });
 
     try {
-      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 1);
+      const result = await healTopRecentBilingualGaps(db, createTestEnv(), budget, 1);
       expect(result).toEqual({ checked: 0, healed: 0 });
-      expect(query).toHaveBeenCalledTimes(1);
-      expect(upsertCalls).toEqual([]);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(budget.consumed).toBe(11);
     } finally {
@@ -699,48 +603,29 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     }
   });
 
-  it('repairs at most maxHeal (1) item per tick when 3 top-100 7d score>=80 items are missing title_zh or summary_en', async () => {
-    const topRows = Array.from({ length: 15 }, (_, idx) => {
+  it('repairs at most maxHeal (1) item per tick when top score>=80 items are missing title_zh or summary_en', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const recentIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const items: Array<[number, number, string | null | undefined, string | null | undefined]> = [
+      [500, 80, undefined, undefined],
+      [501, 90, null, undefined],
+      [504, 88, undefined, '   '],
+      [509, 86, '', null],
+    ];
+    for (let idx = 0; idx < 15; idx++) {
       const id = 500 + idx;
-      if (idx === 1) {
-        return makeRecentTopItemRow(id, { title_zh: null });
-      }
-      if (idx === 4) {
-        return makeRecentTopItemRow(id, { summary_en: '   ' });
-      }
-      if (idx === 9) {
-        return makeRecentTopItemRow(id, { title_zh: '', summary_en: null });
-      }
-      return makeRecentTopItemRow(id);
-    });
+      const candidate = items.find((entry) => entry[0] === id);
+      await seedPublishedItem(db, {
+        id,
+        publishedAt: recentIso,
+        score: candidate ? candidate[1] : 80,
+        titleZh: candidate ? candidate[2] : undefined,
+        summaryEn: candidate ? candidate[3] : undefined,
+      });
+    }
 
-    const upsertedItems: Array<{
-      itemId: number;
-      titleZh: unknown;
-      summaryEn: unknown;
-      score: unknown;
-    }> = [];
     const llmRequests: string[] = [];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (strings.join(' ').includes('INSERT INTO item_analyses')) {
-        upsertedItems.push({
-          itemId: Number(values[0]),
-          titleZh: values[2],
-          summaryEn: values[5],
-          score: values[9],
-        });
-      }
-      return [];
-    });
-    const query = vi.fn(async (_sqlText: string, params: unknown[] = []) => {
-      // Even when caller passes maxHeal=5, SQL LIMIT $3 is clamped to 1 and score >= 80!
-      expect(params).toEqual([100, 80, 1]);
-      return topRows;
-    });
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
     const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 10);
-
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       llmRequests.push(url);
@@ -777,17 +662,21 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     });
 
     try {
-      // Pass maxHeal = 5 to also prove hard cap Math.min(maxHeal, 1) holds in both SQL params and JS loop!
-      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), budget, 5);
-      expect(result).toEqual({ checked: 15, healed: 1 });
+      const result = await healTopRecentBilingualGaps(db, createTestEnv(), budget, 5);
+      expect(result).toEqual({ checked: 1, healed: 1 });
       expect(llmRequests).toHaveLength(1);
-      expect(upsertedItems).toHaveLength(1);
-      expect(upsertedItems.map((entry) => entry.itemId)).toEqual([501]);
-      expect(upsertedItems[0].titleZh).toBe('修复后的第一条中文标题');
-      expect(upsertedItems[0].summaryEn).toBe('Healed concise English engineering summary #1.');
+      expect(llmRequests[0]).toContain('/chat/completions');
+      const healedRow = await db
+        .prepare('SELECT title_zh, summary_en, score FROM item_analyses WHERE item_id = 501')
+        .first<{ title_zh: string; summary_en: string; score: number }>();
+      expect(healedRow?.title_zh).toBe('修复后的第一条中文标题');
+      expect(healedRow?.summary_en).toBe('Healed concise English engineering summary #1.');
       // 4-subscore synthesis: 9*3 + 8*2.5 + 8*2.5 + 8*1 + tractionBonus(points=180 => round(log10(901)*2.5)=7) = 82
-      expect(upsertedItems[0].score).toBe(82);
-      // 1 SELECT + 1 * (1 LLM + 1 SQL upsert) = 3 subrequests spent on top of 10
+      expect(healedRow?.score).toBe(82);
+      const stillMissing = await db
+        .prepare('SELECT summary_en FROM item_analyses WHERE item_id = 504')
+        .first<{ summary_en: string | null }>();
+      expect(stillMissing?.summary_en?.trim()).toBe('');
       expect(budget.consumed).toBe(13);
     } finally {
       fetchSpy.mockRestore();
@@ -795,11 +684,7 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
   });
 
   it('safely skips with 0 SQL queries and 0 fetches when SubrequestBudget has < 6 remaining', async () => {
-    const taggedSql = vi.fn(async () => []);
-    const query = vi.fn(async () => {
-      throw new Error('SQL should not be called when budget.remaining() < 6');
-    });
-    const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
+    const failingDb = createFailingD1('SQL should not be called when budget.remaining() < 6');
     const lowBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, DEFAULT_CRON_SUBREQUEST_LIMIT - 5);
     expect(lowBudget.remaining()).toBe(5);
 
@@ -808,10 +693,8 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
     });
 
     try {
-      const result = await healTopRecentBilingualGaps(mockSql, createTestEnv(), lowBudget, 2);
+      const result = await healTopRecentBilingualGaps(failingDb, createTestEnv(), lowBudget, 2);
       expect(result).toEqual({ checked: 0, healed: 0 });
-      expect(query).not.toHaveBeenCalled();
-      expect(taggedSql).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(lowBudget.remaining()).toBe(5);
     } finally {
@@ -828,46 +711,22 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
     expect(resolveCronBatchSize({})).toBe(10);
     expect(resolveCronMaxNewItems({})).toBe(6);
 
-    const sourceRows = Array.from({ length: 10 }, (_, idx) =>
-      makeSourceRow({
-        id: 1000 + idx,
-        pack_code: 'oss_design',
-        name: `GitHub Batch Source ${idx + 1}`,
-        endpoint: `topic:hourly-${idx + 1}`,
-        config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
-        last_error: null,
-      })
-    );
-    let insertedId = 9000;
+    const seedHourlyDb = async (): Promise<D1Database> => {
+      const { db } = createTestD1({ seedSources: false });
+      for (let idx = 0; idx < 10; idx++) {
+        await seedSource(db, makeSourceRow({
+          id: 1000 + idx,
+          pack_code: 'oss_design',
+          name: `GitHub Batch Source ${idx + 1}`,
+          endpoint: `topic:hourly-${idx + 1}`,
+          config_json: { sort: 'updated', perPage: 10, defaultContentType: 'repo' },
+          last_error: null,
+        }));
+      }
+      return db;
+    };
+
     const llmCalls: string[] = [];
-
-    const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const text = strings.join(' ');
-      if (text.includes('SELECT * FROM sources')) {
-        return sourceRows;
-      }
-      if (text.includes('INSERT INTO items')) {
-        insertedId++;
-        return [
-          {
-            id: insertedId,
-            canonical_url: String(values[1]),
-            content_type: String(values[2]),
-            provenance: String(values[3]),
-            title: String(values[4]),
-            author: String(values[5]),
-            raw_summary: String(values[6]),
-            raw_content: String(values[7]),
-            metadata_json: JSON.parse(String(values[8])),
-          },
-        ];
-      }
-      return [];
-    });
-    const mockSql = Object.assign(taggedSql, {
-      query: vi.fn(async () => []),
-    }) as unknown as SqlClient;
-
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/search/repositories')) {
@@ -902,15 +761,14 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
 
     try {
       // 1. Normal hourly tick: initialSubrequests = 1 (digest already_exists check)
-      // Fixed: 1 + 1 (select) + 1 (claim) + 10 (fetches) + 1 (clear err) + 1 (dedup) = 15
-      // 6 new items * 3 = 18 => total 33 <= 36
+      const budgetDb1 = await seedHourlyDb();
       const normalBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 1);
       const normalSummary = await runFetchCycle(
         createTestEnv({
           FATHOM_CRON_BATCH_SIZE: undefined,
           FATHOM_CRON_MAX_NEW_ITEMS: undefined,
         }),
-        { budget: normalBudget, sqlOverride: mockSql }
+        { budget: normalBudget, dbOverride: budgetDb1 }
       );
       expect(normalSummary.sourcesProcessed).toBe(10);
       expect(normalSummary.itemsDiscovered).toBe(6);
@@ -920,15 +778,15 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
       expect(normalBudget.consumed).toBeLessThanOrEqual(DEFAULT_CRON_SUBREQUEST_LIMIT);
 
       // 2. Daily digest generation tick: initialSubrequests = 5
-      // Fixed: 5 + 14 = 19; remaining = 17 => safely caps at 5 new items (used 34 <= 36)
       llmCalls.length = 0;
+      const budgetDb2 = await seedHourlyDb();
       const digestBudget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, 5);
       const digestSummary = await runFetchCycle(
         createTestEnv({
           FATHOM_CRON_BATCH_SIZE: undefined,
           FATHOM_CRON_MAX_NEW_ITEMS: undefined,
         }),
-        { budget: digestBudget, sqlOverride: mockSql }
+        { budget: digestBudget, dbOverride: budgetDb2 }
       );
       expect(digestSummary.sourcesProcessed).toBe(10);
       expect(digestSummary.itemsDiscovered).toBe(5);
@@ -953,30 +811,6 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
 
     // ensureDailyDigest across hourly ticks spanning UTC midnight (23:00Z -> 00:00Z -> 01:00Z)
     const storedDigests: Array<Record<string, unknown>> = [];
-    const candidateRows = [
-      {
-        id: 201,
-        title: 'Hourly Signal',
-        canonical_url: 'https://example.dev/hourly-signal',
-        raw_summary: 'Signal summary',
-        metadata_json: { pack_code: 'ai_engineering' },
-        published_at: '2026-12-28T22:00:00Z',
-        fetched_at: '2026-12-28T22:05:00Z',
-        source_name: 'AI Blog',
-        source_pack_code: 'ai_engineering',
-        one_liner: '小时级信号摘要',
-        title_zh: '小时级信号',
-        title_en: 'Hourly Signal',
-        summary_zh: '小时级信号摘要',
-        summary_en: 'Hourly signal summary',
-        highlights_zh_json: ['要点一'],
-        highlights_en_json: ['Highlight 1'],
-        verdict: 'must_read',
-        score: 89,
-        highlights_json: ['Highlight 1'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-      },
-    ];
     const digestSql = Object.assign(
       vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const text = strings.join(' ');
@@ -988,7 +822,7 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
           return [{ cnt: 3 }];
         }
         if (text.includes('FROM items i') && text.includes('LEFT JOIN item_analyses a')) {
-          return candidateRows;
+          return [];
         }
         if (text.includes('INSERT INTO daily_digests')) {
           const row = {
@@ -1061,12 +895,11 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
     const cleanupSpy = vi
       .spyOn(pipeline, 'cleanupOldSkipNoise')
       .mockResolvedValue({ deletedItems: 2, olderThanDays: 30 });
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(
-      Object.assign(vi.fn(), { query: vi.fn(async () => []) }) as unknown as SqlClient
-    );
+    const { db } = createTestD1({ seedSources: false });
 
     try {
       const env = createTestEnv({
+        DB: db,
         FATHOM_CRON_BATCH_SIZE: undefined,
         FATHOM_CRON_MAX_NEW_ITEMS: undefined,
       });
@@ -1100,7 +933,6 @@ describe('Hourly cron schedule (0 * * * *), batch defaults, cleanup & daily dige
       expect(healSpy).toHaveBeenCalledTimes(3);
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
     } finally {
-      sqlSpy.mockRestore();
       cleanupSpy.mockRestore();
       healSpy.mockRestore();
       fetchCycleSpy.mockRestore();

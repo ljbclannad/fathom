@@ -5,6 +5,25 @@ export interface D1Statement {
   params?: readonly unknown[];
 }
 
+/** D1 单条 SQL 绑定参数上限为 100，IN 查询按 80 分块留出安全余量。 */
+export const D1_IN_CHUNK_SIZE = 80;
+
+export function chunkArray<T>(values: readonly T[], size: number = D1_IN_CHUNK_SIZE): T[][] {
+  const safeSize = Math.max(1, Math.trunc(size));
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += safeSize) {
+    chunks.push(values.slice(index, index + safeSize));
+  }
+  return chunks;
+}
+
+export function sqlPlaceholders(count: number): string {
+  if (count <= 0) {
+    return '';
+  }
+  return Array.from({ length: count }, () => '?').join(', ');
+}
+
 /**
  * 从 Worker 环境中获取 Cloudflare D1 绑定，缺失时抛出明确错误。
  */
@@ -207,4 +226,11 @@ export function toIsoOrNull(value: unknown): string | null {
     return Number.isNaN(date.getTime()) ? trimmed : date.toISOString();
   }
   return null;
+}
+
+/**
+ * 将任意时间值转换为非空 ISO-8601 字符串（缺失/非法时回退为当前 UTC 时间）。
+ */
+export function toIso(value: unknown): string {
+  return toIsoOrNull(value) ?? nowIso();
 }

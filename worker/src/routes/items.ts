@@ -1,6 +1,19 @@
 import { Hono } from 'hono';
 import { requireAuth } from '../auth';
-import { asJson, getSql, toIso, toIsoOrNull, type SqlClient } from '../db';
+import {
+  chunkArray,
+  d1All,
+  d1First,
+  escapeLikePattern,
+  fromBoolInt,
+  fromJsonText,
+  getD1,
+  nowIso,
+  sqlPlaceholders,
+  toBoolInt,
+  toIso,
+  toIsoOrNull,
+} from '../dbD1';
 import {
   clusterItemsWithSiblings,
   collectSiblingLikePatterns,
@@ -138,14 +151,22 @@ export function normalizeItemSort(raw: string | null | undefined): ItemSortMode 
   return raw?.trim().toLowerCase() === 'latest' ? 'latest' : 'score';
 }
 
-export const TRACTION_RANK_SQL =
-  "GREATEST(" +
-  "CASE WHEN COALESCE(i.metadata_json->>'stars', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'stars')::bigint ELSE 0 END, " +
-  "CASE WHEN COALESCE(i.metadata_json->>'stargazers_count', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'stargazers_count')::bigint ELSE 0 END, " +
-  "CASE WHEN COALESCE(i.metadata_json->>'points', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'points')::bigint * 20 ELSE 0 END, " +
-  "CASE WHEN COALESCE(i.metadata_json->>'hn_points', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'hn_points')::bigint * 20 ELSE 0 END, " +
-  "CASE WHEN COALESCE(i.metadata_json->>'upvotes', '') ~ '^[0-9]+$' THEN (i.metadata_json->>'upvotes')::bigint * 20 ELSE 0 END" +
-  ")";
+export const ITEM_PACK_CODE_SQL = `COALESCE(NULLIF(s.pack_code, ''), NULLIF(json_extract(i.metadata_json, '$.pack_code'), ''), 'ai_agent')`;
+
+function jsonTractionExpr(key: string, multiplier = 1): string {
+  const raw = `json_extract(i.metadata_json, '$.${key}')`;
+  const asText = `CAST(${raw} AS TEXT)`;
+  const scaled = multiplier === 1 ? `CAST(${raw} AS INTEGER)` : `CAST(${raw} AS INTEGER) * ${multiplier}`;
+  return `CASE WHEN json_valid(i.metadata_json) THEN CASE WHEN ${asText} <> '' AND ${asText} NOT GLOB '*[^0-9]*' THEN ${scaled} ELSE 0 END ELSE 0 END`;
+}
+
+export const TRACTION_RANK_SQL = `MAX(${[
+  jsonTractionExpr('stars'),
+  jsonTractionExpr('stargazers_count'),
+  jsonTractionExpr('points', 20),
+  jsonTractionExpr('hn_points', 20),
+  jsonTractionExpr('upvotes', 20),
+].join(', ')})`;
 
 export function buildItemOrderByClause(sort?: string | null): string {
   const mode = normalizeItemSort(sort);
@@ -156,7 +177,7 @@ export function buildItemOrderByClause(sort?: string | null): string {
 }
 
 function normalizeSecurityReport(raw: unknown): SecurityReport {
-  const obj = asJson<Record<string, unknown>>(raw, {});
+  const obj = fromJsonText<Record<string, unknown>>(raw, {});
   const riskLevel =
     typeof obj.risk_level === 'string'
       ? obj.risk_level
@@ -179,7 +200,7 @@ function normalizeNullableText(raw: unknown): string | null {
 }
 
 function asStringList(raw: unknown): string[] {
-  const parsed = asJson<unknown>(raw, []);
+  const parsed = fromJsonText<unknown>(raw, []);
   if (!Array.isArray(parsed)) return [];
   return parsed
     .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
@@ -219,8 +240,8 @@ function mapNote(row: Record<string, unknown>, authenticated: boolean): Note {
     };
   }
   return {
-    isBookmarked: Boolean(row.note_is_bookmarked),
-    isRead: Boolean(row.note_is_read),
+    isBookmarked: fromBoolInt(row.note_is_bookmarked),
+    isRead: fromBoolInt(row.note_is_read),
     noteMarkdown:
       row.note_markdown !== null && row.note_markdown !== undefined
         ? String(row.note_markdown)
@@ -230,7 +251,7 @@ function mapNote(row: Record<string, unknown>, authenticated: boolean): Note {
 }
 
 export function mapItemCard(row: Record<string, unknown>, authenticated: boolean): ItemCard {
-  const rawMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const rawMetadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
   const metadata = pickCardMetadata(rawMetadata);
   const metaPack =
     typeof metadata.pack_code === 'string' && metadata.pack_code.trim()
@@ -302,7 +323,7 @@ function mapSiblingCard(row: Record<string, unknown>): ItemCard {
  * (never raw_content or skill_md_content).
  */
 export async function queryRecentResonanceSiblings(
-  sql: SqlClient,
+  db: D1Database,
   candidateCards: ItemCard[],
   options: ResonanceSiblingLookupOptions = {}
 ): Promise<ItemCard[]> {
@@ -325,44 +346,84 @@ export async function queryRecentResonanceSiblings(
       : Date.now();
   const lookbackStart = new Date(nowMs - lookbackDays * MS_PER_DAY).toISOString();
 
-  const siblingSql = `
-    SELECT
-      i.id,
-      i.source_id,
-      s.name AS source_name,
-      i.provenance,
-      i.title,
-      i.canonical_url,
-      i.published_at,
-      i.fetched_at,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
-      a.id AS analysis_id,
-      a.title_zh,
-      a.title_en,
-      a.score,
-      a.verdict
-    FROM items i
-    LEFT JOIN sources s ON s.id = i.source_id
-    LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= $1::timestamptz
-      AND (
-        i.canonical_url ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'repo_full_name', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'external_url', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'story_url', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'arxiv_url', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'arxivUrl', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'arxiv_id', '') ILIKE ANY($2::text[])
-        OR COALESCE(i.metadata_json->>'arxivId', '') ILIKE ANY($2::text[])
-      )
-    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-    LIMIT ${MAX_SIBLING_LOOKBACK_LIMIT}
-  `;
+  const metadataFields = [
+    'repo_full_name',
+    'external_url',
+    'story_url',
+    'arxiv_url',
+    'arxivUrl',
+    'arxiv_id',
+    'arxivId',
+  ];
+  const siblingFields = [
+    'i.canonical_url',
+    ...metadataFields.map(
+      (key) => `CAST(json_extract(i.metadata_json, '$.${key}') AS TEXT)`
+    ),
+  ];
+  // 每个 pattern 会为 8 个检索字段各占 1 个绑定参数，按 80 参数上限分成 10 组。
+  const patternsPerChunk = Math.max(1, Math.floor(80 / siblingFields.length));
+  const mergedById = new Map<number, Record<string, unknown>>();
 
   try {
-    const rawRows = await sql.query(siblingSql, [lookbackStart, likePatterns]);
-    const rows = Array.isArray(rawRows) ? (rawRows as Record<string, unknown>[]) : [];
-    return rows.map((row) => mapSiblingCard(row));
+    for (const patternChunk of chunkArray(likePatterns, patternsPerChunk)) {
+      const params: unknown[] = [lookbackStart];
+      const clauses: string[] = [];
+      for (const pattern of patternChunk) {
+        const fieldClauses = siblingFields.map((field) => {
+          params.push(pattern);
+          return `LOWER(COALESCE(${field}, '')) LIKE LOWER(?) ESCAPE '\\'`;
+        });
+        clauses.push(`(${fieldClauses.join(' OR ')})`);
+      }
+      params.push(MAX_SIBLING_LOOKBACK_LIMIT);
+
+      const siblingSql = `
+        SELECT
+          i.id,
+          i.source_id,
+          s.name AS source_name,
+          i.provenance,
+          i.title,
+          i.canonical_url,
+          i.published_at,
+          i.fetched_at,
+          i.metadata_json,
+          a.id AS analysis_id,
+          a.title_zh,
+          a.title_en,
+          a.score,
+          a.verdict
+        FROM items i
+        LEFT JOIN sources s ON s.id = i.source_id
+        LEFT JOIN item_analyses a ON a.item_id = i.id
+        WHERE COALESCE(i.published_at, i.fetched_at) >= ?
+          AND (${clauses.join(' OR ')})
+        ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+        LIMIT ?
+      `;
+      const rows = await d1All<Record<string, unknown>>(db, siblingSql, params);
+      for (const row of rows) {
+        const id = Number(row.id);
+        if (!Number.isSafeInteger(id) || id <= 0 || mergedById.has(id)) continue;
+        mergedById.set(id, row);
+      }
+    }
+
+    const effectiveMs = (row: Record<string, unknown>): number => {
+      const iso = toIsoOrNull(row.published_at ?? row.fetched_at);
+      const ms = iso ? Date.parse(iso) : Number.NaN;
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    return Array.from(mergedById.values())
+      .sort(
+        (a, b) =>
+          Number(b.score ?? 0) - Number(a.score ?? 0) ||
+          effectiveMs(b) - effectiveMs(a) ||
+          Number(b.id) - Number(a.id)
+      )
+      .slice(0, MAX_SIBLING_LOOKBACK_LIMIT)
+      .map((row) => mapSiblingCard(row));
   } catch (err) {
     console.warn('[fathom-worker] 14-day resonance sibling lookback failed (best-effort):', err);
     return [];
@@ -370,7 +431,7 @@ export async function queryRecentResonanceSiblings(
 }
 
 export async function queryItemCards(
-  sql: SqlClient,
+  db: D1Database,
   filter: ItemListFilter,
   userId: number | null
 ): Promise<ItemCard[]> {
@@ -381,16 +442,16 @@ export async function queryItemCards(
   const params: unknown[] = [];
   const nextParam = (val: unknown): string => {
     params.push(val);
-    return `$${params.length}`;
+    return '?';
   };
 
   let noteJoin = '';
   let noteSelect = `
-    NULL::bigint AS note_id,
-    FALSE AS note_is_bookmarked,
-    FALSE AS note_is_read,
-    NULL::text AS note_markdown,
-    NULL::timestamptz AS note_updated_at
+    NULL AS note_id,
+    0 AS note_is_bookmarked,
+    0 AS note_is_read,
+    NULL AS note_markdown,
+    NULL AS note_updated_at
   `;
 
   if (userId !== null) {
@@ -398,8 +459,8 @@ export async function queryItemCards(
     noteJoin = `LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${userParam}`;
     noteSelect = `
       n.id AS note_id,
-      COALESCE(n.is_bookmarked, FALSE) AS note_is_bookmarked,
-      COALESCE(n.is_read, FALSE) AS note_is_read,
+      COALESCE(n.is_bookmarked, 0) AS note_is_bookmarked,
+      COALESCE(n.is_read, 0) AS note_is_read,
       n.note_markdown AS note_markdown,
       n.updated_at AS note_updated_at
     `;
@@ -410,9 +471,7 @@ export async function queryItemCards(
   const pack = filter.pack?.trim();
   if (pack && pack.toLowerCase() !== 'all') {
     const p = nextParam(pack.toLowerCase());
-    conditions.push(
-      `LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = ${p}`
-    );
+    conditions.push(`LOWER(${ITEM_PACK_CODE_SQL}) = ${p}`);
   }
 
   if (typeof filter.sourceId === 'number' && Number.isFinite(filter.sourceId)) {
@@ -438,58 +497,61 @@ export async function queryItemCards(
 
   if (typeof filter.days === 'number' && Number.isSafeInteger(filter.days) && filter.days > 0) {
     const safeDays = Math.min(filter.days, 36500);
-    const p = nextParam(safeDays);
-    conditions.push(
-      `COALESCE(i.published_at, i.fetched_at) >= NOW() - (${p}::int * INTERVAL '1 day')`
-    );
+    const cutoffIso = new Date(Date.now() - safeDays * MS_PER_DAY).toISOString();
+    const p = nextParam(cutoffIso);
+    conditions.push(`COALESCE(i.published_at, i.fetched_at) >= ${p}`);
   }
 
   const riskLevel = filter.riskLevel?.trim();
   if (riskLevel && riskLevel.toLowerCase() !== 'all') {
     const p = nextParam(riskLevel.toLowerCase());
     conditions.push(
-      `LOWER(COALESCE(a.security_report_json->>'risk_level', a.security_report_json->>'riskLevel', 'low')) = ${p}`
+      `LOWER(COALESCE(json_extract(a.security_report_json, '$.risk_level'), json_extract(a.security_report_json, '$.riskLevel'), 'low')) = ${p}`
     );
   }
 
   const tag = filter.tag?.trim();
   if (tag && tag.toLowerCase() !== 'all') {
-    const p = nextParam(tag);
+    const p = nextParam(tag.toLowerCase());
     conditions.push(
-      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.tags_json, '[]'::jsonb)) AS t WHERE LOWER(t) = LOWER(${p}))`
+      `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(a.tags_json) THEN a.tags_json ELSE '[]' END) AS t WHERE LOWER(CAST(t.value AS TEXT)) = ${p})`
     );
   }
 
   if (filter.bookmarkedOnly && userId !== null) {
-    conditions.push(`n.is_bookmarked = TRUE`);
+    conditions.push(`n.is_bookmarked = 1`);
   }
 
   if (filter.unreadOnly && userId !== null) {
-    conditions.push(`(n.id IS NULL OR n.is_read = FALSE)`);
+    conditions.push(`(n.id IS NULL OR n.is_read = 0)`);
   }
 
   const q = filter.q?.trim().toLowerCase();
   const isSearchQuery = Boolean(q);
   if (q) {
-    const p = nextParam(q);
-    // Intentionally excludes huge TOASTed i.raw_content and skill_md_content blobs
-    // to keep search sub-second and high-precision across metadata & bilingual analyses.
-    const searchClauses = [
-      `POSITION(${p} IN LOWER(COALESCE(i.title, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(i.raw_summary, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(i.author, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(i.canonical_url, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.one_liner, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.title_zh, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.title_en, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.summary_zh, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.summary_en, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.fit_scenarios, ''))) > 0`,
-      `POSITION(${p} IN LOWER(COALESCE(a.tags_json::text, ''))) > 0`,
+    const likePattern = `%${escapeLikePattern(q)}%`;
+    // Intentionally excludes huge i.raw_content and skill_md_content blobs
+    // to keep search fast and high-precision across metadata & bilingual analyses.
+    const searchColumns = [
+      "COALESCE(i.title, '')",
+      "COALESCE(i.raw_summary, '')",
+      "COALESCE(i.author, '')",
+      "COALESCE(i.canonical_url, '')",
+      "COALESCE(a.one_liner, '')",
+      "COALESCE(a.title_zh, '')",
+      "COALESCE(a.title_en, '')",
+      "COALESCE(a.summary_zh, '')",
+      "COALESCE(a.summary_en, '')",
+      "COALESCE(a.fit_scenarios, '')",
+      "COALESCE(a.tags_json, '')",
     ];
     if (userId !== null) {
-      searchClauses.push(`POSITION(${p} IN LOWER(COALESCE(n.note_markdown, ''))) > 0`);
+      searchColumns.push("COALESCE(n.note_markdown, '')");
     }
+    const searchClauses = searchColumns.map((column) => {
+      const p = nextParam(likePattern);
+      return `LOWER(${column}) LIKE LOWER(${p}) ESCAPE '\\'`;
+    });
     conditions.push(`(${searchClauses.join(' OR ')})`);
   }
 
@@ -521,7 +583,7 @@ export async function queryItemCards(
       i.title,
       i.author,
       i.raw_summary,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,
@@ -554,7 +616,7 @@ export async function queryItemCards(
     OFFSET ${offsetParam}
   `;
 
-  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
+  const rows = await d1All<Record<string, unknown>>(db, queryText, params);
   const authenticated = userId !== null;
   const cards = rows.map((row) => mapItemCard(row, authenticated));
 
@@ -574,7 +636,7 @@ export async function queryItemCards(
     : cards;
   const siblingCards =
     siblingSeedCards.length > 0
-      ? await queryRecentResonanceSiblings(sql, siblingSeedCards, { lookbackDays, maxKeys })
+      ? await queryRecentResonanceSiblings(db, siblingSeedCards, { lookbackDays, maxKeys })
       : [];
 
   const clustered = clusterItemsWithSiblings(cards, siblingCards, DEFAULT_PROXIMITY_DAYS);
@@ -583,125 +645,62 @@ export async function queryItemCards(
 }
 
 export async function getItemDetailById(
-  sql: SqlClient,
+  db: D1Database,
   itemId: number,
   userId: number | null
 ): Promise<ItemDetail | null> {
-  const rows = userId !== null
-    ? await sql`
-        SELECT
-          i.id,
-          i.source_id,
-          i.canonical_url,
-          i.content_type,
-          i.provenance,
-          i.title,
-          i.author,
-          i.raw_summary,
-          LEFT(COALESCE(i.raw_content, ''), 24001) AS raw_content,
-          CASE
-            WHEN jsonb_typeof(i.metadata_json->'skill_md_content') = 'string'
-              AND length(i.metadata_json->>'skill_md_content') > 16000
-            THEN jsonb_set(
-              i.metadata_json,
-              '{skill_md_content}',
-              to_jsonb(LEFT(i.metadata_json->>'skill_md_content', 16001))
-            )
-            ELSE i.metadata_json
-          END AS metadata_json,
-          i.status,
-          i.published_at,
-          i.fetched_at,
-          s.name AS source_name,
-          s.pack_code AS source_pack_code,
-          a.id AS analysis_id,
-          a.one_liner,
-          a.title_zh,
-          a.title_en,
-          a.summary_zh,
-          a.summary_en,
-          a.highlights_zh_json,
-          a.highlights_en_json,
-          a.verdict,
-          a.score,
-          a.highlights_json,
-          a.fit_scenarios,
-          a.tags_json,
-          a.security_report_json,
-          a.model_name,
-          a.analyzed_at,
-          n.id AS note_id,
-          COALESCE(n.is_bookmarked, FALSE) AS note_is_bookmarked,
-          COALESCE(n.is_read, FALSE) AS note_is_read,
-          n.note_markdown AS note_markdown,
-          n.updated_at AS note_updated_at
-        FROM items i
-        LEFT JOIN sources s ON s.id = i.source_id
-        LEFT JOIN item_analyses a ON a.item_id = i.id
-        LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ${userId}
-        WHERE i.id = ${itemId}
-        LIMIT 1
-      `
-    : await sql`
-        SELECT
-          i.id,
-          i.source_id,
-          i.canonical_url,
-          i.content_type,
-          i.provenance,
-          i.title,
-          i.author,
-          i.raw_summary,
-          LEFT(COALESCE(i.raw_content, ''), 24001) AS raw_content,
-          CASE
-            WHEN jsonb_typeof(i.metadata_json->'skill_md_content') = 'string'
-              AND length(i.metadata_json->>'skill_md_content') > 16000
-            THEN jsonb_set(
-              i.metadata_json,
-              '{skill_md_content}',
-              to_jsonb(LEFT(i.metadata_json->>'skill_md_content', 16001))
-            )
-            ELSE i.metadata_json
-          END AS metadata_json,
-          i.status,
-          i.published_at,
-          i.fetched_at,
-          s.name AS source_name,
-          s.pack_code AS source_pack_code,
-          a.id AS analysis_id,
-          a.one_liner,
-          a.title_zh,
-          a.title_en,
-          a.summary_zh,
-          a.summary_en,
-          a.highlights_zh_json,
-          a.highlights_en_json,
-          a.verdict,
-          a.score,
-          a.highlights_json,
-          a.fit_scenarios,
-          a.tags_json,
-          a.security_report_json,
-          a.model_name,
-          a.analyzed_at,
-          NULL::bigint AS note_id,
-          FALSE AS note_is_bookmarked,
-          FALSE AS note_is_read,
-          NULL::text AS note_markdown,
-          NULL::timestamptz AS note_updated_at
-        FROM items i
-        LEFT JOIN sources s ON s.id = i.source_id
-        LEFT JOIN item_analyses a ON a.item_id = i.id
-        WHERE i.id = ${itemId}
-        LIMIT 1
-      `;
-
+  const queryText = `
+    SELECT
+      i.id,
+      i.source_id,
+      i.canonical_url,
+      i.content_type,
+      i.provenance,
+      i.title,
+      i.author,
+      i.raw_summary,
+      SUBSTR(COALESCE(i.raw_content, ''), 1, 24001) AS raw_content,
+      i.metadata_json,
+      i.status,
+      i.published_at,
+      i.fetched_at,
+      s.name AS source_name,
+      s.pack_code AS source_pack_code,
+      a.id AS analysis_id,
+      a.one_liner,
+      a.title_zh,
+      a.title_en,
+      a.summary_zh,
+      a.summary_en,
+      a.highlights_zh_json,
+      a.highlights_en_json,
+      a.verdict,
+      a.score,
+      a.highlights_json,
+      a.fit_scenarios,
+      a.tags_json,
+      a.security_report_json,
+      a.model_name,
+      a.analyzed_at,
+      n.id AS note_id,
+      COALESCE(n.is_bookmarked, 0) AS note_is_bookmarked,
+      COALESCE(n.is_read, 0) AS note_is_read,
+      n.note_markdown AS note_markdown,
+      n.updated_at AS note_updated_at
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ?
+    WHERE i.id = ?
+    LIMIT 1
+  `;
+  const rows = await d1All<Record<string, unknown>>(db, queryText, [userId ?? -1, itemId]);
   if (rows.length === 0) {
     return null;
   }
 
-  const row = rows[0] as Record<string, unknown>;
-  const rawMetadata = asJson<Record<string, unknown>>(row.metadata_json, {});
+  const row = rows[0];
+  const rawMetadata = fromJsonText<Record<string, unknown>>(row.metadata_json, {});
   const card = mapItemCard(row, userId !== null);
   const detailMetadata = { ...card.metadata };
   if (typeof rawMetadata.skill_md_content === 'string' && rawMetadata.skill_md_content.length > 0) {
@@ -729,14 +728,14 @@ export async function getItemDetailById(
   }
 
   const anchorMs = Date.parse(baseDetail.publishedAt || baseDetail.fetchedAt);
-  const siblingParams: unknown[] = [itemId, likePattern];
+  const siblingParams: unknown[] = [itemId, likePattern, likePattern];
   let timeClause = '';
   if (!Number.isNaN(anchorMs)) {
     const proximityMs = DEFAULT_PROXIMITY_DAYS * 24 * 60 * 60 * 1000;
     const windowStart = new Date(anchorMs - proximityMs).toISOString();
     const windowEnd = new Date(anchorMs + proximityMs).toISOString();
     siblingParams.push(windowStart, windowEnd);
-    timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN $3::timestamptz AND $4::timestamptz`;
+    timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?`;
   }
 
   const siblingQuery = `
@@ -749,7 +748,7 @@ export async function getItemDetailById(
       i.title,
       i.author,
       i.raw_summary,
-      (COALESCE(i.metadata_json, '{}'::jsonb) - 'skill_md_content') AS metadata_json,
+      i.metadata_json,
       i.status,
       i.published_at,
       i.fetched_at,
@@ -771,23 +770,22 @@ export async function getItemDetailById(
       a.security_report_json,
       a.model_name,
       a.analyzed_at,
-      NULL::bigint AS note_id,
-      FALSE AS note_is_bookmarked,
-      FALSE AS note_is_read,
-      NULL::text AS note_markdown,
-      NULL::timestamptz AS note_updated_at
+      NULL AS note_id,
+      0 AS note_is_bookmarked,
+      0 AS note_is_read,
+      NULL AS note_markdown,
+      NULL AS note_updated_at
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
     LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> $1
-      AND (i.canonical_url ILIKE $2 ESCAPE '\\' OR COALESCE(i.metadata_json::text, '') ILIKE $2 ESCAPE '\\')
+    WHERE i.id <> ?
+      AND (LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\' OR LOWER(COALESCE(i.metadata_json, '')) LIKE LOWER(?) ESCAPE '\\')
       ${timeClause}
     ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
     LIMIT 50
   `;
 
-  const rawSiblings = await sql.query(siblingQuery, siblingParams);
-  const siblingRows = Array.isArray(rawSiblings) ? (rawSiblings as Record<string, unknown>[]) : [];
+  const siblingRows = await d1All<Record<string, unknown>>(db, siblingQuery, siblingParams);
   if (siblingRows.length === 0) {
     return baseDetail;
   }
@@ -812,7 +810,7 @@ export const itemRoutes = new Hono<AppEnv>();
 
 itemRoutes.get('/', async (c) => {
   const user = c.get('user') ?? null;
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
 
   const sourceIdRaw = c.req.query('sourceId');
   const sourceId = sourceIdRaw ? parsePositiveInt(sourceIdRaw) : null;
@@ -830,7 +828,7 @@ itemRoutes.get('/', async (c) => {
   const cluster = clusterRaw === undefined ? true : clusterRaw.trim().toLowerCase() !== 'false';
 
   const cards = await queryItemCards(
-    sql,
+    db,
     {
       pack: c.req.query('pack'),
       sourceId,
@@ -885,74 +883,71 @@ itemRoutes.post('/mark-read', requireAuth, async (c) => {
     return c.json(emptyRes);
   }
 
-  const sql = getSql(c.env);
-  const params: unknown[] = [user.id];
-  const nextParam = (val: unknown): string => {
-    params.push(val);
-    return `$${params.length}`;
+  const db = getD1(c.env);
+  const updatedAt = nowIso();
+
+  const runForItemChunk = async (chunkIds: number[] | null): Promise<number> => {
+    const whereParams: unknown[] = [];
+    const conditions: string[] = [];
+    if (chunkIds && chunkIds.length > 0) {
+      conditions.push(`i.id IN (${sqlPlaceholders(chunkIds.length)})`);
+      whereParams.push(...chunkIds);
+    }
+    if (sourceFilter !== null) {
+      conditions.push('i.source_id = ?');
+      whereParams.push(sourceFilter);
+    }
+    if (packFilter !== null) {
+      conditions.push(`LOWER(${ITEM_PACK_CODE_SQL}) = ?`);
+      whereParams.push(packFilter);
+    }
+    const whereSql = `WHERE 1 = 1${conditions.length > 0 ? ` AND ${conditions.join(' AND ')}` : ''}`;
+
+    if (targetRead) {
+      const rows = await d1All<{ id: number }>(
+        db,
+        `INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
+         SELECT ?, i.id, 0, 1, '', ?
+         FROM items i
+         LEFT JOIN sources s ON s.id = i.source_id
+         ${whereSql}
+         ON CONFLICT (user_id, item_id) DO UPDATE SET
+           is_read = 1,
+           updated_at = excluded.updated_at
+         WHERE user_notes.is_read <> 1
+         RETURNING id`,
+        [user.id, updatedAt, ...whereParams]
+      );
+      return rows.length;
+    }
+
+    const rows = await d1All<{ id: number }>(
+      db,
+      `UPDATE user_notes
+       SET is_read = 0, updated_at = ?
+       WHERE user_id = ?
+         AND item_id IN (
+           SELECT i.id
+           FROM items i
+           LEFT JOIN sources s ON s.id = i.source_id
+           ${whereSql}
+         )
+         AND is_read <> 0
+       RETURNING id`,
+      [updatedAt, user.id, ...whereParams]
+    );
+    return rows.length;
   };
 
-  const conditions: string[] = [];
+  let updatedCount = 0;
   if (itemIdsFilter && itemIdsFilter.length > 0) {
-    const p = nextParam(itemIdsFilter);
-    conditions.push(`i.id = ANY(${p}::bigint[])`);
-  }
-  if (sourceFilter !== null) {
-    const p = nextParam(sourceFilter);
-    conditions.push(`i.source_id = ${p}`);
-  }
-  if (packFilter !== null) {
-    const p = nextParam(packFilter);
-    conditions.push(
-      `LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = ${p}`
-    );
+    for (const chunk of chunkArray(itemIdsFilter, 80)) {
+      updatedCount += await runForItemChunk(chunk);
+    }
+  } else {
+    updatedCount = await runForItemChunk(null);
   }
 
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  const queryText = targetRead
-    ? `
-      WITH target_items AS (
-        SELECT i.id
-        FROM items i
-        LEFT JOIN sources s ON s.id = i.source_id
-        ${whereSql}
-      ),
-      upserted AS (
-        INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
-        SELECT $1, ti.id, FALSE, TRUE, '', NOW()
-        FROM target_items ti
-        LEFT JOIN user_notes existing ON existing.user_id = $1 AND existing.item_id = ti.id
-        WHERE existing.id IS NULL OR existing.is_read IS DISTINCT FROM TRUE
-        ON CONFLICT (user_id, item_id) DO UPDATE SET
-          is_read = TRUE,
-          updated_at = NOW()
-        WHERE user_notes.is_read IS DISTINCT FROM TRUE
-        RETURNING id
-      )
-      SELECT COUNT(*)::int AS updated_count FROM upserted
-    `
-    : `
-      WITH target_items AS (
-        SELECT i.id
-        FROM items i
-        LEFT JOIN sources s ON s.id = i.source_id
-        ${whereSql}
-      ),
-      updated AS (
-        UPDATE user_notes un
-        SET is_read = FALSE, updated_at = NOW()
-        FROM target_items ti
-        WHERE un.user_id = $1
-          AND un.item_id = ti.id
-          AND un.is_read IS DISTINCT FROM FALSE
-        RETURNING un.id
-      )
-      SELECT COUNT(*)::int AS updated_count FROM updated
-    `;
-
-  const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
-  const updatedCount = rows.length > 0 ? Number(rows[0].updated_count ?? 0) : 0;
   const response: MarkReadResponse = { updatedCount };
   return c.json(response);
 });
@@ -964,8 +959,8 @@ itemRoutes.get('/:id', async (c) => {
   }
 
   const user = c.get('user') ?? null;
-  const sql = getSql(c.env);
-  const detail = await getItemDetailById(sql, itemId, user?.id ?? null);
+  const db = getD1(c.env);
+  const detail = await getItemDetailById(db, itemId, user?.id ?? null);
   if (!detail) {
     return c.json({ error: 'NOT_FOUND', message: `Item not found: ${itemId}` }, 404);
   }
@@ -986,10 +981,10 @@ const handleUpsertNote = async (c: Parameters<typeof requireAuth>[0]) => {
   }
 
   const user = c.get('user')!;
-  const sql = getSql(c.env);
+  const db = getD1(c.env);
 
-  const exists = await sql`SELECT id FROM items WHERE id = ${itemId} LIMIT 1`;
-  if (exists.length === 0) {
+  const exists = await d1First<{ id: number }>(db, 'SELECT id FROM items WHERE id = ? LIMIT 1', [itemId]);
+  if (!exists) {
     return c.json({ error: 'NOT_FOUND', message: `Item not found: ${itemId}` }, 404);
   }
 
@@ -997,29 +992,36 @@ const handleUpsertNote = async (c: Parameters<typeof requireAuth>[0]) => {
     typeof body.isBookmarked === 'boolean' ? body.isBookmarked : null;
   const isRead = typeof body.isRead === 'boolean' ? body.isRead : null;
   const noteMarkdown = typeof body.noteMarkdown === 'string' ? body.noteMarkdown : null;
+  const updatedAt = nowIso();
 
-  const rows = await sql`
-    INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
-    VALUES (
-      ${user.id},
-      ${itemId},
-      COALESCE(${isBookmarked}, FALSE),
-      COALESCE(${isRead}, FALSE),
-      COALESCE(${noteMarkdown}, ''),
-      NOW()
-    )
-    ON CONFLICT (user_id, item_id) DO UPDATE SET
-      is_bookmarked = COALESCE(${isBookmarked}, user_notes.is_bookmarked),
-      is_read = COALESCE(${isRead}, user_notes.is_read),
-      note_markdown = COALESCE(${noteMarkdown}, user_notes.note_markdown),
-      updated_at = NOW()
-    RETURNING is_bookmarked, is_read, note_markdown, updated_at
-  `;
-
-  const saved = rows[0] as Record<string, unknown>;
+  const saved = await d1First<Record<string, unknown>>(
+    db,
+    `INSERT INTO user_notes (user_id, item_id, is_bookmarked, is_read, note_markdown, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, item_id) DO UPDATE SET
+       is_bookmarked = COALESCE(?, user_notes.is_bookmarked),
+       is_read = COALESCE(?, user_notes.is_read),
+       note_markdown = COALESCE(?, user_notes.note_markdown),
+       updated_at = excluded.updated_at
+     RETURNING is_bookmarked, is_read, note_markdown, updated_at`,
+    [
+      user.id,
+      itemId,
+      toBoolInt(isBookmarked ?? false),
+      toBoolInt(isRead ?? false),
+      noteMarkdown ?? '',
+      updatedAt,
+      isBookmarked === null ? null : toBoolInt(isBookmarked),
+      isRead === null ? null : toBoolInt(isRead),
+      noteMarkdown,
+    ]
+  );
+  if (!saved) {
+    return c.json({ error: 'INTERNAL_SERVER_ERROR', message: 'Failed to save note.' }, 500);
+  }
   const note: Note = {
-    isBookmarked: Boolean(saved.is_bookmarked),
-    isRead: Boolean(saved.is_read),
+    isBookmarked: fromBoolInt(saved.is_bookmarked),
+    isRead: fromBoolInt(saved.is_read),
     noteMarkdown: saved.note_markdown !== null && saved.note_markdown !== undefined ? String(saved.note_markdown) : '',
     updatedAt: toIsoOrNull(saved.updated_at),
   };

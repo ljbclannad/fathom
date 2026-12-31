@@ -1,5 +1,5 @@
 import { MODEL_CATALOG_UPDATED_AT } from './lib/modelsCatalog';
-import { asJson, toIsoOrNull, type SqlClient } from './db';
+import { d1All, d1First, fromJsonText, toIsoOrNull } from './dbD1';
 import { TRACTION_RANK_SQL } from './routes/items';
 import type { ItemCard, ModelCatalogResponse, WeeklyTopResponse } from './types';
 
@@ -422,14 +422,14 @@ const SITEMAP_SQL = `
   FROM items i
   LEFT JOIN item_analyses a ON a.item_id = i.id
   WHERE LOWER(COALESCE(a.verdict, '')) <> 'skip'
-    AND COALESCE(a.score, 0) >= $1
+    AND COALESCE(a.score, 0) >= ?
     AND COALESCE(
-      NULLIF(BTRIM(COALESCE(a.summary_zh, '')), ''),
-      NULLIF(BTRIM(COALESCE(a.summary_en, '')), ''),
-      NULLIF(BTRIM(COALESCE(a.one_liner, '')), '')
+      NULLIF(TRIM(COALESCE(a.summary_zh, '')), ''),
+      NULLIF(TRIM(COALESCE(a.summary_en, '')), ''),
+      NULLIF(TRIM(COALESCE(a.one_liner, '')), '')
     ) IS NOT NULL
   ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
-  LIMIT $2
+  LIMIT ?
 `;
 
 function mapAndDedupeSitemapRows(
@@ -457,14 +457,14 @@ function mapAndDedupeSitemapRows(
 }
 
 export async function querySitemapItems(
-  sql: SqlClient,
+  db: D1Database,
   limit = SITEMAP_MAX_ITEMS
 ): Promise<SitemapItemRecord[]> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit), SITEMAP_MAX_ITEMS));
-  const primaryRows = (await sql.query(SITEMAP_SQL, [
+  const primaryRows = await d1All<Record<string, unknown>>(db, SITEMAP_SQL, [
     SITEMAP_MIN_SCORE,
     safeLimit,
-  ])) as Record<string, unknown>[];
+  ]);
   const primaryItems = mapAndDedupeSitemapRows(primaryRows, safeLimit);
 
   if (primaryItems.length >= SITEMAP_FALLBACK_MIN_COUNT || primaryItems.length >= safeLimit) {
@@ -472,10 +472,10 @@ export async function querySitemapItems(
   }
 
   const fallbackLimit = Math.min(safeLimit, SITEMAP_FALLBACK_MAX_ITEMS);
-  const fallbackRows = (await sql.query(SITEMAP_SQL, [
+  const fallbackRows = await d1All<Record<string, unknown>>(db, SITEMAP_SQL, [
     SITEMAP_FALLBACK_MIN_SCORE,
     fallbackLimit,
-  ])) as Record<string, unknown>[];
+  ]);
   const fallbackItems = mapAndDedupeSitemapRows(fallbackRows, fallbackLimit);
 
   const seen = new Set<number>();
@@ -1164,7 +1164,7 @@ function formatDigestSeoDate(raw: unknown): string {
 }
 
 export async function queryDigestSeoData(
-  sql: SqlClient,
+  db: D1Database,
   limit = DIGEST_SSR_LIMIT
 ): Promise<DigestSeoEntry[]> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 20));
@@ -1179,12 +1179,12 @@ export async function queryDigestSeoData(
       created_at
     FROM daily_digests
     ORDER BY digest_date DESC, created_at DESC
-    LIMIT $1
+    LIMIT ?
   `;
-  const rows = (await sql.query(queryText, [safeLimit])) as Record<string, unknown>[];
-  return (rows ?? [])
+  const rows = await d1All<Record<string, unknown>>(db, queryText, [safeLimit]);
+  return rows
     .map((row) => {
-      const rawTop = asJson<unknown[]>(row.top_items_json, []);
+      const rawTop = fromJsonText<unknown[]>(row.top_items_json, []);
       const topItems = Array.isArray(rawTop)
         ? rawTop.map(parseDigestTopItem).filter((entry): entry is DigestSeoTopItem => entry !== null)
         : [];
@@ -1372,7 +1372,7 @@ export function injectDigestSeoHtml(
 // --- /sources SEO Injection (Meta + CollectionPage/ItemList JSON-LD + Semantic Pre-Render) ---
 
 export async function querySourcesSeoData(
-  sql: SqlClient,
+  db: D1Database,
   limit = SOURCES_SSR_LIMIT
 ): Promise<SourceSeoEntry[]> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 200));
@@ -1384,12 +1384,12 @@ export async function querySourcesSeoData(
       source_type,
       endpoint
     FROM sources
-    WHERE enabled = TRUE
+    WHERE enabled = 1
     ORDER BY pack_code ASC, name ASC, id ASC
-    LIMIT $1
+    LIMIT ?
   `;
-  const rows = (await sql.query(queryText, [safeLimit])) as Record<string, unknown>[];
-  return (rows ?? [])
+  const rows = await d1All<Record<string, unknown>>(db, queryText, [safeLimit]);
+  return rows
     .map((row) => ({
       id: Number(row.id),
       name: String(row.name ?? '').trim(),
@@ -1614,7 +1614,7 @@ function mergeUniqueHomeItems(
  * Selects only lightweight columns (never raw_content or skill_md_content) with 0 LLM calls.
  */
 export async function queryHomeSeoItems(
-  sql: SqlClient,
+  db: D1Database,
   limit = HOME_SSR_LIMIT
 ): Promise<HomeSeoData> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 50));
@@ -1626,13 +1626,11 @@ export async function queryHomeSeoItems(
       `(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')`,
     ];
     if (days !== null) {
-      params.push(days);
-      conditions.push(
-        `COALESCE(i.published_at, i.fetched_at) >= NOW() - ($${params.length}::int * INTERVAL '1 day')`
-      );
+      const cutoffIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+      params.push(cutoffIso);
+      conditions.push(`COALESCE(i.published_at, i.fetched_at) >= ?`);
     }
     params.push(safeLimit);
-    const limitParam = `$${params.length}`;
 
     const queryText = `
       SELECT
@@ -1652,11 +1650,11 @@ export async function queryHomeSeoItems(
       LEFT JOIN item_analyses a ON a.item_id = i.id
       WHERE ${conditions.join(' AND ')}
       ORDER BY COALESCE(a.score, 0) DESC, ${TRACTION_RANK_SQL} DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-      LIMIT ${limitParam}
+      LIMIT ?
     `;
 
-    const rows = (await sql.query(queryText, params)) as Record<string, unknown>[];
-    return (rows ?? [])
+    const rows = await d1All<Record<string, unknown>>(db, queryText, params);
+    return rows
       .map(mapHomeSeoRow)
       .filter((entry) => Number.isSafeInteger(entry.id) && entry.id > 0);
   };
@@ -1827,12 +1825,13 @@ export function mapCardToLlmsTxtItem(card: ItemCard): LlmsTxtItem {
   };
 }
 
-export async function queryEnabledSourceCount(sql: SqlClient): Promise<number> {
-  const rows = (await sql.query(
-    'SELECT COUNT(*)::int AS total_sources FROM sources WHERE enabled = TRUE',
+export async function queryEnabledSourceCount(db: D1Database): Promise<number> {
+  const row = await d1First<{ total_sources?: unknown }>(
+    db,
+    'SELECT COUNT(*) AS total_sources FROM sources WHERE enabled = 1',
     []
-  )) as Record<string, unknown>[];
-  const count = Number(rows?.[0]?.total_sources ?? 0);
+  );
+  const count = Number(row?.total_sources ?? 0);
   return Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
 }
 

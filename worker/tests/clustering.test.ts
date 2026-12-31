@@ -1,6 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
 import {
   clusterItems,
@@ -9,14 +7,77 @@ import {
   toSqlLikePattern,
 } from '../src/lib/clustering';
 import type { ItemCard, ItemDetail, WeeklyTopResponse, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 
-function createTestEnv(): WorkerEnv {
+function createTestEnv(db?: D1Database): WorkerEnv {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
     DATABASE_URL: 'postgresql://user:pass@localhost/neondb',
     FATHOM_ADMIN_PASSWORD: 'test-password',
     FATHOM_AUTH_JWT_SECRET: 'test-jwt-secret-with-at-least-32-chars',
+    ...(db ? { DB: db } : {}),
   };
+}
+
+afterEach(() => {
+  closeAllTestD1();
+});
+
+async function seedDbRows(db: D1Database, rows: Array<Record<string, unknown>>): Promise<void> {
+  const seededSources = new Set<number>();
+  for (const row of rows) {
+    const sourceId = Number(row.source_id ?? 10);
+    if (!seededSources.has(sourceId)) {
+      seededSources.add(sourceId);
+      await insertRow(db, 'sources', {
+        id: sourceId,
+        pack_code: String(row.source_pack_code ?? 'ai_agent'),
+        source_type: 'rss',
+        name: String(row.source_name ?? `Source ${sourceId}`),
+        endpoint: `https://source-${sourceId}.example/feed`,
+        config_json: {},
+        fetch_interval_min: 60,
+        enabled: 1,
+      });
+    }
+    const itemId = Number(row.id);
+    await insertRow(db, 'items', {
+      id: itemId,
+      source_id: sourceId,
+      canonical_url: String(row.canonical_url ?? `https://example.com/item-${itemId}`),
+      content_type: String(row.content_type ?? 'repo'),
+      provenance: String(row.provenance ?? 'github_radar'),
+      title: String(row.title ?? `Item ${itemId}`),
+      author: String(row.author ?? 'author'),
+      raw_summary: String(row.raw_summary ?? 'Summary'),
+      raw_content: String(row.raw_content ?? 'Full markdown body'),
+      metadata_json: row.metadata_json ?? {},
+      status: String(row.status ?? 'analyzed'),
+      published_at: row.published_at ?? null,
+      fetched_at: row.fetched_at ?? row.published_at ?? null,
+    });
+    if (row.analysis_id !== null && row.analysis_id !== undefined) {
+      await insertRow(db, 'item_analyses', {
+        id: Number(row.analysis_id),
+        item_id: itemId,
+        one_liner: String(row.one_liner ?? 'One liner'),
+        title_zh: row.title_zh ?? null,
+        title_en: row.title_en ?? null,
+        summary_zh: row.summary_zh ?? null,
+        summary_en: row.summary_en ?? null,
+        highlights_zh_json: row.highlights_zh_json ?? [],
+        highlights_en_json: row.highlights_en_json ?? [],
+        verdict: String(row.verdict ?? 'must_read'),
+        score: Number(row.score ?? 88),
+        highlights_json: row.highlights_json ?? [],
+        fit_scenarios: String(row.fit_scenarios ?? ''),
+        tags_json: row.tags_json ?? [],
+        security_report_json: row.security_report_json ?? {},
+        model_name: String(row.model_name ?? 'gpt-4o-mini'),
+        analyzed_at: String(row.analyzed_at ?? row.published_at ?? '2026-12-14T10:00:00.000Z'),
+      });
+    }
+  }
 }
 
 function makeCard(overrides: Partial<ItemCard> & { id: number }): ItemCard {
@@ -375,7 +436,9 @@ describe('clusterItems resonance, tie-breaking, proximity, and skip protection',
 
 describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/items/:id', () => {
   it('clusters /api/items by default, bypasses on sourceId or cluster=false, and enriches /api/digests/weekly and /api/items/:id', async () => {
-    const env = createTestEnv();
+    const { db } = createTestD1({ seedSources: false });
+    const now = Date.now();
+    const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
 
     const rowRadar = makeDbRow({
       id: 501,
@@ -390,7 +453,8 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       metadata_json: { repo_full_name: 'stablyai/orca', stars: 1800 },
       score: 88,
       verdict: 'must_read',
-      published_at: '2026-12-14T09:00:00.000Z',
+      published_at: hoursAgo(5),
+      fetched_at: hoursAgo(5),
     });
     const rowHn = makeDbRow({
       id: 502,
@@ -405,7 +469,8 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       metadata_json: { external_url: 'https://github.com/stablyai/orca' },
       score: 83,
       verdict: 'must_read',
-      published_at: '2026-12-14T10:00:00.000Z',
+      published_at: hoursAgo(4),
+      fetched_at: hoursAgo(4),
     });
     const rowLobsters = makeDbRow({
       id: 503,
@@ -417,7 +482,8 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       title: 'Orca v1.0.0 on Lobsters',
       score: 75,
       verdict: 'skim',
-      published_at: '2026-12-14T11:00:00.000Z',
+      published_at: hoursAgo(3),
+      fetched_at: hoursAgo(3),
     });
     const rowSolo = makeDbRow({
       id: 504,
@@ -430,112 +496,82 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       metadata_json: { repo_full_name: 'other/solo-tool', stars: 900 },
       score: 91,
       verdict: 'must_read',
-      published_at: '2026-12-14T08:00:00.000Z',
+      published_at: hoursAgo(6),
+      fetched_at: hoursAgo(6),
     });
+    await seedDbRows(db, [rowSolo, rowRadar, rowHn, rowLobsters]);
+    const env = createTestEnv(db);
 
-    const allRows = [rowSolo, rowRadar, rowHn, rowLobsters];
+    // 1. GET /api/items (default cluster=true) -> 501 boosted 88+6=94 outranks 504 (91)
+    const feedRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?sort=score'),
+      env
+    );
+    expect(feedRes.status).toBe(200);
+    const feed = (await feedRes.json()) as ItemCard[];
+    expect(feed.map((c) => c.id)).toEqual([501, 504]);
+    expect(feed[0].eventKey).toBe('repo:stablyai/orca');
+    expect(feed[0].resonanceCount).toBe(3);
+    expect(feed[0].resonanceBoost).toBe(6);
+    expect(feed[0].analysis?.score).toBe(94);
+    expect(feed[0].relatedSignals.map((s) => s.id)).toEqual([502, 503]);
 
-    const sqlTag = vi.fn(async () => [rowRadar]);
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      if (sqlText.includes('total_signals')) {
-        return [{ total_signals: 4, analyzed_count: 4, must_read_count: 3 }];
-      }
-      if (sqlText.includes('GROUP BY')) {
-        return [
-          { pack_code: 'ai_agent', count: 2 },
-          { pack_code: 'oss_design', count: 2 },
-        ];
-      }
-      if (sqlText.includes('WHERE i.id <> $1')) {
-        // Bounded sibling lookup for GET /api/items/:id
-        expect(params[0]).toBe(501);
-        expect(params[1]).toBe('%stablyai/orca%');
-        return [rowHn, rowLobsters, rowSolo]; // rowSolo must be rejected by exact eventKey match
-      }
-      if (sqlText.includes('i.source_id = $1')) {
-        return allRows.filter((r) => r.source_id === params[0]);
-      }
-      return allRows;
-    });
+    // 2. GET /api/items?cluster=false -> unclustered
+    const rawRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?cluster=false'),
+      env
+    );
+    expect(rawRes.status).toBe(200);
+    const rawFeed = (await rawRes.json()) as ItemCard[];
+    expect(rawFeed.map((c) => c.id)).toEqual([504, 501, 502, 503]);
+    expect(rawFeed.every((c) => c.resonanceCount === 1 && c.resonanceBoost === 0)).toBe(true);
 
-    const mockSql = Object.assign(sqlTag, { query }) as unknown as SqlClient;
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    // 3. GET /api/items?sourceId=10 -> automatically bypasses cross-source clustering
+    const srcRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?sourceId=10'),
+      env
+    );
+    expect(srcRes.status).toBe(200);
+    const srcFeed = (await srcRes.json()) as ItemCard[];
+    expect(srcFeed.map((c) => c.id)).toEqual([504, 501]);
+    expect(srcFeed[1].resonanceCount).toBe(1);
+    expect(srcFeed[1].resonanceBoost).toBe(0);
+    expect(srcFeed[1].analysis?.score).toBe(88);
 
-    try {
-      // 1. GET /api/items (default cluster=true) -> 501 boosted 88+6=94 outranks 504 (91)
-      const feedRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?sort=score'),
-        env
-      );
-      expect(feedRes.status).toBe(200);
-      const feed = (await feedRes.json()) as ItemCard[];
-      expect(feed.map((c) => c.id)).toEqual([501, 504]);
-      expect(feed[0].eventKey).toBe('repo:stablyai/orca');
-      expect(feed[0].resonanceCount).toBe(3);
-      expect(feed[0].resonanceBoost).toBe(6);
-      expect(feed[0].analysis?.score).toBe(94);
-      expect(feed[0].relatedSignals.map((s) => s.id)).toEqual([502, 503]);
+    // 4. GET /api/digests/weekly -> clusters & boosts top items identically
+    const weeklyRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
+      env
+    );
+    expect(weeklyRes.status).toBe(200);
+    const weekly = (await weeklyRes.json()) as WeeklyTopResponse;
+    expect(weekly.items.map((c) => c.id)).toEqual([501, 504]);
+    expect(weekly.items[0].resonanceCount).toBe(3);
+    expect(weekly.items[0].resonanceBoost).toBe(6);
+    expect(weekly.items[0].analysis?.score).toBe(94);
+    expect(weekly.items[0].relatedSignals.map((s) => s.id)).toEqual([502, 503]);
 
-      // 2. GET /api/items?cluster=false -> unclustered
-      const rawRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?cluster=false'),
-        env
-      );
-      expect(rawRes.status).toBe(200);
-      const rawFeed = (await rawRes.json()) as ItemCard[];
-      expect(rawFeed.map((c) => c.id)).toEqual([504, 501, 502, 503]);
-      expect(rawFeed.every((c) => c.resonanceCount === 1 && c.resonanceBoost === 0)).toBe(true);
-
-      // 3. GET /api/items?sourceId=10 -> automatically bypasses cross-source clustering
-      const srcRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?sourceId=10'),
-        env
-      );
-      expect(srcRes.status).toBe(200);
-      const srcFeed = (await srcRes.json()) as ItemCard[];
-      expect(srcFeed.map((c) => c.id)).toEqual([504, 501]);
-      expect(srcFeed[1].resonanceCount).toBe(1);
-      expect(srcFeed[1].resonanceBoost).toBe(0);
-      expect(srcFeed[1].analysis?.score).toBe(88);
-
-      // 4. GET /api/digests/weekly -> clusters & boosts top items identically
-      const weeklyRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
-        env
-      );
-      expect(weeklyRes.status).toBe(200);
-      const weekly = (await weeklyRes.json()) as WeeklyTopResponse;
-      expect(weekly.items.map((c) => c.id)).toEqual([501, 504]);
-      expect(weekly.items[0].resonanceCount).toBe(3);
-      expect(weekly.items[0].resonanceBoost).toBe(6);
-      expect(weekly.items[0].analysis?.score).toBe(94);
-      expect(weekly.items[0].relatedSignals.map((s) => s.id)).toEqual([502, 503]);
-
-      // 5. GET /api/items/501 -> bounded ±14d sibling query + exact eventKey match
-      const detailRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items/501'),
-        env
-      );
-      expect(detailRes.status).toBe(200);
-      const detail = (await detailRes.json()) as ItemDetail;
-      expect(detail.id).toBe(501);
-      expect(detail.eventKey).toBe('repo:stablyai/orca');
-      expect(detail.resonanceCount).toBe(3);
-      expect(detail.resonanceBoost).toBe(6);
-      expect(detail.analysis?.score).toBe(94);
-      expect(detail.relatedSignals.map((s) => s.id)).toEqual([502, 503]);
-    } finally {
-      sqlSpy.mockRestore();
-    }
+    // 5. GET /api/items/501 -> bounded ±14d sibling query + exact eventKey match
+    const detailRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items/501'),
+      env
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as ItemDetail;
+    expect(detail.id).toBe(501);
+    expect(detail.eventKey).toBe('repo:stablyai/orca');
+    expect(detail.resonanceCount).toBe(3);
+    expect(detail.resonanceBoost).toBe(6);
+    expect(detail.analysis?.score).toBe(94);
+    expect(detail.relatedSignals.map((s) => s.id)).toEqual([502, 503]);
   });
 
   it('enriches /api/digests/weekly with lower-scored 14-day sibling outside top-N slice and /api/items?days=1 with 3-day-old sibling without resurrecting old/skip items', async () => {
-    const env = createTestEnv();
+    const { db } = createTestD1({ seedSources: false });
     const now = Date.now();
     const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
     const daysAgo = (d: number) => new Date(now - d * 24 * 3_600_000).toISOString();
 
-    // Primary high-score Claude Code release (score 88) inside weekly & 24h windows
     const claudePrimary = makeDbRow({
       id: 3,
       source_id: 5,
@@ -552,8 +588,6 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       published_at: hoursAgo(4),
       fetched_at: hoursAgo(4),
     });
-
-    // Competing solo item (score 90) inside weekly & 24h windows -> #3 boosted 88+3=91 outranks it!
     const soloHigh = makeDbRow({
       id: 736,
       source_id: 10,
@@ -568,13 +602,11 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       published_at: hoursAgo(6),
       fetched_at: hoursAgo(6),
     });
-
-    // Lower-scored sibling #324 (score 62, 3 days old) from a second source ->
-    // NOT returned in weekly top-N slice AND NOT returned in days=1 query, ONLY in 14-day sibling batch query!
-    const claudeSibling = {
+    const claudeSibling = makeDbRow({
       id: 324,
       source_id: 32,
       source_name: 'Anthropic Official Repos & Cookbooks',
+      source_pack_code: 'ai_engineering',
       provenance: 'official',
       title: 'anthropics/claude-code',
       canonical_url: 'https://github.com/anthropics/claude-code',
@@ -586,9 +618,7 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       title_en: null,
       score: 62,
       verdict: 'skim',
-    };
-
-    // Fresh 24h skip item + 2-day-old sibling from second source -> skip MUST NEVER be boosted
+    });
     const freshSkip = makeDbRow({
       id: 801,
       source_id: 50,
@@ -601,116 +631,76 @@ describe('Route parity: GET /api/items, GET /api/digests/weekly, and GET /api/it
       published_at: hoursAgo(2),
       fetched_at: hoursAgo(2),
     });
-    const skipSibling = {
+    const skipSibling = makeDbRow({
       id: 802,
       source_id: 51,
       source_name: 'Community Feed B',
       provenance: 'community',
       title: 'PR Launch Discussion',
       canonical_url: 'https://www.example.com/pr-launch?utm_source=hn',
-      published_at: daysAgo(2),
-      fetched_at: daysAgo(2),
+      published_at: daysAgo(8),
+      fetched_at: daysAgo(8),
       metadata_json: {},
       analysis_id: 8020,
       title_zh: null,
       title_en: null,
       score: 70,
       verdict: 'skim',
-    };
-
-    const capturedSiblingSqls: Array<{ sqlText: string; params: unknown[] }> = [];
-
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      if (sqlText.includes('total_signals')) {
-        return [{ total_signals: 120, analyzed_count: 110, must_read_count: 15 }];
-      }
-      if (sqlText.includes('GROUP BY')) {
-        return [{ pack_code: 'ai_agent', count: 100 }];
-      }
-      if (sqlText.includes('ILIKE ANY($2::text[])')) {
-        capturedSiblingSqls.push({ sqlText, params });
-        // Lean 14-day sibling lookback returns lower-scored & older siblings
-        return [claudeSibling, skipSibling];
-      }
-      if (sqlText.includes('i.source_id = $1')) {
-        return [claudePrimary];
-      }
-      if (sqlText.includes("LOWER(a.verdict) <> 'skip'")) {
-        // Primary query excludes skip and drops score-62 / 3-day-old sibling
-        return [soloHigh, claudePrimary];
-      }
-      // Primary query without excludeSkip
-      return [soloHigh, claudePrimary, freshSkip];
     });
+    await seedDbRows(db, [claudePrimary, soloHigh, claudeSibling, freshSkip, skipSibling]);
+    const env = createTestEnv(db);
 
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    const sqlSpy = vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+    // 1. GET /api/digests/weekly picks up score-62 sibling #324 -> #3 boosts 88+3=91 & outranks #736 (90)
+    const weeklyRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
+      env
+    );
+    expect(weeklyRes.status).toBe(200);
+    const weekly = (await weeklyRes.json()) as WeeklyTopResponse;
+    expect(weekly.items.map((c) => c.id)).toEqual([3, 736]);
+    expect(weekly.items[0].resonanceCount).toBe(2);
+    expect(weekly.items[0].resonanceBoost).toBe(3);
+    expect(weekly.items[0].analysis?.score).toBe(91);
+    expect(weekly.items[0].relatedSignals.map((s) => s.id)).toEqual([324]);
 
-    try {
-      // 1. GET /api/digests/weekly picks up score-62 sibling #324 -> #3 boosts 88+3=91 & outranks #736 (90)
-      const weeklyRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/digests/weekly?days=7&limit=10'),
-        env
-      );
-      expect(weeklyRes.status).toBe(200);
-      const weekly = (await weeklyRes.json()) as WeeklyTopResponse;
-      expect(weekly.items.map((c) => c.id)).toEqual([3, 736]);
-      expect(weekly.items[0].resonanceCount).toBe(2);
-      expect(weekly.items[0].resonanceBoost).toBe(3);
-      expect(weekly.items[0].analysis?.score).toBe(91);
-      expect(weekly.items[0].relatedSignals.map((s) => s.id)).toEqual([324]);
-      // Sibling SQL is lean: strips skill_md_content, never selects raw_content, bounded LIMIT 600
-      expect(capturedSiblingSqls).toHaveLength(1);
-      expect(capturedSiblingSqls[0].sqlText).toContain("- 'skill_md_content'");
-      expect(capturedSiblingSqls[0].sqlText).not.toContain('raw_content');
-      expect(capturedSiblingSqls[0].sqlText).toContain('LIMIT 600');
-      expect(capturedSiblingSqls[0].params[1]).toContain('%anthropics/claude-code%');
+    // 2. GET /api/items?days=1&excludeSkip=true -> ONLY 24h items returned (#324 NOT resurrected), #3 enriched
+    const day1Res = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?days=1&excludeSkip=true&limit=20'),
+      env
+    );
+    expect(day1Res.status).toBe(200);
+    const day1 = (await day1Res.json()) as ItemCard[];
+    expect(day1.map((c) => c.id)).toEqual([3, 736]);
+    expect(day1[0].resonanceCount).toBe(2);
+    expect(day1[0].resonanceBoost).toBe(3);
+    expect(day1[0].analysis?.score).toBe(91);
+    expect(day1[0].relatedSignals.map((s) => s.id)).toEqual([324]);
 
-      // 2. GET /api/items?days=1&excludeSkip=true -> ONLY 24h items returned (#324 NOT resurrected), #3 enriched
-      capturedSiblingSqls.length = 0;
-      const day1Res = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?days=1&excludeSkip=true&limit=20'),
-        env
-      );
-      expect(day1Res.status).toBe(200);
-      const day1 = (await day1Res.json()) as ItemCard[];
-      expect(day1.map((c) => c.id)).toEqual([3, 736]);
-      expect(day1[0].resonanceCount).toBe(2);
-      expect(day1[0].resonanceBoost).toBe(3);
-      expect(day1[0].analysis?.score).toBe(91);
-      expect(day1[0].relatedSignals.map((s) => s.id)).toEqual([324]);
-      expect(capturedSiblingSqls).toHaveLength(1);
+    // 3. GET /api/items?days=1 (with skip included) -> skip item #801 is NEVER resonance-boosted
+    const day1WithSkipRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?days=1&limit=20'),
+      env
+    );
+    expect(day1WithSkipRes.status).toBe(200);
+    const day1WithSkip = (await day1WithSkipRes.json()) as ItemCard[];
+    expect(day1WithSkip.map((c) => c.id)).toEqual([3, 736, 801]);
+    const skipCard = day1WithSkip[2];
+    expect(skipCard.resonanceCount).toBe(2);
+    expect(skipCard.resonanceBoost).toBe(0);
+    expect(skipCard.analysis?.score).toBe(25);
+    expect(skipCard.analysis?.verdict).toBe('skip');
 
-      // 3. GET /api/items?days=1 (with skip included) -> skip item #801 is NEVER resonance-boosted
-      const day1WithSkipRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?days=1&limit=20'),
-        env
-      );
-      expect(day1WithSkipRes.status).toBe(200);
-      const day1WithSkip = (await day1WithSkipRes.json()) as ItemCard[];
-      expect(day1WithSkip.map((c) => c.id)).toEqual([3, 736, 801]);
-      const skipCard = day1WithSkip[2];
-      expect(skipCard.resonanceCount).toBe(2);
-      expect(skipCard.resonanceBoost).toBe(0);
-      expect(skipCard.analysis?.score).toBe(25);
-      expect(skipCard.analysis?.verdict).toBe('skip');
-
-      // 4. GET /api/items?sourceId=5 -> bypasses clustering & runs ZERO sibling lookback queries
-      capturedSiblingSqls.length = 0;
-      const srcRes = await app.fetch(
-        new Request('https://fathom.example.workers.dev/api/items?sourceId=5&days=1'),
-        env
-      );
-      expect(srcRes.status).toBe(200);
-      const srcItems = (await srcRes.json()) as ItemCard[];
-      expect(srcItems.map((c) => c.id)).toEqual([3]);
-      expect(srcItems[0].resonanceCount).toBe(1);
-      expect(srcItems[0].resonanceBoost).toBe(0);
-      expect(srcItems[0].analysis?.score).toBe(88);
-      expect(srcItems[0].relatedSignals).toEqual([]);
-      expect(capturedSiblingSqls).toHaveLength(0);
-    } finally {
-      sqlSpy.mockRestore();
-    }
+    // 4. GET /api/items?sourceId=5 -> bypasses clustering
+    const srcRes = await app.fetch(
+      new Request('https://fathom.example.workers.dev/api/items?sourceId=5&days=1'),
+      env
+    );
+    expect(srcRes.status).toBe(200);
+    const srcItems = (await srcRes.json()) as ItemCard[];
+    expect(srcItems.map((c) => c.id)).toEqual([3]);
+    expect(srcItems[0].resonanceCount).toBe(1);
+    expect(srcItems[0].resonanceBoost).toBe(0);
+    expect(srcItems[0].analysis?.score).toBe(88);
+    expect(srcItems[0].relatedSignals).toEqual([]);
   });
 });

@@ -121,6 +121,7 @@ class SqliteD1PreparedStatement {
  */
 export class SqliteD1Database {
   readonly rawDb: DatabaseSync;
+  private batchQueue: Promise<void> = Promise.resolve();
 
   constructor(filename = ':memory:') {
     this.rawDb = new DatabaseSync(filename, { enableForeignKeyConstraints: true });
@@ -138,6 +139,14 @@ export class SqliteD1Database {
       return statement;
     });
 
+    // 串行化并发 batch，避免 Node SQLite 同步事务出现嵌套 BEGIN。
+    const previous = this.batchQueue;
+    let release!: () => void;
+    this.batchQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+
     this.rawDb.exec('BEGIN');
     try {
       const results: D1Result<T>[] = [];
@@ -153,6 +162,8 @@ export class SqliteD1Database {
         // 忽略回滚失败，保留原始错误
       }
       throw error;
+    } finally {
+      release();
     }
   }
 

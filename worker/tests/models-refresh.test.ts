@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../src/auth';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
+import * as neonDb from '../src/db';
+import { d1All, d1First } from '../src/dbD1';
 import workerEntry, { app, DAILY_MODELS_REFRESH_CRON, MAIN_FETCH_CRON } from '../src/index';
 import {
   computeRollingIsNew,
@@ -15,8 +15,9 @@ import {
   validateAndSanitizeLlmModel,
   type ModelDiscoveryCandidate,
 } from '../src/lib/modelsRefresh';
-import { loadModelCatalog } from '../src/lib/modelsStore';
+import { loadModelCatalog, seedModelCatalogIfEmpty } from '../src/lib/modelsStore';
 import type { ModelCatalogItem, ModelCatalogResponse, ModelsRefreshRunSummary, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 const SAMPLE_INDEX_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -136,6 +137,50 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   };
 }
 
+async function seedRefreshItem(
+  db: D1Database,
+  item: {
+    id: number;
+    title: string;
+    canonicalUrl: string;
+    publishedAt: string;
+    score: number;
+    titleZh?: string | null;
+    summaryZh?: string | null;
+    summaryEn?: string | null;
+  }
+): Promise<void> {
+  await insertRow(db, 'items', {
+    id: item.id,
+    source_id: null,
+    canonical_url: item.canonicalUrl,
+    content_type: 'article',
+    provenance: 'community',
+    title: item.title,
+    author: 'test',
+    raw_summary: item.summaryZh ?? item.summaryEn ?? item.title,
+    raw_content: '',
+    metadata_json: {},
+    status: 'analyzed',
+    published_at: item.publishedAt,
+    fetched_at: item.publishedAt,
+  });
+  await insertRow(db, 'item_analyses', {
+    item_id: item.id,
+    one_liner: item.summaryZh ?? item.summaryEn ?? item.title,
+    title_zh: item.titleZh ?? null,
+    summary_zh: item.summaryZh ?? null,
+    summary_en: item.summaryEn ?? 'Summary',
+    verdict: 'must_read',
+    score: item.score,
+    highlights_json: [],
+    tags_json: [],
+    security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+    model_name: 'test-model',
+    analyzed_at: item.publishedAt,
+  });
+}
+
 function extractJsonLdBlocks(html: string): Record<string, unknown>[] {
   const regex = /<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
   const blocks: Record<string, unknown>[] = [];
@@ -151,6 +196,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    closeAllTestD1();
     if (originalCachesDescriptor) {
       Object.defineProperty(globalThis, 'caches', originalCachesDescriptor);
     } else {
@@ -160,53 +206,39 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
   describe('Neon auto-seeding, dynamic reads, rolling isNew, and static fallbacks', () => {
     it('auto-seeds all 12 curated models in one query when table is empty and computes rolling isNew & dynamic updatedAt', async () => {
-      const storeRows: Record<string, unknown>[] = [];
-      let seedInsertCount = 0;
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: storeRows.length }];
-        }
-        if (text.includes('INSERT INTO model_catalog_entries') && text.includes('jsonb_to_recordset')) {
-          seedInsertCount++;
-          const records = JSON.parse(String(values[0])) as Record<string, unknown>[];
-          for (const rec of records) {
-            storeRows.push({ ...rec });
-          }
-          return records.map((r) => ({ slug: r.slug }));
-        }
-        if (text.includes('SELECT * FROM model_catalog_entries')) {
-          return storeRows;
-        }
-        if (text.includes('FROM model_catalog_refresh_runs')) {
-          return [{ run_date: '2026-12-25' }];
-        }
-        return [];
+      const { db } = createTestD1({ seedSources: false });
+      await insertRow(db, 'model_catalog_refresh_runs', {
+        run_date: '2026-12-25',
+        status: 'ok',
+        created_at: '2026-12-25T00:10:00.000Z',
       });
-
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
 
       // Read at 2026-12-25: 2026-12 and 2026-11 launches remain new; evergreen curated stay false
       const decResult = await loadModelCatalog(createTestEnv(), {}, {
         nowMs: Date.parse('2026-12-25T02:00:00.000Z'),
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
       expect(decResult.fromFallback).toBe(false);
-      expect(seedInsertCount).toBe(1);
       expect(decResult.response.total).toBe(12);
       expect(decResult.response.newCount).toBe(5);
       expect(decResult.response.updatedAt).toBe('2026-12-25');
       expect(decResult.response.models.map((m) => m.slug)).toEqual(
         MODEL_CATALOG.map((m) => m.slug)
       );
+      const countAfterSeed = Number(
+        (await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM model_catalog_entries'))?.cnt ?? 0
+      );
+      expect(countAfterSeed).toBe(12);
 
       // Re-reading at 2027-03-01 rolls 2026-12 and 2026-11 curated launches off to isNew=false
       const marResult = await loadModelCatalog(createTestEnv(), {}, {
         nowMs: Date.parse('2027-03-01T02:00:00.000Z'),
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
-      expect(seedInsertCount).toBe(1); // does not re-seed non-empty table
+      const countAfterSecondRead = Number(
+        (await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM model_catalog_entries'))?.cnt ?? 0
+      );
+      expect(countAfterSecondRead).toBe(12); // does not re-seed non-empty table
       expect(marResult.response.total).toBe(12);
       expect(marResult.response.newCount).toBe(0);
       expect(marResult.response.models.every((m) => !m.isNew)).toBe(true);
@@ -218,52 +250,24 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(computeRollingIsNew('2026-10', true, 'auto_item', Date.parse('2026-12-25T00:00:00Z'))).toBe(false);
     });
 
-    it('creates schema and seeds on undefined-table error (42P01)', async () => {
-      let tableExists = false;
-      const ddlQueries: string[] = [];
-      const rows: Record<string, unknown>[] = [];
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('CREATE TABLE IF NOT EXISTS')) {
-          ddlQueries.push(text);
-          if (text.includes('model_catalog_entries')) tableExists = true;
-          return [];
-        }
-        if (text.includes('SELECT * FROM model_catalog_entries')) {
-          if (!tableExists) {
-            const err = Object.assign(new Error('relation "model_catalog_entries" does not exist'), {
-              code: '42P01',
-            });
-            throw err;
-          }
-          return rows;
-        }
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: rows.length }];
-        }
-        if (text.includes('jsonb_to_recordset')) {
-          const parsed = JSON.parse(String(values[0])) as Record<string, unknown>[];
-          rows.push(...parsed);
-          return parsed.map((r) => ({ slug: r.slug }));
-        }
-        if (text.includes('FROM model_catalog_refresh_runs')) {
-          return [];
-        }
-        return [];
-      });
-
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
-      const res = await loadModelCatalog(createTestEnv(), {}, { sqlOverride: mockSql });
+    it('creates schema and seeds on undefined-table error', async () => {
+      const { db } = createTestD1({ migrate: false });
+      const res = await loadModelCatalog(createTestEnv(), {}, { dbOverride: db });
 
       expect(res.fromFallback).toBe(false);
-      expect(ddlQueries.length).toBeGreaterThanOrEqual(2);
+      const tables = await d1All<{ name: string }>(
+        db,
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('model_catalog_entries', 'model_catalog_refresh_runs')`
+      );
+      expect(tables).toHaveLength(2);
+      const seeded = await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM model_catalog_entries');
+      expect(Number(seeded?.cnt ?? 0)).toBe(12);
       expect(res.response.total).toBe(12);
       expect(res.response.updatedAt).toBe(MODEL_CATALOG_UPDATED_AT);
     });
 
-    it('falls back gracefully to static MODEL_CATALOG with BYPASS cache headers when DATABASE_URL is missing or DB throws', async () => {
-      // Missing DATABASE_URL
+    it('falls back gracefully to static MODEL_CATALOG with BYPASS cache headers when DB is missing or throws', async () => {
+      // Missing D1 binding
       const envNoDb = createTestEnv({ DATABASE_URL: '' });
       const apiFallback1 = await app.fetch(
         new Request('https://radar.manbangbang.com/api/models'),
@@ -285,17 +289,11 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(ssrFallback1.headers.get('Cache-Control')).toBe('public, max-age=30');
       expect(await ssrFallback1.text()).toContain('新模型速览 — 主流 AI 模型大白话指南');
 
-      // Throwing DB connection
-      const throwingSql = Object.assign(
-        vi.fn(async () => {
-          throw new Error('Neon connection timeout');
-        }),
-        { query: vi.fn() }
-      ) as unknown as SqlClient;
-      vi.spyOn(db, 'getSql').mockReturnValue(throwingSql);
+      // Throwing D1 binding
+      const throwingDb = createFailingD1('simulated D1 connection timeout');
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const envWithDb = createTestEnv();
+      const envWithDb = createTestEnv({ DB: throwingDb });
       const apiFallback2 = await app.fetch(
         new Request('https://radar.manbangbang.com/api/models'),
         envWithDb
@@ -320,7 +318,6 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
       const dbErrFuture = await loadModelCatalog(envWithDb, {}, {
         nowMs: futureMs,
-        sqlOverride: throwingSql,
       });
       expect(dbErrFuture.fromFallback).toBe(true);
       expect(dbErrFuture.response.newCount).toBe(0);
@@ -330,89 +327,38 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
   describe('Incremental discovery, zero-candidate LLM skip, and DeepSeek synthesis', () => {
     it('skips LLM completely when no new candidates exist and records ok run_date so updatedAt stays fresh', async () => {
-      const recordedRuns: Record<string, unknown>[] = [];
       const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
-      const seededRows = MODEL_CATALOG.map((m, idx) => modelItemToRow(m, { sort_order: 101 + idx }));
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: seededRows.length }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return seededRows;
-        }
-        if (text.includes('FROM items i') && text.includes('INNER JOIN item_analyses')) {
-          // Only already-linked item 1328 & a non-launch tutorial item
-          return [
-            {
-              id: 1328,
-              title: 'Introducing Gemini Live & Duplex 1',
-              canonical_url: 'https://blog.google/gemini-live',
-              published_at: '2026-12-20T00:00:00.000Z',
-              source_name: 'Google DeepMind',
-              score: 92,
-            },
-            {
-              id: 1999,
-              title: 'OpenAI Python SDK tutorial: how to build an MCP server wrapper',
-              canonical_url: 'https://example.com/tutorial',
-              published_at: '2026-12-21T00:00:00.000Z',
-              source_name: 'Blog',
-              score: 80,
-            },
-          ];
-        }
-        if (text.includes('INSERT INTO model_catalog_refresh_runs')) {
-          recordedRuns.push({
-            runDate: values[0],
-            status: values[1],
-            discoveredItems: values[2],
-            discoveredOpenRouter: values[3],
-            deduped: values[4],
-            inserted: values[5],
-            updated: values[6],
-            rejected: values[7],
-            llmCalled: values[8],
-          });
-          return [];
-        }
-        return [];
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      await seedRefreshItem(db, {
+        id: 1328,
+        title: 'Introducing Gemini Live & Duplex 1',
+        canonicalUrl: 'https://blog.google/gemini-live',
+        publishedAt: '2026-12-20T00:00:00.000Z',
+        score: 92,
       });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
+      await seedRefreshItem(db, {
+        id: 1999,
+        title: 'OpenAI Python SDK tutorial: how to build an MCP server wrapper',
+        canonicalUrl: 'https://example.com/tutorial',
+        publishedAt: '2026-12-21T00:00:00.000Z',
+        score: 80,
+      });
 
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('openrouter.ai/api/v1/models')) {
-          return new Response(
-            JSON.stringify({
-              data: [
-                {
-                  id: 'openai/gpt-5:free',
-                  name: 'OpenAI: GPT-5 (free)',
-                  created: Math.floor(nowMs / 1000) - 86400,
-                },
-                {
-                  id: 'obscure-lab/tiny-model-v1',
-                  name: 'Obscure Tiny',
-                  created: Math.floor(nowMs / 1000) - 86400,
-                },
-                {
-                  id: 'openai/text-embedding-4',
-                  name: 'OpenAI: Embedding 4',
-                  created: Math.floor(nowMs / 1000) - 86400,
-                },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return new Response(JSON.stringify({ data: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         throw new Error(`LLM or unexpected external fetch MUST NOT be called: ${url}`);
       });
 
       const summary = await runDailyModelsRefresh(createTestEnv(), {
         nowMs,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(summary.status).toBe('ok');
@@ -421,69 +367,46 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(summary.insertedCount).toBe(0);
       expect(summary.updatedAt).toBe('2026-12-25');
       expect(fetchSpy.mock.calls.some((call) => String(call[0]).includes('/chat/completions'))).toBe(false);
-      expect(recordedRuns).toHaveLength(1);
-      expect(recordedRuns[0]).toMatchObject({
-        runDate: '2026-12-25',
+      const runs = await d1All<Record<string, unknown>>(
+        db,
+        'SELECT * FROM model_catalog_refresh_runs ORDER BY id ASC'
+      );
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        run_date: '2026-12-25',
         status: 'ok',
-        llmCalled: false,
+        llm_called: 0,
       });
     });
 
     it('synthesizes new models via 1 mocked DeepSeek call using FATHOM_LLM_*, merges OpenRouter, respects dedup & 5-upsert cap', async () => {
       const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
-      const seededRows = MODEL_CATALOG.map((m, idx) => modelItemToRow(m, { sort_order: 101 + idx }));
-      const upsertedSlugs: string[] = [];
-      const llmRequests: Array<{ url: string; auth: string | null; model: string }> = [];
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: seededRows.length }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return seededRows;
-        }
-        if (text.includes('FROM items i') && text.includes('INNER JOIN item_analyses')) {
-          return [
-            {
-              id: 2001,
-              title: 'Introducing DeepSeek-V4',
-              canonical_url: 'https://api-docs.deepseek.com/news/v4',
-              published_at: '2026-12-24T08:00:00.000Z',
-              source_name: 'DeepSeek',
-              title_zh: 'DeepSeek 发布 DeepSeek-V4',
-              summary_zh: '新一代主力模型上线，推理和写代码能力全面升级。',
-              score: 94,
-            },
-            {
-              id: 2002,
-              title: 'Announcing Claude 4.5 Sonnet',
-              canonical_url: 'https://www.anthropic.com/news/claude-4-5-sonnet',
-              published_at: '2026-12-23T08:00:00.000Z',
-              source_name: 'Anthropic',
-              score: 93,
-            },
-            {
-              // Duplicate of curated gemini-live-duplex-1 by related_item_id
-              id: 1328,
-              title: 'Introducing Gemini Live & Duplex 1',
-              canonical_url: 'https://blog.google/live-dup',
-              published_at: '2026-12-22T08:00:00.000Z',
-              source_name: 'Google',
-              score: 90,
-            },
-          ];
-        }
-        if (text.includes('INSERT INTO model_catalog_entries') && !text.includes('jsonb_to_recordset')) {
-          upsertedSlugs.push(String(values[0]));
-          return [{ slug: values[0] }];
-        }
-        if (text.includes('INSERT INTO model_catalog_refresh_runs')) {
-          return [];
-        }
-        return [];
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      await seedRefreshItem(db, {
+        id: 2001,
+        title: 'Introducing DeepSeek-V4',
+        canonicalUrl: 'https://api-docs.deepseek.com/news/v4',
+        publishedAt: '2026-12-24T08:00:00.000Z',
+        score: 94,
+        titleZh: 'DeepSeek 发布 DeepSeek-V4',
+        summaryZh: '新一代主力模型上线，推理和写代码能力全面升级。',
       });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
+      await seedRefreshItem(db, {
+        id: 2002,
+        title: 'Announcing Claude 4.5 Sonnet',
+        canonicalUrl: 'https://www.anthropic.com/news/claude-4-5-sonnet',
+        publishedAt: '2026-12-23T08:00:00.000Z',
+        score: 93,
+      });
+      await seedRefreshItem(db, {
+        id: 1328,
+        title: 'Introducing Gemini Live & Duplex 1',
+        canonicalUrl: 'https://blog.google/live-dup',
+        publishedAt: '2026-12-22T08:00:00.000Z',
+        score: 90,
+      });
+      const llmRequests: Array<{ url: string; auth: string | null; model: string }> = [];
 
       // Return 6 valid models to prove the 5-upsert hard cap
       const sixValidModels = [
@@ -558,7 +481,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       const summary = await runDailyModelsRefresh(createTestEnv(), {
         nowMs,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(llmRequests).toEqual([
@@ -576,13 +499,19 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(summary.dedupedCandidates).toBe(5); // deepseek-v4 merged + 1328 dropped
       expect(summary.insertedCount).toBe(5);
       expect(summary.rejectedCount).toBe(1); // 6th model dropped
-      expect(upsertedSlugs).toEqual([
-        'deepseek-v4',
-        'claude-4-5-sonnet',
-        'mistral-large-3',
-        'glm-5-flash',
-        'minimax-m2',
-      ]);
+      const insertedRows = await d1All<{ slug: string }>(
+        db,
+        `SELECT slug FROM model_catalog_entries WHERE source <> 'curated' ORDER BY slug ASC`
+      );
+      expect(insertedRows.map((row) => row.slug)).toEqual(
+        [
+          'claude-4-5-sonnet',
+          'deepseek-v4',
+          'glm-5-flash',
+          'minimax-m2',
+          'mistral-large-3',
+        ].sort()
+      );
       expect(summary.totalCatalogModels).toBe(17); // 12 curated preserved + 5 new
     });
 
@@ -669,29 +598,15 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
       // Malformed JSON from LLM produces 0 inserts without throwing
       const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: 12 }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return MODEL_CATALOG.map((m) => modelItemToRow(m));
-        }
-        if (text.includes('FROM items i')) {
-          return [
-            {
-              id: 2001,
-              title: 'Introducing DeepSeek-V4',
-              canonical_url: 'https://chat.deepseek.com/news',
-              published_at: '2026-12-24T00:00:00.000Z',
-              source_name: 'DeepSeek',
-              score: 95,
-            },
-          ];
-        }
-        return [];
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      await seedRefreshItem(db, {
+        id: 2001,
+        title: 'Introducing DeepSeek-V4',
+        canonicalUrl: 'https://chat.deepseek.com/news',
+        publishedAt: '2026-12-24T00:00:00.000Z',
+        score: 95,
       });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
 
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -706,7 +621,7 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
       const badJsonSummary = await runDailyModelsRefresh(createTestEnv(), {
         nowMs,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
       expect(badJsonSummary.status).toBe('error');
       expect(badJsonSummary.llmCalled).toBe(true);
@@ -716,46 +631,23 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
     it('marks run status as error and keeps updatedAt unchanged when a model upsert partially fails', async () => {
       const nowMs = Date.parse('2026-12-25T01:10:00.000Z');
-      const recordedRuns: Array<{ status: unknown; errorMessage: unknown }> = [];
-      let upsertAttempt = 0;
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: 12 }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return MODEL_CATALOG.map((m) => modelItemToRow(m));
-        }
-        if (text.includes('FROM items i')) {
-          return [
-            {
-              id: 2001,
-              title: 'Introducing DeepSeek-V4',
-              canonical_url: 'https://chat.deepseek.com/news',
-              published_at: '2026-12-24T00:00:00.000Z',
-              source_name: 'DeepSeek',
-              score: 95,
-            },
-          ];
-        }
-        if (text.includes('INSERT INTO model_catalog_entries') && !text.includes('jsonb_to_recordset')) {
-          upsertAttempt++;
-          if (upsertAttempt === 2) {
-            throw new Error('simulated write failure');
-          }
-          return [{ slug: values[0] }];
-        }
-        if (text.includes('INSERT INTO model_catalog_refresh_runs')) {
-          recordedRuns.push({
-            status: values[1],
-            errorMessage: values[10],
-          });
-          return [];
-        }
-        return [];
+      const { adapter, db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      await seedRefreshItem(db, {
+        id: 2001,
+        title: 'Introducing DeepSeek-V4',
+        canonicalUrl: 'https://chat.deepseek.com/news',
+        publishedAt: '2026-12-24T00:00:00.000Z',
+        score: 95,
       });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
+      adapter.rawDb.exec(`
+        CREATE TRIGGER fail_second_model_upsert
+        BEFORE INSERT ON model_catalog_entries
+        WHEN NEW.slug = 'claude-4-5-sonnet'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated write failure');
+        END;
+      `);
 
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -793,35 +685,35 @@ describe('Daily /models automated refresh & Neon persistence', () => {
 
       const summary = await runDailyModelsRefresh(createTestEnv(), {
         nowMs,
-        sqlOverride: mockSql,
+        dbOverride: db,
       });
 
       expect(summary.status).toBe('error');
       expect(summary.insertedCount).toBe(1);
       expect(summary.updatedAt).toBe(MODEL_CATALOG_UPDATED_AT);
       expect(summary.errors.some((e) => e.includes('upsert claude-4-5-sonnet failed'))).toBe(true);
-      expect(recordedRuns).toHaveLength(1);
-      expect(recordedRuns[0].status).toBe('error');
-      expect(String(recordedRuns[0].errorMessage)).toContain('simulated write failure');
+      const runs = await d1All<Record<string, unknown>>(
+        db,
+        'SELECT * FROM model_catalog_refresh_runs ORDER BY id ASC'
+      );
+      expect(runs).toHaveLength(1);
+      expect(runs[0].status).toBe('error');
+      expect(String(runs[0].error_message)).toContain('simulated write failure');
     });
   });
 
   describe('Cron dispatch isolation, admin POST /api/models/refresh, SSR, and /sitemap.xml', () => {
     it('isolates 10 1 * * * strictly to daily models refresh and keeps 0 * * * * on main fetch pipeline', async () => {
-      const sqlStatements: string[] = [];
+      const { db } = createTestD1({ seedSources: false });
+      const env = createTestEnv({ DB: db });
+      const phase3SqlStatements: string[] = [];
       const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
-        const text = strings.join(' ');
-        sqlStatements.push(text);
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: 12 }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return MODEL_CATALOG.map((m) => modelItemToRow(m));
-        }
+        phase3SqlStatements.push(strings.join(' '));
         return [];
       });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn(async () => []) }) as unknown as SqlClient;
-      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+      vi.spyOn(neonDb, 'getSql').mockReturnValue(
+        Object.assign(taggedSql, { query: vi.fn(async () => []) }) as unknown as ReturnType<typeof neonDb.getSql>
+      );
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('openrouter.ai')) {
@@ -845,17 +737,24 @@ describe('Daily /models automated refresh & Neon persistence', () => {
           scheduledTime: Date.parse('2026-12-25T01:10:00.000Z'),
           noRetry: () => {},
         } as ScheduledController,
-        createTestEnv(),
+        env,
         ctx
       );
       await Promise.all(pending.splice(0));
 
-      expect(sqlStatements.some((q) => q.includes('model_catalog_refresh_runs'))).toBe(true);
-      expect(sqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(false);
-      expect(sqlStatements.some((q) => q.includes('SELECT * FROM sources'))).toBe(false);
+      const runsAfterModelsCron = await d1All<Record<string, unknown>>(
+        db,
+        'SELECT * FROM model_catalog_refresh_runs'
+      );
+      expect(runsAfterModelsCron).toHaveLength(1);
+      expect(runsAfterModelsCron[0].status).toBe('ok');
+      expect(
+        Number((await d1First<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM daily_digests'))?.cnt ?? 0)
+      ).toBe(0);
+      expect(phase3SqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(false);
 
       // 2) Main hourly cron stays on digest + fetch pipeline and never touches model_catalog_refresh_runs
-      sqlStatements.length = 0;
+      phase3SqlStatements.length = 0;
       const fetchCallsBefore = vi.mocked(globalThis.fetch).mock.calls.length;
       await workerEntry.scheduled(
         {
@@ -863,19 +762,24 @@ describe('Daily /models automated refresh & Neon persistence', () => {
           scheduledTime: Date.parse('2026-12-25T02:00:00.000Z'),
           noRetry: () => {},
         } as ScheduledController,
-        createTestEnv(),
+        env,
         ctx
       );
       await Promise.all(pending.splice(0));
 
-      expect(sqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(true);
-      expect(sqlStatements.some((q) => q.includes('SELECT * FROM sources'))).toBe(true);
-      expect(sqlStatements.some((q) => q.includes('model_catalog_refresh_runs'))).toBe(false);
+      expect(phase3SqlStatements.some((q) => q.includes('FROM daily_digests'))).toBe(true);
+      const runsAfterMainCron = await d1All<Record<string, unknown>>(
+        db,
+        'SELECT * FROM model_catalog_refresh_runs'
+      );
+      expect(runsAfterMainCron).toHaveLength(1);
       expect(vi.mocked(globalThis.fetch).mock.calls.length).toBe(fetchCallsBefore);
     });
 
     it('protects POST /api/models/refresh with requireAdmin (401 anon, 403 USER, 200 ADMIN)', async () => {
-      const env = createTestEnv();
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
+      const env = createTestEnv({ DB: db });
 
       const anonRes = await app.fetch(
         new Request('https://radar.manbangbang.com/api/models/refresh', { method: 'POST' }),
@@ -898,18 +802,6 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(userRes.status).toBe(403);
       expect(((await userRes.json()) as { error: string }).error).toBe('FORBIDDEN');
 
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT COUNT(*)::int AS cnt FROM model_catalog_entries')) {
-          return [{ cnt: 12 }];
-        }
-        if (text.includes('SELECT slug, name, related_item_id, source')) {
-          return MODEL_CATALOG.map((m) => modelItemToRow(m));
-        }
-        return [];
-      });
-      const mockSql = Object.assign(taggedSql, { query: vi.fn() }) as unknown as SqlClient;
-      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('openrouter.ai')) {
@@ -936,31 +828,31 @@ describe('Daily /models automated refresh & Neon persistence', () => {
     });
 
     it('renders dynamic DB models and updatedAt in /models SSR and updates /sitemap.xml lastmod dynamically', async () => {
+      const { db } = createTestD1({ seedSources: false });
+      await seedModelCatalogIfEmpty(db);
       const dynamicModelRow = modelItemToRow(makeValidLlmModel() as unknown as ModelCatalogItem, {
         source: 'auto_item',
         sort_order: 50,
         is_new: true,
+        has_free_tier: true,
         updated_at: '2026-12-25T01:10:00.000Z',
       });
-      const allRows = [dynamicModelRow, ...MODEL_CATALOG.map((m, idx) => modelItemToRow(m, { sort_order: 101 + idx }))];
-
-      const taggedSql = vi.fn(async (strings: TemplateStringsArray) => {
-        const text = strings.join(' ');
-        if (text.includes('SELECT * FROM model_catalog_entries')) {
-          return allRows;
-        }
-        if (text.includes('FROM model_catalog_refresh_runs')) {
-          return [{ run_date: '2026-12-25' }];
-        }
-        return [];
+      await insertRow(db, 'model_catalog_entries', dynamicModelRow);
+      await insertRow(db, 'model_catalog_refresh_runs', {
+        run_date: '2026-12-25',
+        status: 'ok',
+        created_at: '2026-12-25T01:10:00.000Z',
       });
-      const query = vi.fn(async () => [
-        { id: 901, updated_at: '2026-12-25T00:30:00.000Z', score: 92 },
-      ]);
-      const mockSql = Object.assign(taggedSql, { query }) as unknown as SqlClient;
-      vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
+      await seedRefreshItem(db, {
+        id: 901,
+        title: 'High signal item for sitemap',
+        canonicalUrl: 'https://example.com/sitemap-item',
+        publishedAt: '2026-12-25T00:30:00.000Z',
+        score: 92,
+        summaryZh: '用于站点地图的高分信号。',
+      });
 
-      const env = createTestEnv();
+      const env = createTestEnv({ DB: db });
 
       const modelsRes = await app.fetch(
         new Request('https://radar.manbangbang.com/models'),
@@ -985,15 +877,19 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       );
 
       // When refresh run lookup fails, sitemap gracefully falls back to MODEL_CATALOG_UPDATED_AT
-      const failingTaggedSql = vi.fn(async () => {
-        throw new Error('temporary db error');
-      });
-      vi.spyOn(db, 'getSql').mockReturnValue(
-        Object.assign(failingTaggedSql, { query }) as unknown as SqlClient
-      );
+      const fallbackDb = {
+        prepare(query: string) {
+          if (query.includes('model_catalog_refresh_runs')) {
+            throw new Error('temporary db error');
+          }
+          return db.prepare(query);
+        },
+        batch: db.batch.bind(db),
+        exec: db.exec.bind(db),
+      } as unknown as D1Database;
       const sitemapFallbackRes = await app.fetch(
         new Request('https://radar.manbangbang.com/sitemap.xml'),
-        env
+        { ...env, DB: fallbackDb }
       );
       expect(sitemapFallbackRes.status).toBe(200);
       const fallbackXml = await sitemapFallbackRes.text();

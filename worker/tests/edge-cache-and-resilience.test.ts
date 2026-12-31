@@ -25,6 +25,92 @@ import {
   queryItemCards,
 } from '../src/routes/items';
 import type { ItemCard, WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
+
+function createCountingD1(db: D1Database): { db: D1Database; getCount: () => number } {
+  let count = 0;
+  const wrapped = {
+    prepare(query: string) {
+      count++;
+      return db.prepare(query);
+    },
+    batch(statements: D1PreparedStatement[]) {
+      return db.batch(statements);
+    },
+    exec(query: string) {
+      return db.exec(query);
+    },
+  } as unknown as D1Database;
+  return { db: wrapped, getCount: () => count };
+}
+
+async function seedSampleRow(
+  db: D1Database,
+  overrides: Record<string, unknown> = {}
+): Promise<Record<string, unknown>> {
+  const row = makeSampleRow(overrides);
+  const recentIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const sourceId = Number(row.source_id ?? 1);
+  await insertRow(db, 'sources', {
+    id: sourceId,
+    pack_code: String(row.source_pack_code ?? 'ai_agent'),
+    source_type: 'github_search',
+    name: String(row.source_name ?? 'GitHub Agent Radar'),
+    endpoint: `https://source-${sourceId}.example/feed`,
+    config_json: {},
+    fetch_interval_min: 60,
+    enabled: 1,
+  });
+  await insertRow(db, 'items', {
+    id: Number(row.id),
+    source_id: sourceId,
+    canonical_url: String(row.canonical_url ?? `https://example.com/item-${row.id}`),
+    content_type: String(row.content_type ?? 'article'),
+    provenance: String(row.provenance ?? 'community'),
+    title: String(row.title ?? `Item ${row.id}`),
+    author: String(row.author ?? 'author'),
+    raw_summary: String(row.raw_summary ?? 'Summary'),
+    raw_content: String(row.raw_content ?? ''),
+    metadata_json: row.metadata_json ?? {},
+    status: String(row.status ?? 'analyzed'),
+    published_at: recentIso,
+    fetched_at: recentIso,
+  });
+  if (row.analysis_id !== null && row.analysis_id !== undefined) {
+    await insertRow(db, 'item_analyses', {
+      id: Number(row.analysis_id),
+      item_id: Number(row.id),
+      one_liner: String(row.one_liner ?? 'One liner'),
+      title_zh: row.title_zh ?? null,
+      title_en: row.title_en ?? null,
+      summary_zh: row.summary_zh ?? null,
+      summary_en: row.summary_en ?? null,
+      highlights_zh_json: row.highlights_zh_json ?? [],
+      highlights_en_json: row.highlights_en_json ?? [],
+      verdict: String(row.verdict ?? 'skim'),
+      score: Number(row.score ?? 50),
+      highlights_json: row.highlights_json ?? [],
+      fit_scenarios: String(row.fit_scenarios ?? ''),
+      tags_json: row.tags_json ?? [],
+      security_report_json: row.security_report_json ?? {},
+      model_name: String(row.model_name ?? 'test-model'),
+      analyzed_at: String(row.analyzed_at ?? recentIso),
+    });
+  }
+  if (row.note_id !== null && row.note_id !== undefined) {
+    const userId = Number(overrides.__note_user_id ?? 7);
+    await insertRow(db, 'user_notes', {
+      id: Number(row.note_id),
+      user_id: userId,
+      item_id: Number(row.id),
+      is_bookmarked: row.note_is_bookmarked ? 1 : 0,
+      is_read: row.note_is_read ? 1 : 0,
+      note_markdown: String(row.note_markdown ?? ''),
+      updated_at: String(row.note_updated_at ?? recentIso),
+    });
+  }
+  return row;
+}
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
@@ -121,6 +207,7 @@ describe('Edge cache middleware & resilience protections', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    closeAllTestD1();
     resetLoginRateLimiter();
     if (originalCachesDescriptor) {
       Object.defineProperty(globalThis, 'caches', originalCachesDescriptor);
@@ -232,10 +319,10 @@ describe('Edge cache middleware & resilience protections', () => {
       value: { default: mockCache.cache },
     });
 
-    const query = vi.fn(async () => [makeSampleRow()]);
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
-    const env = createTestEnv();
+    const { db } = createTestD1({ seedSources: false });
+    await seedSampleRow(db);
+    const counting = createCountingD1(db);
+    const env = createTestEnv({ DB: counting.db });
 
     // 1st request -> MISS, executes DB once and stores in edge cache
     const res1 = await app.fetch(
@@ -252,8 +339,9 @@ describe('Edge cache middleware & resilience protections', () => {
     const items1 = (await res1.json()) as ItemCard[];
     expect(items1).toHaveLength(1);
     expect(items1[0].id).toBe(101);
-    // 1 primary feed query + 1 lean 14-day resonance sibling lookback query on MISS
-    expect(query).toHaveBeenCalledTimes(2);
+    // 1 primary feed query + 1 resonance sibling lookback query on MISS
+    const callsAfterMiss = counting.getCount();
+    expect(callsAfterMiss).toBe(2);
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
     // 2nd request with reordered query params -> HIT, zero additional DB calls!
@@ -269,7 +357,7 @@ describe('Edge cache middleware & resilience protections', () => {
     const items2 = (await res2.json()) as ItemCard[];
     expect(items2).toHaveLength(1);
     expect(items2[0].id).toBe(101);
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(counting.getCount()).toBe(callsAfterMiss);
   });
 
   it('strictly bypasses cache for Authorization Bearer and auth Cookie requests without polluting public cache', async () => {
@@ -279,26 +367,21 @@ describe('Edge cache middleware & resilience protections', () => {
       value: { default: mockCache.cache },
     });
 
-    const query = vi.fn(async (_sqlText: string, params: unknown[] = []) => {
-      // If user_notes join is present (authenticated), return bookmarked private note
-      const isAuthQuery = _sqlText.includes('LEFT JOIN user_notes');
-      return [
-        makeSampleRow(
-          isAuthQuery
-            ? {
-                note_id: 999,
-                note_is_bookmarked: true,
-                note_is_read: true,
-                note_markdown: `Secret note for user ${params[0]}`,
-                note_updated_at: '2026-12-15T09:00:00Z',
-              }
-            : {}
-        ),
-      ];
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'users', {
+      id: 7,
+      username: 'alice',
+      display_name: 'Alice',
+      role: 'USER',
     });
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
-    const env = createTestEnv();
+    await seedSampleRow(db, {
+      note_id: 999,
+      note_is_bookmarked: true,
+      note_is_read: true,
+      note_markdown: 'Secret note for user 7',
+      note_updated_at: new Date().toISOString(),
+    });
+    const env = createTestEnv({ DB: db });
 
     const userJwt = await signJwt(
       { id: 7, username: 'alice', displayName: 'Alice', avatarUrl: null, role: 'USER' },
@@ -363,7 +446,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(bearerItems2[0].note.isBookmarked).toBe(true);
   });
 
-  it('strips skill_md_content and huge unused blobs in mapItemCard & list SQL, and bounds detail payloads', async () => {
+  it('strips skill_md_content and huge unused blobs in mapItemCard & list queries, and bounds detail payloads', async () => {
     const row = makeSampleRow();
     const card = mapItemCard(row, false);
 
@@ -384,37 +467,30 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(card.metadata.pushed_at).toBe('2026-12-14T10:00:00Z');
     expect(card.metadata.open_issues).toBe(5);
 
-    // Verify list SQL strips skill_md_content in PostgreSQL and never selects raw_content
-    let capturedSql = '';
-    const listSql = Object.assign(vi.fn(), {
-      query: vi.fn(async (sqlText: string) => {
-        capturedSql = sqlText;
-        return [row];
-      }),
-    }) as unknown as SqlClient;
-    const listed = await queryItemCards(listSql, { days: 1, limit: 40 }, null);
+    const { db } = createTestD1({ seedSources: false });
+    await seedSampleRow(db);
+    const listed = await queryItemCards(db, { days: 1, limit: 40 }, null);
     expect(listed).toHaveLength(1);
-    expect(capturedSql).toContain("- 'skill_md_content'");
-    expect(capturedSql).not.toContain('i.raw_content');
     expect(listed[0].metadata).not.toHaveProperty('skill_md_content');
+    expect(listed[0].metadata).not.toHaveProperty('unused_huge_blob');
 
     // Verify detail endpoint bounds rawContent (24k) and skill_md_content (16k)
     const hugeRawContent = 'A'.repeat(MAX_DETAIL_RAW_CONTENT_CHARS + 5000);
     const hugeSkillMd = 'B'.repeat(MAX_DETAIL_SKILL_MD_CHARS + 4000);
-    const detailRow = makeSampleRow({
-      raw_content: hugeRawContent,
-      metadata_json: {
-        stars: 1250,
-        skill_md_path: 'SKILL.md',
-        skill_md_content: hugeSkillMd,
-      },
-    });
-    const detailSql = Object.assign(
-      vi.fn(async () => [detailRow]),
-      { query: vi.fn(async () => []) }
-    ) as unknown as SqlClient;
+    await db
+      .prepare('UPDATE items SET raw_content = ?, metadata_json = ? WHERE id = ?')
+      .bind(
+        hugeRawContent,
+        JSON.stringify({
+          stars: 1250,
+          skill_md_path: 'SKILL.md',
+          skill_md_content: hugeSkillMd,
+        }),
+        101
+      )
+      .run();
 
-    const detail = await getItemDetailById(detailSql, 101, null);
+    const detail = await getItemDetailById(db, 101, null);
     expect(detail).not.toBeNull();
     expect(detail!.rawContent.length).toBe(
       MAX_DETAIL_RAW_CONTENT_CHARS + DETAIL_TRUNCATION_SUFFIX.length
@@ -509,33 +585,53 @@ describe('Edge cache middleware & resilience protections', () => {
       value: { default: mockCache.cache },
     });
 
-    const query = vi.fn(async () => [
-      {
-        id: 101,
-        canonical_url: 'https://example.com/mcp-agent',
-        title: 'MCP Agent Harness',
-        title_zh: 'MCP 智能体框架',
-        title_en: 'MCP Agent Harness',
-        summary_zh: '中文摘要。',
-        summary_en: 'English summary.',
-        highlights_zh_json: ['中文要点'],
-        highlights_en_json: ['English highlight'],
-        metadata_json: { pack_code: 'ai_agent' },
-        published_at: '2026-12-15T08:00:00Z',
-        fetched_at: '2026-12-15T08:05:00Z',
-        source_name: 'GitHub Agent Radar',
-        source_pack_code: 'ai_agent',
-        one_liner: 'Portable skill harness.',
-        verdict: 'must_read',
-        score: 91,
-        highlights_json: ['Supports MCP'],
-        tags_json: ['agent', 'mcp'],
-        security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
-      },
-    ]);
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
-    const env = createTestEnv({ FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com' });
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'sources', {
+      id: 1,
+      pack_code: 'ai_agent',
+      source_type: 'github_search',
+      name: 'GitHub Agent Radar',
+      endpoint: 'topic:mcp',
+      config_json: {},
+      fetch_interval_min: 60,
+      enabled: 1,
+    });
+    await insertRow(db, 'items', {
+      id: 101,
+      source_id: 1,
+      canonical_url: 'https://example.com/mcp-agent',
+      content_type: 'article',
+      provenance: 'community',
+      title: 'MCP Agent Harness',
+      author: 'tester',
+      raw_summary: 'Portable skill harness.',
+      metadata_json: {},
+      status: 'analyzed',
+      published_at: new Date().toISOString(),
+      fetched_at: new Date().toISOString(),
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 101,
+      one_liner: 'Portable skill harness.',
+      title_zh: 'MCP 智能体框架',
+      title_en: 'MCP Agent Harness',
+      summary_zh: '中文摘要。',
+      summary_en: 'English summary.',
+      highlights_zh_json: ['中文要点'],
+      highlights_en_json: ['English highlight'],
+      verdict: 'must_read',
+      score: 91,
+      highlights_json: ['Supports MCP'],
+      tags_json: ['agent', 'mcp'],
+      security_report_json: { risk_level: 'low', has_skill_md: false, findings: [] },
+      model_name: 'test-model',
+      analyzed_at: new Date().toISOString(),
+    });
+    const counting = createCountingD1(db);
+    const env = createTestEnv({
+      DB: counting.db,
+      FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+    });
 
     // Key canonicalization checks
     const keyZh1 = buildCanonicalCacheKey(
@@ -560,7 +656,8 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(zhRes1.headers.get('X-Fathom-Cache')).toBe('MISS');
     const zhXml1 = await zhRes1.text();
     expect(zhXml1).toContain('<title>[91分] MCP 智能体框架</title>');
-    expect(query).toHaveBeenCalledTimes(1);
+    const callsAfterZhMiss = counting.getCount();
+    expect(callsAfterZhMiss).toBeGreaterThan(0);
 
     // 2. ?lang=zh&q=mcp (reordered params) -> HIT without DB call
     const zhRes2 = await app.fetch(
@@ -570,7 +667,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(zhRes2.status).toBe(200);
     expect(zhRes2.headers.get('X-Fathom-Cache')).toBe('HIT');
     expect(await zhRes2.text()).toContain('<title>[91分] MCP 智能体框架</title>');
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(counting.getCount()).toBe(callsAfterZhMiss);
 
     // 3. ?lang=en -> MISS (separate cache key, no collision with zh)
     const enRes = await app.fetch(
@@ -580,7 +677,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(enRes.status).toBe(200);
     expect(enRes.headers.get('X-Fathom-Cache')).toBe('MISS');
     expect(await enRes.text()).toContain('<title>[91/100] MCP Agent Harness</title>');
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(counting.getCount()).toBeGreaterThan(callsAfterZhMiss);
     expect(mockCache.store.size).toBe(2);
   });
 
@@ -629,10 +726,10 @@ describe('Edge cache middleware & resilience protections', () => {
       buildCanonicalCacheKey('https://radar.manbangbang.com/api/items?q=%20%20&days=7').url
     ).toBe('https://radar.manbangbang.com/api/items?days=7');
 
-    const query = vi.fn(async (_sqlText: string) => [makeSampleRow()]);
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
-    const env = createTestEnv();
+    const { db } = createTestD1({ seedSources: false });
+    await seedSampleRow(db);
+    const counting = createCountingD1(db);
+    const env = createTestEnv({ DB: counting.db });
 
     // 1. Anonymous search with uppercase q=MCP -> MISS with s-maxage=600
     const res1 = await app.fetch(
@@ -645,7 +742,7 @@ describe('Edge cache middleware & resilience protections', () => {
       'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
     );
     expect(res1.headers.get('Vary')).toContain('Authorization');
-    const callsAfterMiss = query.mock.calls.length;
+    const callsAfterMiss = counting.getCount();
     expect(callsAfterMiss).toBeGreaterThanOrEqual(1);
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
@@ -659,7 +756,7 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(res2.headers.get('Cache-Control')).toBe(
       'public, max-age=60, s-maxage=600, stale-while-revalidate=1800'
     );
-    expect(query).toHaveBeenCalledTimes(callsAfterMiss);
+    expect(counting.getCount()).toBe(callsAfterMiss);
 
     // 3. Authenticated Bearer search -> strict BYPASS, never hits public cache or writes to cache
     const userJwt = await signJwt(

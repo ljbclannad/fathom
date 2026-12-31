@@ -1,4 +1,12 @@
-import { getSql, type SqlClient } from '../db';
+import {
+  d1All,
+  d1Run,
+  getD1,
+  nowIso,
+  toBoolInt,
+  toJsonText,
+  toStringArrayJson,
+} from '../dbD1';
 import type {
   ModelAccessType,
   ModelCatalogItem,
@@ -298,12 +306,13 @@ function mapItemRowToCandidate(row: DbRow, nowMs: number): ModelDiscoveryCandida
 }
 
 export async function queryModelCandidateItems(
-  sql: SqlClient,
+  db: D1Database,
   nowMs: number = Date.now()
 ): Promise<ModelDiscoveryCandidate[]> {
   const cutoffIso = new Date(nowMs - MODELS_ITEM_LOOKBACK_DAYS * MS_PER_DAY).toISOString();
-  const rows = await sql`
-    SELECT
+  const rows = await d1All<DbRow>(
+    db,
+    `SELECT
       i.id,
       i.title,
       i.canonical_url,
@@ -319,18 +328,15 @@ export async function queryModelCandidateItems(
     FROM items i
     INNER JOIN item_analyses a ON a.item_id = i.id
     LEFT JOIN sources s ON s.id = i.source_id
-    WHERE COALESCE(i.published_at, i.fetched_at) >= ${cutoffIso}::timestamptz
+    WHERE COALESCE(i.published_at, i.fetched_at) >= ?
       AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
-      AND COALESCE(a.score, 0) >= ${MODELS_ITEM_MIN_SCORE}
+      AND COALESCE(a.score, 0) >= ?
     ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC
-    LIMIT ${MODELS_ITEM_SCAN_LIMIT}
-  `;
+    LIMIT ?`,
+    [cutoffIso, MODELS_ITEM_MIN_SCORE, MODELS_ITEM_SCAN_LIMIT]
+  );
 
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-
-  return (rows as DbRow[])
+  return rows
     .filter(isModelLaunchItemCandidate)
     .map((row) => mapItemRowToCandidate(row, nowMs))
     .filter((entry): entry is ModelDiscoveryCandidate => entry !== null);
@@ -1056,123 +1062,97 @@ export async function synthesizeModelsWithLlm(
 }
 
 async function upsertAutoModelEntry(
-  sql: SqlClient,
+  db: D1Database,
   entry: SynthesizedModelEntry,
   nowMs: number
 ): Promise<boolean> {
   const m = entry.model;
   const isNew = computeRollingIsNew(m.releasedAt, true, entry.source, nowMs);
-  const rows = await sql`
-    INSERT INTO model_catalog_entries (
-      slug,
-      name,
-      vendor,
-      vendor_badge,
-      vendor_color,
-      released_at,
-      is_new,
-      category,
-      categories_json,
-      access_type,
-      has_free_tier,
-      pricing_tier,
-      official_url,
-      platforms_json,
-      related_item_id,
-      tagline_zh,
-      tagline_en,
-      what_it_does_zh,
-      what_it_does_en,
-      highlights_zh_json,
-      highlights_en_json,
-      how_to_use_zh,
-      how_to_use_en,
-      price_summary_zh,
-      price_summary_en,
-      price_detail_zh,
-      price_detail_en,
-      best_for_zh,
-      best_for_en,
-      source,
-      sort_order,
-      created_at,
-      updated_at
-    )
-    VALUES (
-      ${m.slug},
-      ${m.name},
-      ${m.vendor},
-      ${m.vendorBadge},
-      ${m.vendorColor},
-      ${m.releasedAt},
-      ${isNew},
-      ${m.category},
-      ${JSON.stringify(m.categories)}::jsonb,
-      ${m.accessType},
-      ${m.hasFreeTier},
-      ${m.pricingTier},
-      ${m.officialUrl},
-      ${JSON.stringify(m.platforms)}::jsonb,
-      ${m.relatedItemId},
-      ${m.taglineZh},
-      ${m.taglineEn},
-      ${m.whatItDoesZh},
-      ${m.whatItDoesEn},
-      ${JSON.stringify(m.highlightsZh)}::jsonb,
-      ${JSON.stringify(m.highlightsEn)}::jsonb,
-      ${m.howToUseZh},
-      ${m.howToUseEn},
-      ${m.priceSummaryZh},
-      ${m.priceSummaryEn},
-      ${m.priceDetailZh},
-      ${m.priceDetailEn},
-      ${m.bestForZh},
-      ${m.bestForEn},
-      ${entry.source},
-      ${AUTO_MODEL_SORT_ORDER},
-      NOW(),
-      NOW()
-    )
+  const timestamp = nowIso();
+  const rows = await d1All<{ slug: string }>(
+    db,
+    `INSERT INTO model_catalog_entries (
+      slug, name, vendor, vendor_badge, vendor_color, released_at, is_new, category,
+      categories_json, access_type, has_free_tier, pricing_tier, official_url, platforms_json,
+      related_item_id, tagline_zh, tagline_en, what_it_does_zh, what_it_does_en,
+      highlights_zh_json, highlights_en_json, how_to_use_zh, how_to_use_en,
+      price_summary_zh, price_summary_en, price_detail_zh, price_detail_en,
+      best_for_zh, best_for_en, source, sort_order, created_at, updated_at
+    ) VALUES (${Array.from({ length: 33 }, () => '?').join(', ')})
     ON CONFLICT (slug) DO UPDATE SET
-      name = EXCLUDED.name,
-      vendor = EXCLUDED.vendor,
-      vendor_badge = EXCLUDED.vendor_badge,
-      vendor_color = EXCLUDED.vendor_color,
-      released_at = EXCLUDED.released_at,
-      is_new = EXCLUDED.is_new,
-      category = EXCLUDED.category,
-      categories_json = EXCLUDED.categories_json,
-      access_type = EXCLUDED.access_type,
-      has_free_tier = EXCLUDED.has_free_tier,
-      pricing_tier = EXCLUDED.pricing_tier,
-      official_url = EXCLUDED.official_url,
-      platforms_json = EXCLUDED.platforms_json,
-      related_item_id = COALESCE(EXCLUDED.related_item_id, model_catalog_entries.related_item_id),
-      tagline_zh = EXCLUDED.tagline_zh,
-      tagline_en = EXCLUDED.tagline_en,
-      what_it_does_zh = EXCLUDED.what_it_does_zh,
-      what_it_does_en = EXCLUDED.what_it_does_en,
-      highlights_zh_json = EXCLUDED.highlights_zh_json,
-      highlights_en_json = EXCLUDED.highlights_en_json,
-      how_to_use_zh = EXCLUDED.how_to_use_zh,
-      how_to_use_en = EXCLUDED.how_to_use_en,
-      price_summary_zh = EXCLUDED.price_summary_zh,
-      price_summary_en = EXCLUDED.price_summary_en,
-      price_detail_zh = EXCLUDED.price_detail_zh,
-      price_detail_en = EXCLUDED.price_detail_en,
-      best_for_zh = EXCLUDED.best_for_zh,
-      best_for_en = EXCLUDED.best_for_en,
-      source = EXCLUDED.source,
-      updated_at = NOW()
+      name = excluded.name,
+      vendor = excluded.vendor,
+      vendor_badge = excluded.vendor_badge,
+      vendor_color = excluded.vendor_color,
+      released_at = excluded.released_at,
+      is_new = excluded.is_new,
+      category = excluded.category,
+      categories_json = excluded.categories_json,
+      access_type = excluded.access_type,
+      has_free_tier = excluded.has_free_tier,
+      pricing_tier = excluded.pricing_tier,
+      official_url = excluded.official_url,
+      platforms_json = excluded.platforms_json,
+      related_item_id = COALESCE(excluded.related_item_id, model_catalog_entries.related_item_id),
+      tagline_zh = excluded.tagline_zh,
+      tagline_en = excluded.tagline_en,
+      what_it_does_zh = excluded.what_it_does_zh,
+      what_it_does_en = excluded.what_it_does_en,
+      highlights_zh_json = excluded.highlights_zh_json,
+      highlights_en_json = excluded.highlights_en_json,
+      how_to_use_zh = excluded.how_to_use_zh,
+      how_to_use_en = excluded.how_to_use_en,
+      price_summary_zh = excluded.price_summary_zh,
+      price_summary_en = excluded.price_summary_en,
+      price_detail_zh = excluded.price_detail_zh,
+      price_detail_en = excluded.price_detail_en,
+      best_for_zh = excluded.best_for_zh,
+      best_for_en = excluded.best_for_en,
+      source = excluded.source,
+      updated_at = excluded.updated_at
     WHERE model_catalog_entries.source <> 'curated'
-    RETURNING slug
-  `;
-
-  return Array.isArray(rows) ? rows.length > 0 : true;
+    RETURNING slug`,
+    [
+      m.slug,
+      m.name,
+      m.vendor,
+      m.vendorBadge,
+      m.vendorColor,
+      m.releasedAt,
+      toBoolInt(isNew),
+      m.category,
+      toStringArrayJson(m.categories),
+      m.accessType,
+      toBoolInt(m.hasFreeTier),
+      m.pricingTier,
+      m.officialUrl,
+      toStringArrayJson(m.platforms),
+      m.relatedItemId,
+      m.taglineZh,
+      m.taglineEn,
+      m.whatItDoesZh,
+      m.whatItDoesEn,
+      toJsonText(m.highlightsZh),
+      toJsonText(m.highlightsEn),
+      m.howToUseZh,
+      m.howToUseEn,
+      m.priceSummaryZh,
+      m.priceSummaryEn,
+      m.priceDetailZh,
+      m.priceDetailEn,
+      m.bestForZh,
+      m.bestForEn,
+      entry.source,
+      AUTO_MODEL_SORT_ORDER,
+      timestamp,
+      timestamp,
+    ]
+  );
+  return rows.length > 0;
 }
 
 async function recordRefreshRun(
-  sql: SqlClient,
+  db: D1Database,
   run: {
     runDate: string;
     status: 'ok' | 'skipped' | 'error';
@@ -1187,41 +1167,32 @@ async function recordRefreshRun(
     errorMessage: string | null;
   }
 ): Promise<void> {
-  await sql`
-    INSERT INTO model_catalog_refresh_runs (
-      run_date,
-      status,
-      discovered_items,
-      discovered_openrouter,
-      candidates_after_dedup,
-      inserted_count,
-      updated_count,
-      rejected_count,
-      llm_called,
-      llm_model,
-      error_message,
-      created_at
-    )
-    VALUES (
-      ${run.runDate}::date,
-      ${run.status},
-      ${run.discoveredItems},
-      ${run.discoveredOpenRouter},
-      ${run.candidatesAfterDedup},
-      ${run.insertedCount},
-      ${run.updatedCount},
-      ${run.rejectedCount},
-      ${run.llmCalled},
-      ${run.llmModel},
-      ${run.errorMessage},
-      NOW()
-    )
-  `;
+  await d1Run(
+    db,
+    `INSERT INTO model_catalog_refresh_runs (
+      run_date, status, discovered_items, discovered_openrouter, candidates_after_dedup,
+      inserted_count, updated_count, rejected_count, llm_called, llm_model, error_message, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      run.runDate,
+      run.status,
+      run.discoveredItems,
+      run.discoveredOpenRouter,
+      run.candidatesAfterDedup,
+      run.insertedCount,
+      run.updatedCount,
+      run.rejectedCount,
+      toBoolInt(run.llmCalled),
+      run.llmModel,
+      run.errorMessage,
+      nowIso(),
+    ]
+  );
 }
 
 export async function runDailyModelsRefresh(
   env: Partial<WorkerEnv>,
-  options?: { nowMs?: number; sqlOverride?: SqlClient }
+  options?: { nowMs?: number; dbOverride?: D1Database }
 ): Promise<ModelsRefreshRunSummary> {
   const nowMs =
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
@@ -1230,7 +1201,7 @@ export async function runDailyModelsRefresh(
   const runDate = formatDateOnlyUtc(nowMs) ?? new Date().toISOString().slice(0, 10);
   const errors: string[] = [];
 
-  if (!options?.sqlOverride && !env.DATABASE_URL?.trim()) {
+  if (!options?.dbOverride && !env.DB) {
     return {
       runDate,
       status: 'skipped',
@@ -1245,14 +1216,14 @@ export async function runDailyModelsRefresh(
       rejectedCount: 0,
       totalCatalogModels: MODEL_CATALOG.length,
       updatedAt: MODEL_CATALOG_UPDATED_AT,
-      errors: ['DATABASE_URL is not configured'],
+      errors: ['D1 binding DB is not configured'],
     };
   }
 
-  let sql: SqlClient;
+  let db: D1Database;
   try {
-    sql = options?.sqlOverride ?? getSql(env as WorkerEnv);
-    await ensureModelCatalogSchema(sql);
+    db = options?.dbOverride ?? getD1(env as WorkerEnv);
+    await ensureModelCatalogSchema(db);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn('[fathom-worker] Failed to initialize model catalog schema:', err);
@@ -1276,7 +1247,7 @@ export async function runDailyModelsRefresh(
 
   let seededCount = 0;
   try {
-    seededCount = await seedModelCatalogIfEmpty(sql);
+    seededCount = await seedModelCatalogIfEmpty(db);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     errors.push(message);
@@ -1284,21 +1255,19 @@ export async function runDailyModelsRefresh(
 
   let existingEntries: ExistingCatalogIdentity[] = [];
   try {
-    const existingRows = await sql`
-      SELECT slug, name, related_item_id, source
-      FROM model_catalog_entries
-    `;
-    if (Array.isArray(existingRows)) {
-      existingEntries = (existingRows as DbRow[]).map((row) => ({
-        slug: String(row.slug ?? '').trim(),
-        name: String(row.name ?? '').trim(),
-        relatedItemId:
-          row.related_item_id !== null && row.related_item_id !== undefined
-            ? Number(row.related_item_id)
-            : null,
-        source: String(row.source ?? 'curated').trim(),
-      }));
-    }
+    const existingRows = await d1All<DbRow>(
+      db,
+      'SELECT slug, name, related_item_id, source FROM model_catalog_entries'
+    );
+    existingEntries = existingRows.map((row) => ({
+      slug: String(row.slug ?? '').trim(),
+      name: String(row.name ?? '').trim(),
+      relatedItemId:
+        row.related_item_id !== null && row.related_item_id !== undefined
+          ? Number(row.related_item_id)
+          : null,
+      source: String(row.source ?? 'curated').trim(),
+    }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     errors.push(message);
@@ -1314,7 +1283,7 @@ export async function runDailyModelsRefresh(
   }
 
   const [itemCandidates, openRouterRes] = await Promise.all([
-    queryModelCandidateItems(sql, nowMs).catch((err) => {
+    queryModelCandidateItems(db, nowMs).catch((err) => {
       const message = err instanceof Error ? err.message : String(err);
       errors.push(`items scan failed: ${message}`);
       return [] as ModelDiscoveryCandidate[];
@@ -1350,7 +1319,7 @@ export async function runDailyModelsRefresh(
 
   for (const entry of synthesis.entries) {
     try {
-      const applied = await upsertAutoModelEntry(sql, entry, nowMs);
+      const applied = await upsertAutoModelEntry(db, entry, nowMs);
       if (!applied) continue;
       if (existingSlugs.has(entry.model.slug)) {
         updatedCount++;
@@ -1378,7 +1347,7 @@ export async function runDailyModelsRefresh(
 
   const errorMessage = errors.length > 0 ? errors.join('; ').slice(0, 1000) : null;
 
-  await recordRefreshRun(sql, {
+  await recordRefreshRun(db, {
     runDate,
     status,
     discoveredItems: itemCandidates.length,

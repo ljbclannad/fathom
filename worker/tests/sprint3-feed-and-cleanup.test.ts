@@ -1,7 +1,5 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as db from '../src/db';
-import type { SqlClient } from '../src/db';
 import {
   cleanupOldSkipNoise,
   normalizeCleanupOlderThanDays,
@@ -19,6 +17,7 @@ import {
   type CuratedRssItem,
 } from '../src/routes/feed';
 import type { WorkerEnv } from '../src/types';
+import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 const RFC_2822_UTC_REGEX =
   /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
@@ -37,6 +36,7 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
 describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    closeAllTestD1();
   });
 
   it('normalizes minScore, limit, lang, q bounds and formats RFC-2822 UTC timestamps', () => {
@@ -300,38 +300,77 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     expect(unsafeUrlXml).not.toContain('查看原文');
   });
 
-  it('builds lean SQL selecting bilingual columns, filtering pack, minScore, ?q= ILIKE across 8 fields, and excluding raw_content', async () => {
-    const capturedCalls: Array<{ sql: string; params: unknown[] }> = [];
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      capturedCalls.push({ sql: sqlText, params });
-      return [
-        {
-          id: 55,
-          canonical_url: 'https://example.com/agent',
-          title: 'Agent Eval Harness',
-          title_zh: '智能体评测框架',
-          title_en: 'Agent Eval Harness',
-          summary_zh: '确定性智能体评测框架。',
-          summary_en: 'Deterministic agent eval harness.',
-          highlights_zh_json: ['可回放轨迹'],
-          highlights_en_json: ['Replayable traces'],
-          metadata_json: { pack_code: 'ai_agent' },
-          published_at: '2026-05-06T09:00:00Z',
-          fetched_at: '2026-05-06T09:05:00Z',
-          source_name: 'MCP Radar',
-          source_pack_code: 'ai_agent',
-          one_liner: 'Deterministic agent eval harness.',
-          verdict: 'must_read',
-          score: 91,
-          highlights_json: ['Replayable traces'],
-          tags_json: ['evals', 'mcp'],
-          security_report_json: { has_skill_md: true, risk_level: 'low' },
-        },
-      ];
+  it('filters pack, minScore, and ?q= across the 8 curated fields without scanning raw_content', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'sources', {
+      id: 1,
+      pack_code: 'ai_agent',
+      source_type: 'github_search',
+      name: 'MCP Radar',
+      endpoint: 'topic:mcp',
+      config_json: {},
+      fetch_interval_min: 60,
+      enabled: 1,
     });
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    await insertRow(db, 'items', {
+      id: 55,
+      source_id: 1,
+      canonical_url: 'https://example.com/agent',
+      content_type: 'article',
+      provenance: 'community',
+      title: 'Agent Eval Harness mcp_100%',
+      author: 'tester',
+      raw_summary: 'Deterministic harness',
+      raw_content: 'raw-only-token-xyz',
+      metadata_json: {},
+      status: 'analyzed',
+      published_at: '2026-05-06T09:00:00.000Z',
+      fetched_at: '2026-05-06T09:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 55,
+      one_liner: 'Deterministic agent eval harness.',
+      title_zh: '智能体评测框架',
+      title_en: 'Agent Eval Harness',
+      summary_zh: '确定性智能体评测框架。',
+      summary_en: 'Deterministic agent eval harness.',
+      highlights_zh_json: ['可回放轨迹'],
+      highlights_en_json: ['Replayable traces'],
+      verdict: 'must_read',
+      score: 91,
+      highlights_json: ['Replayable traces'],
+      fit_scenarios: 'Engineering teams',
+      tags_json: ['evals', 'mcp'],
+      security_report_json: { has_skill_md: true, risk_level: 'low' },
+      model_name: 'test-model',
+      analyzed_at: '2026-05-06T09:06:00.000Z',
+    });
+    await insertRow(db, 'items', {
+      id: 56,
+      source_id: 1,
+      canonical_url: 'https://example.com/raw-only',
+      content_type: 'article',
+      provenance: 'community',
+      title: 'Other signal',
+      raw_content: 'mcp_100%',
+      metadata_json: {},
+      status: 'analyzed',
+      published_at: '2026-05-05T09:00:00.000Z',
+      fetched_at: '2026-05-05T09:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 56,
+      one_liner: 'Low signal.',
+      verdict: 'skim',
+      score: 72,
+      highlights_json: [],
+      tags_json: [],
+      security_report_json: {},
+      model_name: 'test-model',
+      analyzed_at: '2026-05-05T09:06:00.000Z',
+    });
 
-    const results = await queryCuratedFeedItems(mockSql, {
+    const results = await queryCuratedFeedItems(db, {
       pack: 'ai_agent',
       minScore: 80,
       limit: 15,
@@ -339,72 +378,69 @@ describe('GET /api/feed.xml curated RSS 2.0 generation & filtering', () => {
     });
 
     expect(results).toHaveLength(1);
+    expect(results[0].id).toBe(55);
     expect(results[0].score).toBe(91);
     expect(results[0].titleZh).toBe('智能体评测框架');
     expect(results[0].sourceName).toBe('MCP Radar');
     expect(results[0].highlightsZh).toEqual(['可回放轨迹']);
     expect(results[0].hasSkillMd).toBe(true);
 
-    expect(capturedCalls).toHaveLength(1);
-    const { sql, params } = capturedCalls[0];
-    expect(sql).toContain('INNER JOIN item_analyses a ON a.item_id = i.id');
-    expect(sql).toContain('a.title_zh');
-    expect(sql).toContain('a.title_en');
-    expect(sql).toContain('a.summary_zh');
-    expect(sql).toContain('a.summary_en');
-    expect(sql).toContain('a.highlights_zh_json');
-    expect(sql).toContain('a.highlights_en_json');
-    expect(sql).toContain('s.name AS source_name');
-    expect(sql).toContain("- 'skill_md_content'");
-    expect(sql).not.toContain('i.raw_content');
-    expect(sql).toContain('COALESCE(a.score, 0) >= $1');
-    expect(sql).toContain("LOWER(COALESCE(a.verdict, '')) <> 'skip'");
-    expect(sql).toContain(
-      "LOWER(COALESCE(NULLIF(s.pack_code, ''), NULLIF(i.metadata_json->>'pack_code', ''), 'ai_agent')) = $2"
-    );
-    expect(sql).toContain("COALESCE(i.title, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.title_zh, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.title_en, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.summary_zh, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.summary_en, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.one_liner, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(a.tags_json::text, '') ILIKE $3");
-    expect(sql).toContain("COALESCE(s.name, '') ILIKE $3");
-    expect(sql).toContain(
-      'ORDER BY COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, COALESCE(a.score, 0) DESC, i.id DESC'
-    );
-    expect(sql).toContain('LIMIT $4');
-    expect(params).toEqual([80, 'ai_agent', '%mcp\\_100\\%%', 15]);
+    const rawOnly = await queryCuratedFeedItems(db, {
+      minScore: 0,
+      limit: 15,
+      q: 'raw-only-token-xyz',
+    });
+    expect(rawOnly).toEqual([]);
   });
 
   it('serves GET /api/feed.xml end-to-end with default zh, ?lang=en, and ?q=mcp', async () => {
-    const query = vi.fn(async () => [
-      {
-        id: 77,
-        canonical_url: 'https://example.com/mcp-tool',
-        title: 'MCP Tool Router',
-        title_zh: 'MCP 工具路由器',
-        title_en: 'MCP Tool Router',
-        summary_zh: '轻量级 MCP 工具路由。',
-        summary_en: 'Lightweight MCP tool router.',
-        highlights_zh_json: ['支持热插拔工具'],
-        highlights_en_json: ['Hot-pluggable tools'],
-        metadata_json: { pack_code: 'ai_agent' },
-        published_at: '2026-05-08T10:00:00Z',
-        fetched_at: '2026-05-08T10:05:00Z',
-        source_name: 'GitHub Radar',
-        source_pack_code: 'ai_agent',
-        one_liner: 'Lightweight MCP tool router.',
-        verdict: 'must_read',
-        score: 88,
-        highlights_json: ['Hot-pluggable tools'],
-        tags_json: ['mcp'],
-        security_report_json: { has_skill_md: false, risk_level: 'low' },
-      },
-    ]);
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
-    vi.spyOn(db, 'getSql').mockReturnValue(mockSql);
-    const env = createTestEnv({ FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com' });
+    const { db } = createTestD1({ seedSources: false });
+    await insertRow(db, 'sources', {
+      id: 2,
+      pack_code: 'ai_agent',
+      source_type: 'github_search',
+      name: 'GitHub Radar',
+      endpoint: 'topic:mcp',
+      config_json: {},
+      fetch_interval_min: 60,
+      enabled: 1,
+    });
+    await insertRow(db, 'items', {
+      id: 77,
+      source_id: 2,
+      canonical_url: 'https://example.com/mcp-tool',
+      content_type: 'article',
+      provenance: 'community',
+      title: 'MCP Tool Router',
+      author: 'tester',
+      raw_summary: 'Lightweight MCP tool router.',
+      metadata_json: {},
+      status: 'analyzed',
+      published_at: '2026-05-08T10:00:00.000Z',
+      fetched_at: '2026-05-08T10:05:00.000Z',
+    });
+    await insertRow(db, 'item_analyses', {
+      item_id: 77,
+      one_liner: 'Lightweight MCP tool router.',
+      title_zh: 'MCP 工具路由器',
+      title_en: 'MCP Tool Router',
+      summary_zh: '轻量级 MCP 工具路由。',
+      summary_en: 'Lightweight MCP tool router.',
+      highlights_zh_json: ['支持热插拔工具'],
+      highlights_en_json: ['Hot-pluggable tools'],
+      verdict: 'must_read',
+      score: 88,
+      highlights_json: ['Hot-pluggable tools'],
+      fit_scenarios: 'Engineering teams',
+      tags_json: ['mcp'],
+      security_report_json: { has_skill_md: false, risk_level: 'low' },
+      model_name: 'test-model',
+      analyzed_at: '2026-05-08T10:06:00.000Z',
+    });
+    const env = createTestEnv({
+      DB: db,
+      FATHOM_FRONTEND_BASE_URL: 'https://radar.manbangbang.com',
+    });
 
     const zhRes = await app.fetch(
       new Request('https://radar.manbangbang.com/api/feed.xml?q=mcp'),
@@ -451,31 +487,74 @@ describe('POST /api/sources/cleanup safe old-noise deletion & cron window', () =
     expect(normalizeCleanupOlderThanDays(999)).toBe(365);
   });
 
-  it('executes single-statement safe DELETE preserving bookmarked, annotated, and non-skip items', async () => {
-    const capturedCalls: Array<{ sql: string; params: unknown[] }> = [];
-    const query = vi.fn(async (sqlText: string, params: unknown[] = []) => {
-      capturedCalls.push({ sql: sqlText, params });
-      return [{ deleted_items: 12 }];
+  it('executes safe cleanup preserving bookmarked, annotated, and non-skip items', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const now = Date.now();
+    const isoAgoDays = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
+    await insertRow(db, 'users', { id: 1, username: 'admin', display_name: 'Admin', role: 'ADMIN' });
+    const seedItem = async (
+      id: number,
+      ageDays: number,
+      verdict: string
+    ) => {
+      await insertRow(db, 'items', {
+        id,
+        canonical_url: `https://example.com/cleanup-${id}`,
+        title: `Item ${id}`,
+        metadata_json: {},
+        status: 'analyzed',
+        published_at: isoAgoDays(ageDays),
+        fetched_at: isoAgoDays(ageDays),
+      });
+      await insertRow(db, 'item_analyses', {
+        item_id: id,
+        one_liner: `Item ${id}`,
+        verdict,
+        score: verdict === 'skip' ? 20 : 90,
+        highlights_json: [],
+        tags_json: [],
+        security_report_json: {},
+        model_name: 'test-model',
+        analyzed_at: isoAgoDays(ageDays),
+      });
+    };
+    await seedItem(10, 40, 'skip'); // 可删除（默认 30 天）
+    await seedItem(11, 40, 'skip'); // 已收藏 -> 保留
+    await seedItem(12, 40, 'skip'); // 有笔记 -> 保留
+    await seedItem(13, 40, 'must_read'); // 非 skip -> 保留
+    await seedItem(14, 2, 'skip'); // 2 天内 -> 保留
+    await seedItem(15, 10, 'skip'); // 默认 30 天保留，7 天阈值可删
+    await insertRow(db, 'user_notes', {
+      user_id: 1,
+      item_id: 11,
+      is_bookmarked: 1,
+      is_read: 0,
+      note_markdown: '',
+      updated_at: isoAgoDays(1),
     });
-    const mockSql = Object.assign(vi.fn(), { query }) as unknown as SqlClient;
+    await insertRow(db, 'user_notes', {
+      user_id: 1,
+      item_id: 12,
+      is_bookmarked: 0,
+      is_read: 1,
+      note_markdown: 'Important note',
+      updated_at: isoAgoDays(1),
+    });
 
-    const env = createTestEnv();
-    const resDefault = await cleanupOldSkipNoise(env, undefined, mockSql);
-    expect(resDefault).toEqual({ deletedItems: 12, olderThanDays: 30 });
+    const env = createTestEnv({ DB: db });
+    const resDefault = await cleanupOldSkipNoise(env, undefined, db);
+    expect(resDefault).toEqual({ deletedItems: 1, olderThanDays: 30 });
 
-    const resClampedLow = await cleanupOldSkipNoise(env, 2, mockSql);
-    expect(resClampedLow).toEqual({ deletedItems: 12, olderThanDays: 7 });
+    const resClampedLow = await cleanupOldSkipNoise(env, 2, db);
+    expect(resClampedLow).toEqual({ deletedItems: 1, olderThanDays: 7 });
 
-    const resClampedHigh = await cleanupOldSkipNoise(env, 500, mockSql);
-    expect(resClampedHigh).toEqual({ deletedItems: 12, olderThanDays: 365 });
+    const resClampedHigh = await cleanupOldSkipNoise(env, 500, db);
+    expect(resClampedHigh).toEqual({ deletedItems: 0, olderThanDays: 365 });
 
-    expect(capturedCalls.map((c) => c.params)).toEqual([[30], [7], [365]]);
-    const sqlText = capturedCalls[0].sql;
-    expect(sqlText).toContain("COALESCE(i.published_at, i.fetched_at) < NOW() - ($1::int * INTERVAL '1 day')");
-    expect(sqlText).toContain("LOWER(ia.verdict) = 'skip'");
-    expect(sqlText).toContain('NOT EXISTS');
-    expect(sqlText).toContain('user_notes');
-    expect(sqlText).toContain("un.is_bookmarked = TRUE OR COALESCE(TRIM(un.note_markdown), '') <> ''");
+    const remaining = await db
+      .prepare('SELECT id FROM items ORDER BY id ASC')
+      .all<{ id: number }>();
+    expect(remaining.results.map((row) => row.id)).toEqual([11, 12, 13, 14]);
   });
 
   it('triggers scheduled cleanup only at 03:00 UTC', () => {
