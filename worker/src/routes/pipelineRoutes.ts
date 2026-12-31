@@ -11,7 +11,7 @@ import {
   toBoolInt,
   toJsonText,
 } from '../dbD1';
-import { ITEM_PACK_CODE_SQL } from './items';
+import { EXCLUDE_SKIP_SQL, ITEM_PACK_CODE_SQL } from './items';
 import {
   INDEXNOW_MAX_URLS_PER_BATCH,
   submitIndexNowForItems,
@@ -72,6 +72,8 @@ async function listPackSummaries(env: WorkerEnv): Promise<PackSummary[]> {
       COUNT(*) AS item_count
     FROM items i
     LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE ${EXCLUDE_SKIP_SQL}
     GROUP BY ${ITEM_PACK_CODE_SQL}`
   );
 

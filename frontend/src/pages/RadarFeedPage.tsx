@@ -25,6 +25,7 @@ import {
 import { api, API_BASE, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { copyTextToClipboard } from '../lib/clipboard';
+import { resolveFeedCountState } from '../lib/feedCount';
 import { useI18n } from '../lib/i18n';
 import {
   formatCompactRelativeDate,
@@ -384,6 +385,13 @@ export function RadarFeedPage() {
 
   const effectiveExcludeSkip = hideSkip && verdict !== 'skip';
 
+  const { data: stats, isLoading: isStatsLoading } = useQuery({
+    queryKey: ['stats'],
+    queryFn: api.getStatsSummary,
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+
   const { data: trendingTags = [] } = useQuery({
     queryKey: ['stats', 'tags', 7, 10],
     queryFn: () => api.getTrendingTags({ days: 7, limit: 10 }),
@@ -476,6 +484,67 @@ export function RadarFeedPage() {
 
   const hiddenReadCount = Math.max(0, groupedSignals.length - displaySignals.length);
   const isInboxZero = hideRead && groupedSignals.length > 0 && displaySignals.length === 0;
+
+  const feedCountState = useMemo(
+    () =>
+      resolveFeedCountState({
+        isLoadingItems: isLoading,
+        isLoadingStats: isStatsLoading,
+        hasError: Boolean(error),
+        currentCount: displaySignals.length,
+        loadedRawCount: items.length,
+        hasNextPage: Boolean(hasNextPage),
+        stats,
+        pack,
+        sourceId,
+        includesSkipped: !effectiveExcludeSkip,
+      }),
+    [
+      isLoading,
+      isStatsLoading,
+      error,
+      displaySignals.length,
+      items.length,
+      hasNextPage,
+      stats,
+      pack,
+      sourceId,
+      effectiveExcludeSkip,
+    ],
+  );
+
+  const feedCountDisplay = useMemo<{ text: string; title?: string } | null>(() => {
+    switch (feedCountState.kind) {
+      case 'ratio':
+        return {
+          text: t(feedCountState.hasMore ? 'feed.viewCountRatioMore' : 'feed.viewCountRatio', {
+            current: feedCountState.current,
+            total: feedCountState.total,
+          }),
+          title: t('feed.viewCountRatioTitle', {
+            current: feedCountState.current,
+            total: feedCountState.total,
+          }),
+        };
+      case 'incl_skipped':
+        return {
+          text: t(
+            feedCountState.hasMore ? 'feed.viewCountInclSkippedMore' : 'feed.viewCountInclSkipped',
+            { count: feedCountState.count },
+          ),
+          title: t('feed.viewCountInclSkippedTitle', { count: feedCountState.count }),
+        };
+      case 'current_only':
+        return {
+          text: t(feedCountState.hasMore ? 'feed.viewCountMore' : 'feed.viewCount', {
+            count: feedCountState.count,
+          }),
+        };
+      case 'loading':
+      case 'hidden':
+        return null;
+    }
+  }, [feedCountState, t]);
 
   // Clamp selection cleanly when list or filters change; default to 0 in split mode so right pane is alive
   useEffect(() => {
@@ -1096,14 +1165,21 @@ export function RadarFeedPage() {
             </TabsList>
           </Tabs>
 
-          {/* Truthful Quiet Current-View Count (desktop xl only) */}
-          {!isLoading && displaySignals.length > 0 && (
-            <span className="hidden items-center font-mono text-xs tabular-nums text-muted-foreground/85 xl:inline-flex">
-              {hasNextPage
-                ? t('feed.viewCountMore', { count: displaySignals.length })
-                : t('feed.viewCount', { count: displaySignals.length })}
+          {/* Filtered vs Total Valid Signal Count (sm+; mobile displays in compact strip below) */}
+          {feedCountState.kind === 'loading' ? (
+            <Skeleton
+              className="hidden h-3.5 w-20 shrink-0 rounded sm:inline-block"
+              aria-hidden="true"
+            />
+          ) : feedCountDisplay ? (
+            <span
+              data-testid="feed-signal-count"
+              title={feedCountDisplay.title}
+              className="hidden shrink-0 items-center whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground/85 sm:inline-flex"
+            >
+              {feedCountDisplay.text}
             </span>
-          )}
+          ) : null}
 
           {/* Active Source Filter Chip on sm+ — rendered when filtered by sourceId */}
           {activeSourceLabel && (
@@ -1509,9 +1585,13 @@ export function RadarFeedPage() {
 
                 {/* Popover Footer */}
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {t('feed.shownCount', { count: displaySignals.length })}
-                  </span>
+                  {feedCountState.kind === 'loading' ? (
+                    <Skeleton className="h-3.5 w-20 shrink-0 rounded" aria-hidden="true" />
+                  ) : (
+                    <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {feedCountDisplay?.text ?? t('feed.shownCount', { count: displaySignals.length })}
+                    </span>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -1530,9 +1610,20 @@ export function RadarFeedPage() {
         </div>
       </div>
 
-      {/* Mobile Active Source / Tag / Hide Read Strip (only rendered on < sm when active) */}
-      {(activeSourceLabel || activeTag || hideRead) && (
+      {/* Mobile Compact Count & Active Source / Tag / Hide Read Strip (< sm) */}
+      {(feedCountState.kind !== 'hidden' || activeSourceLabel || activeTag || hideRead) && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1.5 sm:hidden">
+          {feedCountState.kind === 'loading' ? (
+            <Skeleton className="h-3.5 w-20 shrink-0 rounded" aria-hidden="true" />
+          ) : feedCountDisplay ? (
+            <span
+              data-testid="feed-signal-count-mobile"
+              title={feedCountDisplay.title}
+              className="inline-flex shrink-0 items-center whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
+            >
+              {feedCountDisplay.text}
+            </span>
+          ) : null}
           {activeSourceLabel && (
             <button
               type="button"
@@ -2033,8 +2124,8 @@ export function RadarFeedPage() {
                     </span>
                   )}
                 </div>
-                <span className="font-mono tabular-nums">
-                  {t('feed.shownCount', { count: displaySignals.length })}
+                <span className="whitespace-nowrap font-mono tabular-nums">
+                  {feedCountDisplay?.text ?? t('feed.shownCount', { count: displaySignals.length })}
                 </span>
               </div>
             </div>
@@ -2201,8 +2292,8 @@ export function RadarFeedPage() {
                   <span>{t('feed.keyHintRail')}</span>
                 </span>
               </div>
-              <span className="font-mono tabular-nums">
-                {t('feed.shownCount', { count: displaySignals.length })}
+              <span className="whitespace-nowrap font-mono tabular-nums">
+                {feedCountDisplay?.text ?? t('feed.shownCount', { count: displaySignals.length })}
               </span>
             </div>
           )}

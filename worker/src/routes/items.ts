@@ -153,6 +153,8 @@ export function normalizeItemSort(raw: string | null | undefined): ItemSortMode 
 
 export const ITEM_PACK_CODE_SQL = `COALESCE(NULLIF(s.pack_code, ''), NULLIF(json_extract(i.metadata_json, '$.pack_code'), ''), 'ai_agent')`;
 
+export const EXCLUDE_SKIP_SQL = `(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')`;
+
 function jsonTractionExpr(key: string, multiplier = 1): string {
   const raw = `json_extract(i.metadata_json, '$.${key}')`;
   const asText = `CAST(${raw} AS TEXT)`;
@@ -492,7 +494,7 @@ export async function queryItemCards(
   }
 
   if (filter.excludeSkip) {
-    conditions.push(`(a.id IS NULL OR a.verdict IS NULL OR LOWER(a.verdict) <> 'skip')`);
+    conditions.push(EXCLUDE_SKIP_SQL);
   }
 
   if (typeof filter.days === 'number' && Number.isSafeInteger(filter.days) && filter.days > 0) {

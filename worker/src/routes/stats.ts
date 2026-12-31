@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { d1All, fromBoolInt, getD1, toIsoOrNull } from '../dbD1';
-import { ITEM_PACK_CODE_SQL } from './items';
+import { EXCLUDE_SKIP_SQL, ITEM_PACK_CODE_SQL } from './items';
 import {
   PACK_CATALOG,
   type AppEnv,
@@ -152,7 +152,8 @@ statsRoutes.get('/summary', async (c) => {
           FROM items i
           LEFT JOIN sources s ON s.id = i.source_id
           LEFT JOIN item_analyses a ON a.item_id = i.id
-          LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ?`,
+          LEFT JOIN user_notes n ON n.item_id = i.id AND n.user_id = ?
+          WHERE ${EXCLUDE_SKIP_SQL} OR COALESCE(n.is_bookmarked, 0) = 1`,
         [user.id]
       )
     : d1All<Record<string, unknown>>(
@@ -168,7 +169,8 @@ statsRoutes.get('/summary', async (c) => {
             0 AS is_bookmarked
           FROM items i
           LEFT JOIN sources s ON s.id = i.source_id
-          LEFT JOIN item_analyses a ON a.item_id = i.id`
+          LEFT JOIN item_analyses a ON a.item_id = i.id
+          WHERE ${EXCLUDE_SKIP_SQL}`
       );
 
   const [sourceRows, itemRows] = await Promise.all([
@@ -206,19 +208,26 @@ statsRoutes.get('/summary', async (c) => {
   let mustReadUnread = 0;
 
   for (const row of itemRows) {
+    const isBookmarked = user !== null && fromBoolInt(row.is_bookmarked);
+    if (isBookmarked) {
+      bookmarkedItems++;
+    }
+
+    const isSkip =
+      typeof row.verdict === 'string' && row.verdict.toLowerCase() === 'skip';
+    if (isSkip) {
+      continue;
+    }
+
     totalItems++;
     const isRead = user !== null && fromBoolInt(row.is_read);
     const isUnread = !isRead;
-    const isBookmarked = user !== null && fromBoolInt(row.is_bookmarked);
 
     if (isUnread) {
       unreadItems++;
       if (typeof row.verdict === 'string' && row.verdict.toLowerCase() === 'must_read') {
         mustReadUnread++;
       }
-    }
-    if (isBookmarked) {
-      bookmarkedItems++;
     }
 
     const effectiveIso = toIsoOrNull(row.published_at) ?? toIsoOrNull(row.fetched_at);

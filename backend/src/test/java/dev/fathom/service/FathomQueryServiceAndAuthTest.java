@@ -12,6 +12,9 @@ import dev.fathom.dto.ApiDtos.ItemDetailDto;
 import dev.fathom.dto.ApiDtos.MarkReadRequest;
 import dev.fathom.dto.ApiDtos.MarkReadResponse;
 import dev.fathom.dto.ApiDtos.NoteDto;
+import dev.fathom.dto.ApiDtos.PackStatsDto;
+import dev.fathom.dto.ApiDtos.PackSummary;
+import dev.fathom.dto.ApiDtos.SourceStatsDto;
 import dev.fathom.dto.ApiDtos.StatsSummaryDto;
 import dev.fathom.dto.ApiDtos.TagStatDto;
 import dev.fathom.dto.ApiDtos.UpdateNoteRequest;
@@ -832,6 +835,173 @@ class FathomQueryServiceAndAuthTest {
         // Weekly top uses the exact same tie-breaker
         var weekly = service.getWeeklyTop(7, 10, null, null);
         assertThat(weekly.items()).extracting(ItemCardDto::id).containsExactly(602L, 603L, 604L, 601L);
+    }
+
+    @Test
+    void excludesSkipFromStatsSummaryAndListPacksWhilePreservingPendingAndBookmarks() {
+        FathomQueryService service = new FathomQueryService(sourceMapper, itemMapper, analysisMapper, noteMapper);
+
+        SourceEntity agentSource = new SourceEntity();
+        agentSource.setId(1L);
+        agentSource.setPackCode("ai_agent");
+        agentSource.setName("Agent Feed");
+        agentSource.setEnabled(true);
+
+        SourceEntity engSource = new SourceEntity();
+        engSource.setId(2L);
+        engSource.setPackCode("ai_engineering");
+        engSource.setName("Eng Feed");
+        engSource.setEnabled(true);
+
+        SourceEntity ossSource = new SourceEntity();
+        ossSource.setId(3L);
+        ossSource.setPackCode("oss_design");
+        ossSource.setName("OSS Feed");
+        ossSource.setEnabled(false);
+
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ItemEntity mustReadRecent = new ItemEntity();
+        mustReadRecent.setId(1L);
+        mustReadRecent.setSourceId(1L);
+        mustReadRecent.setPublishedAt(now.minusHours(2));
+
+        ItemEntity mustReadOld = new ItemEntity();
+        mustReadOld.setId(2L);
+        mustReadOld.setSourceId(1L);
+        mustReadOld.setPublishedAt(now.minusDays(3));
+
+        ItemEntity skimRecent = new ItemEntity();
+        skimRecent.setId(3L);
+        skimRecent.setSourceId(2L);
+        skimRecent.setPublishedAt(now.minusHours(3));
+
+        ItemEntity pendingRecent = new ItemEntity();
+        pendingRecent.setId(4L);
+        pendingRecent.setSourceId(2L);
+        pendingRecent.setPublishedAt(now.minusHours(1));
+
+        ItemEntity skipRecent = new ItemEntity();
+        skipRecent.setId(5L);
+        skipRecent.setSourceId(1L);
+        skipRecent.setPublishedAt(now.minusHours(1));
+
+        ItemEntity skipUpperBookmarked = new ItemEntity();
+        skipUpperBookmarked.setId(6L);
+        skipUpperBookmarked.setSourceId(2L);
+        skipUpperBookmarked.setPublishedAt(now.minusDays(2));
+
+        ItemEntity manualSkip = new ItemEntity();
+        manualSkip.setId(7L);
+        manualSkip.setSourceId(null);
+        manualSkip.setMetadataJson(java.util.Map.of("pack_code", "ai_engineering"));
+        manualSkip.setPublishedAt(now.minusHours(1));
+
+        ItemEntity manualPending = new ItemEntity();
+        manualPending.setId(8L);
+        manualPending.setSourceId(null);
+        manualPending.setMetadataJson(java.util.Map.of("pack_code", "oss_design"));
+        manualPending.setPublishedAt(now.minusDays(4));
+
+        ItemAnalysisEntity a1 = new ItemAnalysisEntity();
+        a1.setItemId(1L);
+        a1.setVerdict("must_read");
+        a1.setScore(92);
+
+        ItemAnalysisEntity a2 = new ItemAnalysisEntity();
+        a2.setItemId(2L);
+        a2.setVerdict("must_read");
+        a2.setScore(85);
+
+        ItemAnalysisEntity a3 = new ItemAnalysisEntity();
+        a3.setItemId(3L);
+        a3.setVerdict("skim");
+        a3.setScore(65);
+
+        ItemAnalysisEntity a5 = new ItemAnalysisEntity();
+        a5.setItemId(5L);
+        a5.setVerdict("skip");
+        a5.setScore(20);
+
+        ItemAnalysisEntity a6 = new ItemAnalysisEntity();
+        a6.setItemId(6L);
+        a6.setVerdict("SKIP");
+        a6.setScore(15);
+
+        ItemAnalysisEntity a7 = new ItemAnalysisEntity();
+        a7.setItemId(7L);
+        a7.setVerdict("skip");
+        a7.setScore(10);
+
+        UserNoteEntity readOld = new UserNoteEntity();
+        readOld.setUserId(10L);
+        readOld.setItemId(2L);
+        readOld.setIsRead(true);
+        readOld.setIsBookmarked(false);
+
+        UserNoteEntity bookmarkedSkim = new UserNoteEntity();
+        bookmarkedSkim.setUserId(10L);
+        bookmarkedSkim.setItemId(3L);
+        bookmarkedSkim.setIsRead(true);
+        bookmarkedSkim.setIsBookmarked(true);
+
+        UserNoteEntity bookmarkedSkip = new UserNoteEntity();
+        bookmarkedSkip.setUserId(10L);
+        bookmarkedSkip.setItemId(6L);
+        bookmarkedSkip.setIsRead(false);
+        bookmarkedSkip.setIsBookmarked(true);
+
+        when(sourceMapper.selectList(any())).thenReturn(List.of(agentSource, engSource, ossSource));
+        when(itemMapper.selectList(any())).thenReturn(List.of(
+                mustReadRecent, mustReadOld, skimRecent, pendingRecent,
+                skipRecent, skipUpperBookmarked, manualSkip, manualPending
+        ));
+        when(analysisMapper.selectList(any())).thenReturn(List.of(a1, a2, a3, a5, a6, a7));
+
+        // Anonymous summary: 5 non-skip items (1,2,3,4,8), 3 today (1,3,4), 2 mustReadUnread (1,2), 0 bookmarked
+        StatsSummaryDto anonStats = service.getStatsSummary(null);
+        assertThat(anonStats.totalItems()).isEqualTo(5L);
+        assertThat(anonStats.unreadItems()).isEqualTo(5L);
+        assertThat(anonStats.todayItems()).isEqualTo(3L);
+        assertThat(anonStats.bookmarkedItems()).isEqualTo(0L);
+        assertThat(anonStats.mustReadUnread()).isEqualTo(2L);
+        assertThat(anonStats.byPack()).containsExactly(
+                new PackStatsDto("ai_agent", 2L, 2L),
+                new PackStatsDto("ai_engineering", 2L, 2L),
+                new PackStatsDto("oss_design", 1L, 1L)
+        );
+        assertThat(anonStats.bySource()).containsExactly(
+                new SourceStatsDto(1L, "Agent Feed", "ai_agent", 2L, 2L),
+                new SourceStatsDto(2L, "Eng Feed", "ai_engineering", 2L, 2L),
+                new SourceStatsDto(3L, "OSS Feed", "oss_design", 0L, 0L)
+        );
+
+        // Authenticated summary: bookmarkedItems includes bookmarked SKIP (id=6), while all other counts exclude skip
+        when(noteMapper.selectList(any())).thenReturn(List.of(readOld, bookmarkedSkim, bookmarkedSkip));
+        StatsSummaryDto userStats = service.getStatsSummary(10L);
+        assertThat(userStats.totalItems()).isEqualTo(5L);
+        assertThat(userStats.unreadItems()).isEqualTo(3L);
+        assertThat(userStats.todayItems()).isEqualTo(3L);
+        assertThat(userStats.bookmarkedItems()).isEqualTo(2L);
+        assertThat(userStats.mustReadUnread()).isEqualTo(1L);
+        assertThat(userStats.byPack()).containsExactly(
+                new PackStatsDto("ai_agent", 2L, 1L),
+                new PackStatsDto("ai_engineering", 2L, 1L),
+                new PackStatsDto("oss_design", 1L, 1L)
+        );
+        assertThat(userStats.bySource()).containsExactly(
+                new SourceStatsDto(1L, "Agent Feed", "ai_agent", 2L, 1L),
+                new SourceStatsDto(2L, "Eng Feed", "ai_engineering", 2L, 1L),
+                new SourceStatsDto(3L, "OSS Feed", "oss_design", 0L, 0L)
+        );
+
+        // listPacks itemCount excludes skip/SKIP and matches byPack[].total
+        List<PackSummary> packs = service.listPacks();
+        assertThat(packs).extracting(PackSummary::code, PackSummary::itemCount).containsExactly(
+                org.assertj.core.groups.Tuple.tuple("ai_agent", 2L),
+                org.assertj.core.groups.Tuple.tuple("ai_engineering", 2L),
+                org.assertj.core.groups.Tuple.tuple("oss_design", 1L)
+        );
     }
 
     private MockHttpServletResponse runFilter(AdminAuthFilter filter, String method, String path, String bearerToken) throws Exception {
