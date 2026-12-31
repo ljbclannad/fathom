@@ -194,6 +194,94 @@ export function getDefaultEdgeCache(): Cache | null {
   return cfCaches.default ?? null;
 }
 
+export function buildAssetVersionedCacheKey(
+  reqUrl: string,
+  baseHtmlRes: Response,
+  baseHtml: string
+): Request {
+  const assetFingerprint =
+    baseHtmlRes.headers.get('etag')?.replace(/[^a-zA-Z0-9._-]/g, '') ||
+    baseHtml.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0] ||
+    'default';
+
+  const canonicalReq = buildCanonicalCacheKey(reqUrl);
+  const versionedUrl = new URL(canonicalReq.url);
+  versionedUrl.searchParams.set('__asset', assetFingerprint);
+  return new Request(versionedUrl.toString(), { method: 'GET' });
+}
+
+export interface PurgeModelsEdgeCacheOptions {
+  assets?: Fetcher;
+  origins: readonly string[];
+}
+
+export async function purgeModelsEdgeCache(
+  options: PurgeModelsEdgeCacheOptions
+): Promise<string[]> {
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache || typeof edgeCache.delete !== 'function') {
+    return [];
+  }
+
+  const normalizedOrigins = Array.from(
+    new Set(
+      options.origins
+        .map((raw) => {
+          try {
+            return new URL(raw).origin;
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean)
+    )
+  );
+  if (normalizedOrigins.length === 0) {
+    return [];
+  }
+
+  const keysToDelete = new Map<string, Request>();
+  const addKey = (req: Request) => {
+    keysToDelete.set(req.url, req);
+  };
+
+  for (const origin of normalizedOrigins) {
+    addKey(buildCanonicalCacheKey(`${origin}/api/models`));
+    addKey(buildCanonicalCacheKey(`${origin}/api/models?newOnly=true`));
+    addKey(buildCanonicalCacheKey(`${origin}/api/models?access=direct_cn`));
+    addKey(buildCanonicalCacheKey(`${origin}/api/models?freeOnly=true`));
+    addKey(buildCanonicalCacheKey(`${origin}/models`));
+    addKey(buildCanonicalCacheKey(`${origin}/sitemap.xml`));
+
+    if (options.assets && typeof options.assets.fetch === 'function') {
+      try {
+        const baseHtmlRes = await options.assets.fetch(new Request(`${origin}/`));
+        if (baseHtmlRes.ok) {
+          const baseHtml = await baseHtmlRes.text();
+          addKey(buildAssetVersionedCacheKey(`${origin}/models`, baseHtmlRes, baseHtml));
+        }
+      } catch {
+        // Best-effort asset-versioned /models HTML cache eviction
+      }
+    }
+  }
+
+  const purged: string[] = [];
+  await Promise.all(
+    Array.from(keysToDelete.values()).map(async (key) => {
+      try {
+        const deleted = await edgeCache.delete(key);
+        if (deleted) {
+          purged.push(key.url);
+        }
+      } catch {
+        // Best-effort cache eviction; never fail refresh
+      }
+    })
+  );
+  return purged;
+}
+
 export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (c.req.method !== 'GET') {
     await next();

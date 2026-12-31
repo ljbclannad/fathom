@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import { requireAdmin } from '../auth';
-import { runDailyModelsRefresh } from '../lib/modelsRefresh';
+import { purgeModelsEdgeCache } from '../lib/edgeCache';
+import { HTTP_LLM_TIMEOUT_MS, runDailyModelsRefresh } from '../lib/modelsRefresh';
 import { loadModelCatalog } from '../lib/modelsStore';
+import { resolvePublicBaseUrl } from '../og';
 import type { AppEnv } from '../types';
 
 export const modelsRoutes = new Hono<AppEnv>();
@@ -24,6 +26,18 @@ modelsRoutes.get('/', async (c) => {
 });
 
 modelsRoutes.post('/refresh', requireAdmin, async (c) => {
-  const summary = await runDailyModelsRefresh(c.env);
+  const summary = await runDailyModelsRefresh(c.env, {
+    trigger: 'http',
+    llmTimeoutMs: HTTP_LLM_TIMEOUT_MS,
+  });
+
+  if (summary.status === 'ok') {
+    const publicBaseUrl = resolvePublicBaseUrl(c.env, c.req.url);
+    await purgeModelsEdgeCache({
+      assets: c.env.ASSETS,
+      origins: [c.req.url, publicBaseUrl],
+    });
+  }
+
   return c.json(summary);
 });

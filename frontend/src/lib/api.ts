@@ -12,6 +12,7 @@ import type {
   MarkReadResponse,
   ModelsCatalogResponse,
   ModelsQueryParams,
+  ModelsRefreshRunSummary,
   Note,
   OpmlImportResponse,
   PackSummary,
@@ -402,6 +403,12 @@ export const api = {
     const qs = search.toString();
     return request<ModelsCatalogResponse>(`/models${qs ? `?${qs}` : ''}`);
   },
+
+  refreshModels: () =>
+    // No short client-side timeout: Worker HTTP refresh allows up to 90s for LLM synthesis.
+    request<ModelsRefreshRunSummary>('/models/refresh', {
+      method: 'POST',
+    }),
 };
 
 export function fetchWeeklyTop(params?: {
@@ -414,4 +421,8 @@ export function fetchWeeklyTop(params?: {
 
 export function fetchModels(params?: ModelsQueryParams): Promise<ModelsCatalogResponse> {
   return api.fetchModels(params);
+}
+
+export function refreshModels(): Promise<ModelsRefreshRunSummary> {
+  return api.refreshModels();
 }

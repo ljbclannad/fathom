@@ -740,6 +740,14 @@ const zhCN = {
   'models.pitch.how': '怎么用',
   'models.pitch.price': '参考价格',
   'models.pitch.more': '更多 AI 新模型速览',
+  'models.refreshNow': '立即刷新',
+  'models.refreshing': '刷新中…',
+  'models.refreshNowTitle': '立即检查站内高分动态与外部目录，更新新模型列表（仅管理员）',
+  'models.refreshDoneChanges': '刷新完成：新增 {inserted} 款、更新 {updated} 款',
+  'models.refreshDoneUpToDate': '已是最新，暂无新增模型',
+  'models.refreshSkipped': '本次刷新已跳过：{reason}',
+  'models.refreshFailed': '刷新失败：{reason}',
+  'models.refreshErrorFallback': '请检查管理员登录状态或稍后重试。',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;
@@ -1512,6 +1520,14 @@ const en: Record<TranslationKey, string> = {
   'models.pitch.how': 'How to use',
   'models.pitch.price': 'Pricing',
   'models.pitch.more': 'Explore more AI models',
+  'models.refreshNow': 'Refresh Now',
+  'models.refreshing': 'Refreshing…',
+  'models.refreshNowTitle': 'Run an on-demand model catalog refresh (admin only)',
+  'models.refreshDoneChanges': 'Refresh complete: {inserted} added, {updated} updated',
+  'models.refreshDoneUpToDate': 'Already up to date — no new models found',
+  'models.refreshSkipped': 'Refresh skipped: {reason}',
+  'models.refreshFailed': 'Refresh failed: {reason}',
+  'models.refreshErrorFallback': 'Please check your admin session or try again later.',
 };
 
 const DICTIONARIES: Record<Locale, Record<TranslationKey, string>> = {
