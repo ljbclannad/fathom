@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as qaAndDigest from '../src/analyzer/qaAndDigest';
 import * as pipeline from '../src/collectors/pipeline';
 import {
@@ -13,7 +13,7 @@ import {
 } from '../src/collectors/pipeline';
 import { enrichGitHubRepoLean } from '../src/collectors/github';
 import workerEntry, { MAIN_FETCH_CRON, shouldRunScheduledCleanup } from '../src/index';
-import type { WorkerEnv } from '../src/types';
+import type { HealthStatus, WorkerEnv } from '../src/types';
 import { closeAllTestD1, createFailingD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
@@ -697,12 +697,114 @@ describe('healTopRecentBilingualGaps 7-day top-100 high-score self-heal guard', 
 
     try {
       const result = await healTopRecentBilingualGaps(failingDb, createTestEnv(), lowBudget, 2);
-      expect(result).toEqual({ checked: 0, healed: 0 });
+      expect(result).toBeNull();
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(lowBudget.remaining()).toBe(5);
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe('双语自愈调度告警', () => {
+  const start = Date.UTC(2026, 11, 29, 5);
+  const next = start + 3_600_000;
+  let db: D1Database;
+  let env: WorkerEnv;
+  let queryFails: boolean;
+  let queries: number;
+
+  async function runHourlyCheck(): Promise<HealthStatus> {
+    const pending: Promise<unknown>[] = [];
+    await workerEntry.scheduled(
+      { cron: MAIN_FETCH_CRON, scheduledTime: Date.now() } as ScheduledController,
+      env,
+      { waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as ExecutionContext
+    );
+    await Promise.all(pending);
+    const response = await workerEntry.fetch(new Request('https://example.test/api/health?live=1'), env);
+    return response.json();
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('模拟模型请求失败'));
+    db = createTestD1({ seedSources: false }).db;
+    env = createTestEnv({ DB: db });
+    queries = 0;
+    queryFails = true;
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      if (sql.includes('WITH recent_top AS')) {
+        queries++;
+        if (queryFails) throw new Error('模拟自愈查询失败');
+      }
+      return prepare(sql);
+    });
+    const health = await runHourlyCheck();
+    expect(health.status).toBe('DEGRADED');
+    expect(health.tasks?.find(row => row.task === 'selfHeal')).toMatchObject({
+      status: 'partial', failures: 1, lastSuccessAt: null,
+    });
+    queryFails = false;
+    vi.setSystemTime(next);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('查询恢复且无待补齐项时解除告警并记录成功时间', async () => {
+    const health = await runHourlyCheck();
+    expect(queries).toBe(2);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(health.tasks?.find(row => row.task === 'selfHeal')).toMatchObject({
+      status: 'ok', failures: 0, lastSuccessAt: new Date(next).toISOString(),
+    });
+    expect(health.status).toBe('UP');
+  });
+
+  it('空检查恢复只解除自愈告警，其他任务异常仍使健康状态降级', async () => {
+    await insertRow(db, 'task_status', { task: 'models', status: 'error', updated_at: new Date(start) });
+    const health = await runHourlyCheck();
+    expect(health.tasks?.find(row => row.task === 'selfHeal')?.status).toBe('ok');
+    expect(health.tasks?.find(row => row.task === 'models')?.status).toBe('error');
+    expect(health.status).toBe('DEGRADED');
+  });
+
+  it.each([
+    ['未配置模型', { FATHOM_LLM_API_KEY: '' }],
+    ['分析名额为零', { FATHOM_CRON_MAX_NEW_ITEMS: '0' }],
+  ] as const)('%s时跳过检查，保留原告警时间', async (_, overrides) => {
+    env = { ...env, ...overrides };
+    const health = await runHourlyCheck();
+    expect(queries).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(health.tasks?.find(row => row.task === 'selfHeal')).toMatchObject({
+      status: 'partial', updatedAt: new Date(start).toISOString(), lastSuccessAt: null,
+    });
+    expect(health.status).toBe('DEGRADED');
+  });
+
+  it.each([
+    ['自愈查询持续失败', true],
+    ['查询恢复但模型补全失败', false],
+  ] as const)('%s时更新告警且不写入成功时间', async (_, failedQuery) => {
+    queryFails = failedQuery;
+    if (!failedQuery) {
+      await seedPublishedItem(db, {
+        id: 1, score: 85, titleZh: null, publishedAt: new Date(start - 48 * 3_600_000).toISOString(),
+      });
+    }
+    const health = await runHourlyCheck();
+    expect(queries).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(failedQuery ? 0 : 1);
+    expect(health.tasks?.find(row => row.task === 'selfHeal')).toMatchObject({
+      status: 'partial', updatedAt: new Date(next).toISOString(), lastSuccessAt: null,
+    });
+    expect(health.status).toBe('DEGRADED');
   });
 });
 

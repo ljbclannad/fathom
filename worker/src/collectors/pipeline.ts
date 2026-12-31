@@ -733,7 +733,7 @@ export async function healTopRecentBilingualGaps(
   env: WorkerEnv,
   budget: SubrequestBudget,
   maxHeal = DEFAULT_SELF_HEAL_MAX_ITEMS
-): Promise<BilingualSelfHealResult> {
+): Promise<BilingualSelfHealResult | null> {
   const effectiveMaxHeal = Math.max(
     0,
     Math.min(Math.trunc(Number.isFinite(maxHeal) ? maxHeal : DEFAULT_SELF_HEAL_MAX_ITEMS), 1)
@@ -743,7 +743,8 @@ export async function healTopRecentBilingualGaps(
     effectiveMaxHeal <= 0 ||
     budget.remaining() < SELF_HEAL_MIN_START_BUDGET
   ) {
-    return { checked: 0, healed: 0 };
+    // 跳过时不更新任务状态，查询成功且没有缺项时才返回零计数。
+    return null;
   }
 
   budget.record(1);

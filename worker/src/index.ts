@@ -945,10 +945,12 @@ export default {
         }
         if (allowHeal) {
           try {
-            const { checked, healed } = await healTopRecentBilingualGaps(
+            const result = await healTopRecentBilingualGaps(
               getD1(env), env, budget, DEFAULT_SELF_HEAL_MAX_ITEMS
             );
-            if (checked) states.push({ task: 'selfHeal', status: healed ? 'ok' : 'partial' });
+            if (result !== null) {
+              states.push({ task: 'selfHeal', status: result.healed === result.checked ? 'ok' : 'partial' });
+            }
           } catch {
             states.push({ task: 'selfHeal', status: 'partial' });
           }
