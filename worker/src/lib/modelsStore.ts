@@ -415,8 +415,9 @@ export const DEFAULT_MODELS_CACHE_VERSION = '0';
 
 // 目录写入、关联文章可见性与最近成功刷新共同确定版本，站点地图还依赖内容版本。
 export async function resolveModelsCatalogCacheVersion(
-  db: D1Database
-): Promise<{ models: string; content: number } | null> {
+  db: D1Database,
+  includeContent = false
+): Promise<string | null> {
   const row = await d1First<{ content: number; models: number; id: number | null; run_date: string | null }>(
     db,
     `SELECT v.content, v.models, r.id, r.run_date
@@ -429,7 +430,8 @@ export async function resolveModelsCatalogCacheVersion(
   if (!row) return null;
   const runDate = formatDateOnlyUtc(row.run_date) ?? MODEL_CATALOG_UPDATED_AT;
   const refresh = row.id === null ? DEFAULT_MODELS_CACHE_VERSION : `${runDate}-r${row.id}`;
-  return { models: `${refresh}-m${row.models}`, content: row.content };
+  const version = `${refresh}-m${row.models}`;
+  return includeContent ? `${version}-c${row.content}` : version;
 }
 
 function buildStaticCatalogWithRollingNew(nowMs: number): ModelCatalogItem[] {

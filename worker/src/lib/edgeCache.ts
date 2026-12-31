@@ -25,10 +25,11 @@ export const ITEMS_SEARCH_CACHE_POLICY: EdgeCachePolicy = {
   swr: 1800,
 };
 
+// 任务状态、租约到期和队列变化都可能独立于内容版本，健康检查必须实时回源。
 export const HEALTH_CACHE_POLICY: EdgeCachePolicy = {
-  maxAge: 60,
-  sMaxAge: 1800,
-  swr: 3600,
+  maxAge: 0,
+  sMaxAge: 0,
+  swr: 0,
 };
 
 export const HTML_SHORT_CACHE_POLICY: EdgeCachePolicy = {
@@ -191,6 +192,7 @@ export function buildCanonicalCacheKey(rawUrl: string): Request {
 }
 
 export function formatCacheControl(policy: EdgeCachePolicy): string {
+  if (policy.maxAge === 0 && policy.sMaxAge === 0) return 'no-store';
   return `public, max-age=${policy.maxAge}, s-maxage=${policy.sMaxAge}, stale-while-revalidate=${policy.swr}`;
 }
 
@@ -231,10 +233,9 @@ export async function resolveContentCache(
   const url = new URL(cacheKey.url);
   try {
     if (url.pathname === '/api/models' || url.pathname === '/models' || url.pathname === '/sitemap.xml') {
-      const version = await resolveModelsCatalogCacheVersion(db);
+      const version = await resolveModelsCatalogCacheVersion(db, url.pathname === '/sitemap.xml');
       if (!version) return bypass;
-      url.searchParams.set('__mv', version.models);
-      if (url.pathname === '/sitemap.xml') url.searchParams.set('__cv', String(version.content));
+      url.searchParams.set('__mv', version);
     } else {
       const row = await d1First<{ content: number }>(
         db, 'SELECT content FROM content_cache_version WHERE id = 1'
@@ -348,11 +349,11 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   }
 
   const normalizedPath = normalizePathname(pathname);
-  const baseKey = buildCanonicalCacheKey(c.req.url);
-  const isHealth = normalizedPath === '/api/health';
-  const { edgeCache, cacheKey } = isHealth
-    ? { edgeCache: getDefaultEdgeCache(), cacheKey: baseKey }
-    : await resolveContentCache(getDefaultEdgeCache(), c.env?.DB, baseKey);
+  const { edgeCache, cacheKey } = await resolveContentCache(
+    policy.sMaxAge > 0 ? getDefaultEdgeCache() : null,
+    c.env?.DB,
+    buildCanonicalCacheKey(c.req.url)
+  );
 
   if (edgeCache) {
     try {
@@ -360,7 +361,7 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
       if (cached) {
         const headers = new Headers(cached.headers);
         headers.set('X-Fathom-Cache', 'HIT');
-        if (!isHealth) headers.set('Cache-Control', 'no-store');
+        headers.set('Cache-Control', 'no-store');
         if (!headers.get('Vary')) {
           headers.set('Vary', 'Authorization, Cookie');
         }
@@ -406,16 +407,15 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
     return;
   }
 
-  const cacheControl = formatCacheControl(policy);
-  c.header('Cache-Control', isHealth ? cacheControl : 'no-store');
+  c.header('Cache-Control', 'no-store');
   c.header('Vary', 'Authorization, Cookie');
-  c.header('X-Fathom-Cache', edgeCache || isHealth ? 'MISS' : 'BYPASS');
+  c.header('X-Fathom-Cache', edgeCache ? 'MISS' : 'BYPASS');
 
   if (edgeCache) {
     // Store a clean copy without Set-Cookie or origin-specific CORS headers
     const cloned = c.res.clone();
     const cacheHeaders = new Headers(cloned.headers);
-    cacheHeaders.set('Cache-Control', cacheControl);
+    cacheHeaders.set('Cache-Control', formatCacheControl(policy));
     cacheHeaders.delete('Set-Cookie');
     cacheHeaders.delete('Access-Control-Allow-Origin');
     cacheHeaders.delete('Access-Control-Allow-Credentials');

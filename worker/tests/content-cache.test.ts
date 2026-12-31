@@ -1,7 +1,9 @@
+import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
-import { loadModelCatalog, seedModelCatalogIfEmpty } from '../src/lib/modelsStore';
-import type { WorkerEnv } from '../src/types';
+import { edgeCacheMiddleware } from '../src/lib/edgeCache';
+import { loadModelCatalog, resolveModelsCatalogCacheVersion, seedModelCatalogIfEmpty } from '../src/lib/modelsStore';
+import type { AppEnv, WorkerEnv } from '../src/types';
 import {
   closeAllTestD1, createTestD1, insertRow, TEST_CONTENT_CACHE_SQL, TEST_INIT_SQL, TEST_SEED_SQL,
 } from './helpers/d1Harness';
@@ -107,6 +109,7 @@ describe('模型关联与跨节点缓存', () => {
   it('目录、关联文章及成功刷新各自更新模型版本，未关联的写入和失败刷新保持命中', async () => {
     const { db, adapter } = createTestD1({ seedSources: false });
     await seedModelCatalogIfEmpty(db);
+    const version = await resolveModelsCatalogCacheVersion(db);
     const nodes = [new Map<string, Response>(), new Map<string, Response>()];
     const paths = ['/api/models?q=deepseek', '/models', '/api/models?category=chat', '/sitemap.xml'];
     for (const node of nodes) {
@@ -115,7 +118,9 @@ describe('模型关联与跨节点缓存', () => {
     }
     await insertRow(db, 'items', { id: 7, title: '文章', canonical_url: 'https://local.test/7' });
     await insertRow(db, 'model_catalog_refresh_runs', { run_date: '2026-12-29', status: 'error' });
+    expect(await resolveModelsCatalogCacheVersion(db)).toBe(version);
     expect((await request(db, paths[0])).headers.get('X-Fathom-Cache')).toBe('HIT');
+    expect((await request(db, '/sitemap.xml')).headers.get('X-Fathom-Cache')).toBe('MISS');
     adapter.rawDb.exec("UPDATE model_catalog_entries SET related_item_id = 7 WHERE slug = 'deepseek'");
     for (const node of nodes) {
       useNode(node);
@@ -133,6 +138,7 @@ describe('模型关联与跨节点缓存', () => {
     expect(await (await request(db, paths[0])).json()).toMatchObject({ models: [{ relatedItemId: null }] });
     for (const path of paths) await request(db, path);
     await insertRow(db, 'model_catalog_refresh_runs', { run_date: '2026-12-30', status: 'ok' });
+    expect(await resolveModelsCatalogCacheVersion(db)).toMatch(/^2026-12-30-r\d+-m\d+$/);
     for (const path of paths) {
       expect((await request(db, path)).headers.get('X-Fathom-Cache')).toBe('MISS');
     }
@@ -174,9 +180,15 @@ describe('模型关联与跨节点缓存', () => {
     useNode(nodes[0]);
     expect(await (await request(db, paths[0])).json()).toMatchObject([{ status: 'failed' }]);
     expect(await (await request(db, '/api/items/1')).json()).toMatchObject({ status: 'failed' });
-    await request(db, '/api/sources?pack=ai_agent');
-    adapter.rawDb.exec("UPDATE sources SET last_error = '采集失败' WHERE id = 1");
-    expect(await (await request(db, '/api/sources?pack=ai_agent')).json()).toMatchObject([{ lastError: '采集失败' }]);
+    const sourcePath = '/api/sources?pack=ai_agent';
+    expect(await (await request(db, sourcePath)).json()).toMatchObject([{ lastError: null }]);
+    for (const lastError of ['抓取失败', '抓取超时', null]) {
+      expect((await request(db, sourcePath)).headers.get('X-Fathom-Cache')).toBe('HIT');
+      adapter.rawDb.prepare('UPDATE sources SET last_error = ? WHERE id = 1').run(lastError);
+      const updated = await request(db, sourcePath);
+      expect(updated.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await updated.json()).toMatchObject([{ lastError }]);
+    }
     await insertRow(db, 'item_analyses', { item_id: 1, one_liner: '分析', verdict: 'must_read' });
     expect(await (await request(db, '/api/stats/summary')).json()).toMatchObject({ mustReadUnread: 1 });
     await request(db, '/api/packs');
@@ -186,6 +198,27 @@ describe('模型关联与跨节点缓存', () => {
     expect(await (await request(db, '/api/packs')).json()).toContainEqual(
       expect.objectContaining({ code: 'ai_agent', itemCount: 0 })
     );
+  });
+
+  it('匿名健康检查忽略已缓存的正常响应，实时反映任务失败、恢复和队列变化', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    const url = 'https://local.test/api/health';
+    const cached = Response.json({ status: 'UP', schedule: { queued: 0 } });
+    const node = new Map([[url, cached]]);
+    useNode(node);
+    // 用本地响应模拟任务状态，缓存层不依赖任务表和队列实现。
+    const probe = new Hono<AppEnv>();
+    let result = { status: 'UP', schedule: { queued: 0 } };
+    probe.use('/api/*', edgeCacheMiddleware);
+    probe.get('/api/health', c => c.json(result));
+    for (const [status, queued] of [['UP', 0], ['UP', 1], ['DEGRADED', 1], ['UP', 1], ['UP', 0]] as const) {
+      result = { status, schedule: { queued } };
+      const res = await probe.request(url, {}, { DB: db });
+      expect(await res.json()).toEqual(result);
+      expect(res.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(node.get(url)).toBe(cached);
+    }
   });
 
   it('日报写入后列表和预渲染页面都返回新内容', async () => {

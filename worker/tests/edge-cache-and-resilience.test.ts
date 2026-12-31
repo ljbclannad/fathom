@@ -256,9 +256,9 @@ describe('Edge cache middleware & resilience protections', () => {
     expect(resolveCachePolicy('/sources')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
     expect(resolveCachePolicy('/models')).toEqual({ maxAge: 300, sMaxAge: 3600, swr: 7200 });
 
-    // /api/health default is cacheable; live/db/lite bypass edge cache
+    // 默认健康检查禁止缓存，实时和轻量探测继续走各自的路由响应。
     expect(resolveCachePolicy('/api/health')).toEqual(HEALTH_CACHE_POLICY);
-    expect(HEALTH_CACHE_POLICY).toEqual({ maxAge: 60, sMaxAge: 1800, swr: 3600 });
+    expect(HEALTH_CACHE_POLICY).toEqual({ maxAge: 0, sMaxAge: 0, swr: 0 });
     expect(resolveCachePolicy('/api/health', new URLSearchParams('live=1'))).toBeNull();
     expect(resolveCachePolicy('/api/health', new URLSearchParams('db=1'))).toBeNull();
     expect(resolveCachePolicy('/api/health', new URLSearchParams('lite=1'))).toBeNull();
