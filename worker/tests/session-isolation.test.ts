@@ -163,6 +163,53 @@ describe('前端会话切换', () => {
     vi.resetModules();
   });
 
+  it.each(['https://reader.example.test', 'https://api.example.test'])(
+    '来自 %s 的公开请求仅在会话失效时清理凭据和私有缓存',
+    async (origin) => {
+      const env = createEnv();
+      env.FATHOM_CORS_ALLOWED_ORIGINS = 'https://reader.example.test';
+      const base = 'https://api.example.test';
+      const { token, user } = await adminLogin(env);
+      const storage = new Map([['fathom_auth_token', token]]);
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => storage.get(key) ?? null,
+        removeItem: (key: string) => storage.delete(key),
+      });
+      vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        headers.set('Origin', origin);
+        const res = await app.request(new URL(path, base).href, { headers }, env);
+        expect(res.status).toBe(200);
+        expect(res.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+        if (origin === base) return res;
+
+        // 模拟浏览器对跨域自定义响应头的过滤，避免直接读取 Worker 内部响应。
+        const exposed = res.headers.get('Access-Control-Expose-Headers')?.toLowerCase().split(/,\s*/);
+        const visible = new Headers();
+        for (const name of exposed ?? []) {
+          const value = res.headers.get(name);
+          if (value !== null) visible.set(name, value);
+        }
+        return new Response(res.body, { headers: visible });
+      });
+
+      const path = '../../frontend/src/lib/api.ts';
+      const { api, sessionSignal } = await import(path);
+      const cache = new Map([['library', '私有笔记']]);
+      sessionSignal.addEventListener('abort', () => cache.clear());
+      const download = await fetch('/api/library/export', { headers: { Authorization: 'Bearer ' + token } });
+      expect(download.headers.get('Content-Disposition')).toContain('attachment; filename=');
+      await expect(api.listLibrary({})).resolves.toEqual([]);
+      expect(cache.size).toBe(1);
+      expect(storage.get('fathom_auth_token')).toBe(token);
+
+      await env.DB!.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
+      await expect(api.listLibrary({})).rejects.toMatchObject({ name: 'AbortError' });
+      expect(storage.has('fathom_auth_token')).toBe(false);
+      expect(cache.size).toBe(0);
+    }
+  );
+
   it.each(['退出', '同页换号', '跨标签换号', '身份失效', '公开接口提示失效'])('%s 后拒绝旧响应和旧页面排队的写入', async (mode) => {
     const storage = new Map([['fathom_auth_token', 'first']]);
     vi.stubGlobal('localStorage', {

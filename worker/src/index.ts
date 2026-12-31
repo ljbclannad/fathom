@@ -211,7 +211,7 @@ app.use(
     },
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Authorization', 'Content-Type'],
-    exposeHeaders: ['Content-Disposition'],
+    exposeHeaders: ['Content-Disposition', 'X-Session-Invalid'],
     credentials: true,
     maxAge: 86400,
   })
