@@ -19,7 +19,7 @@ import {
   loadModelCatalog,
   queryModelsCatalogUpdatedAt,
 } from './lib/modelsStore';
-import { getD1 } from './dbD1';
+import { d1Batch, getD1, nowIso } from './dbD1';
 import {
   buildAssetVersionedCacheKey,
   edgeCacheMiddleware,
@@ -77,7 +77,7 @@ import {
 } from './routes/pipelineRoutes';
 import { statsRoutes } from './routes/stats';
 import { webhookRoutes } from './routes/webhooks';
-import type { AppEnv, WorkerEnv } from './types';
+import type { AppEnv, TaskStatus, WorkerEnv } from './types';
 
 function statusCodeToError(status: number): string {
   switch (status) {
@@ -881,88 +881,124 @@ export default {
     ctx: ExecutionContext
   ): Promise<void> {
     const scheduledTime = controller?.scheduledTime ?? Date.now();
-    if (controller?.cron === DAILY_MODELS_REFRESH_CRON) {
-      ctx.waitUntil(
-        (async () => {
-          try {
-            const summary = await runDailyModelsRefresh(env, {
-              nowMs: scheduledTime,
-              trigger: 'cron',
-              llmTimeoutMs: CRON_LLM_TIMEOUT_MS,
-            });
-            if (summary.status === 'ok') {
-              const publicBaseUrl = resolvePublicBaseUrl(env, DEFAULT_PUBLIC_BASE_URL);
-              await purgeModelsEdgeCache({
-                assets: env.ASSETS,
-                origins: [publicBaseUrl],
-              });
-            }
-          } catch (err) {
-            console.warn('[fathom-worker] Scheduled daily models refresh failed:', err);
-          }
-        })()
-      );
-      return;
-    }
-
-    const batchSize = resolveCronBatchSize(env);
-    const maxNewItems = resolveCronMaxNewItems(env);
-    ctx.waitUntil(
-      (async () => {
-        let initialSubrequests = 0;
-        // Check/generate daily digest first (1 SQL query when already present; ~5 subrequests once/day)
-        // so heavy source batches never starve daily digest generation under Worker subrequest budgets.
+    // 失败直接反馈给调度器。只允许流水线按额度和退避重试，避免整轮重复消耗。
+    controller.noRetry?.();
+    ctx.waitUntil((async () => {
+      const states: {
+        task: TaskStatus['task'];
+        status: 'ok' | 'partial' | 'error';
+        failures?: number;
+      }[] = [];
+      if (controller.cron === DAILY_MODELS_REFRESH_CRON) {
         try {
-          const digestRes = await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
-          initialSubrequests += digestRes.generated
-            ? 5
-            : digestRes.reason === 'already_exists'
-              ? 1
-              : 2;
-        } catch (err) {
-          initialSubrequests += 2;
-          console.warn('[fathom-worker] Scheduled daily digest failed (best-effort):', err);
+          const summary = await runDailyModelsRefresh(env, {
+            nowMs: scheduledTime,
+            trigger: 'cron',
+            llmTimeoutMs: CRON_LLM_TIMEOUT_MS,
+          });
+          if (summary.status === 'ok') {
+            await purgeModelsEdgeCache({
+              assets: env.ASSETS,
+              origins: [resolvePublicBaseUrl(env, DEFAULT_PUBLIC_BASE_URL)],
+            });
+          }
+          states.push({
+            task: 'models',
+            status: summary.status === 'skipped' ? 'error' : summary.status,
+            failures: summary.errors.length,
+          });
+        } catch {
+          states.push({ task: 'models', status: 'error' });
         }
+      } else {
+        const cleanupDue = shouldRunScheduledCleanup(scheduledTime);
+        // 为最终状态批处理和当天的清理保留额度。
+        let initialSubrequests = cleanupDue ? 2 : 1;
+        try {
+          const digest = await ensureDailyDigest(env, { nowMs: scheduledTime, push: false });
+          initialSubrequests += digest.generated ? 5 : digest.reason === 'already_exists' ? 1 : 2;
+          states.push({ task: 'digest', status: 'ok' });
+        } catch {
+          initialSubrequests += 5;
+          states.push({ task: 'digest', status: 'error' });
+        }
+
+        const maxNewItems = resolveCronMaxNewItems(env);
         const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, initialSubrequests);
         let newPublicItemIds: number[] = [];
+        let allowHeal = false;
         try {
-          const fetchSummary = await runFetchCycle(env, {
-            batchSize,
+          const summary = await runFetchCycle(env, {
+            scheduledTime,
+            batchSize: resolveCronBatchSize(env),
             maxNewItems,
             subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
             initialSubrequests,
             budget,
           });
-          newPublicItemIds = fetchSummary.newPublicItemIds ?? [];
-        } catch (err) {
-          console.warn('[fathom-worker] Scheduled fetch cycle failed:', err);
+          newPublicItemIds = summary.newPublicItemIds ?? [];
+          allowHeal = !summary.alreadyRunning && !summary.errors.length &&
+            summary.itemsDiscovered + (summary.retries ?? 0) < maxNewItems;
+          states.push({
+            task: 'hourly',
+            status: summary.status ?? (summary.alreadyRunning || summary.errors.length ? 'partial' : 'ok'),
+            failures: summary.errors.length,
+          });
+        } catch {
+          states.push({ task: 'hourly', status: 'error' });
         }
-        if (newPublicItemIds.length > 0) {
+
+        if (newPublicItemIds.length && budget.trySpend()) {
           try {
-            budget.record(1);
-            await submitIndexNowForItems(env, newPublicItemIds);
-          } catch (err) {
-            console.warn('[fathom-worker] Scheduled IndexNow push failed (best-effort):', err);
+            const result = await submitIndexNowForItems(env, newPublicItemIds);
+            if (!result.skippedReason) {
+              states.push({ task: 'indexNow', status: result.submitted ? 'ok' : 'partial' });
+            }
+          } catch {
+            states.push({ task: 'indexNow', status: 'partial' });
           }
         }
-        try {
-          await healTopRecentBilingualGaps(
-            getD1(env),
-            env,
-            budget,
-            DEFAULT_SELF_HEAL_MAX_ITEMS
-          );
-        } catch (err) {
-          console.warn('[fathom-worker] Scheduled bilingual self-heal failed (best-effort):', err);
+        if (allowHeal) {
+          try {
+            const result = await healTopRecentBilingualGaps(
+              getD1(env), env, budget, DEFAULT_SELF_HEAL_MAX_ITEMS
+            );
+            if (result !== null) {
+              states.push({ task: 'selfHeal', status: result.healed === result.checked ? 'ok' : 'partial' });
+            }
+          } catch {
+            states.push({ task: 'selfHeal', status: 'partial' });
+          }
         }
-        if (shouldRunScheduledCleanup(scheduledTime)) {
+        if (cleanupDue) {
           try {
             await cleanupOldSkipNoise(env);
-          } catch (err) {
-            console.warn('[fathom-worker] Scheduled noise cleanup failed (best-effort):', err);
+            states.push({ task: 'cleanup', status: 'ok' });
+          } catch {
+            states.push({ task: 'cleanup', status: 'error' });
           }
         }
-      })()
-    );
+      }
+
+      const updatedAt = nowIso();
+      const alerts = states.filter(state => state.status !== 'ok');
+      if (alerts.length) console.warn('[fathom-worker] 定时任务告警', alerts);
+      try {
+        await d1Batch(getD1(env), states.map(({ task, status, failures }) => ({
+          sql: `INSERT INTO task_status (task, status, updated_at, last_success_at, failures)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(task) DO UPDATE SET status = excluded.status,
+                  updated_at = excluded.updated_at, failures = excluded.failures,
+                  last_success_at = COALESCE(excluded.last_success_at, task_status.last_success_at)`,
+          params: [task, status, updatedAt, status === 'ok' ? updatedAt : null,
+            failures ?? (status === 'ok' ? 0 : 1)],
+        })));
+      } catch {
+        throw new Error('定时任务状态写入失败');
+      }
+      if (alerts.some(state => state.status === 'error')) {
+        throw new Error('定时任务失败，请检查信源管理页');
+      }
+    })());
   },
 };

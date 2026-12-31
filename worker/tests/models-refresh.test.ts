@@ -753,14 +753,15 @@ describe('Daily /models automated refresh & Neon persistence', () => {
       expect(summary.status).toBe('error');
       expect(summary.insertedCount).toBe(1);
       expect(summary.updatedAt).toBe(MODEL_CATALOG_UPDATED_AT);
-      expect(summary.errors.some((e) => e.includes('upsert claude-4-5-sonnet failed'))).toBe(true);
+      expect(summary.errors).toContain('模型 claude-4-5-sonnet 写入失败');
       const runs = await d1All<Record<string, unknown>>(
         db,
         'SELECT * FROM model_catalog_refresh_runs ORDER BY id ASC'
       );
       expect(runs).toHaveLength(1);
       expect(runs[0].status).toBe('error');
-      expect(String(runs[0].error_message)).toContain('simulated write failure');
+      expect(runs[0].error_message).toBe('模型 claude-4-5-sonnet 写入失败');
+      expect(JSON.stringify(summary)).not.toContain('simulated write failure');
     });
   });
 

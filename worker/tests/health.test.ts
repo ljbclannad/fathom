@@ -97,7 +97,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
     });
     expect(typeof body1.timestamp).toBe('string');
     expect(Number.isNaN(Date.parse(body1.timestamp))).toBe(false);
-    expect(counting.getCount()).toBe(2); // SELECT 1 + schema count
+    expect(counting.getCount()).toBe(2); // 业务表计数与任务状态
     expect(mockCache.put).toHaveBeenCalledTimes(1);
 
     const res2 = await app.fetch(new Request(url), env);
@@ -134,7 +134,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
       schemaVersion: null,
       llmMode: 'deepseek-chat',
       storageBackend: 'cloudflare-workers-d1',
-      pipelineRunning: false,
+      pipelineRunning: null,
       virtualThread: false,
     });
 
@@ -245,7 +245,7 @@ describe('GET /api/health caching, live bypass, lite zero-SQL mode, and DEGRADED
       schemaVersion: null,
       llmMode: 'heuristic-fallback',
       storageBackend: 'cloudflare-workers-d1',
-      pipelineRunning: false,
+      pipelineRunning: null,
       virtualThread: false,
     });
     expect(typeof body.timestamp).toBe('string');

@@ -172,6 +172,8 @@ export interface PackSummary {
 }
 
 export interface FetchRunSummary {
+  status?: 'ok' | 'partial' | 'error';
+  retries?: number;
   triggered: boolean;
   alreadyRunning: boolean;
   sourcesProcessed: number;
@@ -205,13 +207,23 @@ export interface AuthStatus {
   expiresAt: string | null;
 }
 
+export interface TaskStatus {
+  task: 'fetch' | 'hourly' | 'models' | 'digest' | 'cleanup' | 'indexNow' | 'selfHeal';
+  status: 'running' | 'ok' | 'partial' | 'error' | 'stale';
+  updatedAt: string;
+  lastSuccessAt: string | null;
+  failures: number;
+}
+
 export interface HealthStatus {
   status: string;
   database: string;
   schemaVersion?: string | null;
   llmMode: string;
   storageBackend: string;
-  pipelineRunning: boolean;
+  pipelineRunning: boolean | null;
+  tasks?: TaskStatus[];
+  schedule?: { batchSize: number; maxNewItems: number; queued: number };
   virtualThread: boolean;
   timestamp: string;
 }
@@ -365,7 +377,7 @@ export type ModelCatalogSource = 'curated' | 'auto_item' | 'auto_openrouter' | '
 
 export interface ModelsRefreshRunSummary {
   runDate: string;
-  status: 'ok' | 'skipped' | 'error';
+  status: 'ok' | 'partial' | 'skipped' | 'error';
   seededCount: number;
   discoveredItemCandidates: number;
   discoveredOpenRouterCandidates: number;

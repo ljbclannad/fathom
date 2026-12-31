@@ -1,5 +1,6 @@
 import {
   chunkArray,
+  type D1Statement,
   d1All,
   d1Batch,
   d1First,
@@ -49,6 +50,10 @@ import { collectWebIndex } from './webIndex';
 type DbRow = Record<string, unknown>;
 
 const SOURCE_CONCURRENCY = 3;
+const FETCH_LEASE_MS = 15 * 60_000;
+const RETRY_DELAY_MS = 60 * 60_000;
+const RETRY_WINDOW_MS = 24 * RETRY_DELAY_MS;
+const MAX_ANALYSIS_RETRIES = 2;
 const REANALYZE_BATCH_CONCURRENCY = 2;
 
 export const DEFAULT_CRON_BATCH_SIZE = 10;
@@ -76,6 +81,7 @@ export const MAX_CLEANUP_OLDER_THAN_DAYS = 365;
 export const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 export interface RunFetchCycleOptions {
+  scheduledTime?: number;
   sourceId?: number;
   batchSize?: number;
   maxNewItems?: number;
@@ -170,7 +176,8 @@ export function mapSourceRow(row: DbRow): SourceItem {
     fetchIntervalMin: Number(row.fetch_interval_min ?? 60),
     enabled: fromBoolInt(row.enabled),
     lastFetchedAt: toIsoOrNull(row.last_fetched_at),
-    lastError: row.last_error == null ? null : String(row.last_error),
+    lastError: !row.last_error ? null : /^抓取(超时|失败(（HTTP \d{3}）)?)$/.test(String(row.last_error))
+      ? String(row.last_error) : '抓取失败',
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -225,17 +232,18 @@ async function runCollectorForSource(
     case 'anthropic_engineering':
       return collectWebIndex(source);
     default:
-      return [];
+      throw new Error('不支持的信源类型');
   }
 }
 
 async function analyzeAndPersist(
   env: WorkerEnv,
   itemRow: DbRow,
-  dbOverride?: D1Database
+  dbOverride?: D1Database,
+  budget?: SubrequestBudget
 ): Promise<VerificationResult | null> {
   try {
-    return await analyzeAndPersistOrThrow(env, itemRow, dbOverride);
+    return await analyzeAndPersistOrThrow(env, itemRow, dbOverride, budget);
   } catch {
     return null;
   }
@@ -345,7 +353,8 @@ async function persistVerificationResult(
 async function analyzeAndPersistOrThrow(
   env: WorkerEnv,
   itemRow: DbRow,
-  dbOverride?: D1Database
+  dbOverride?: D1Database,
+  budget?: SubrequestBudget
 ): Promise<VerificationResult> {
   const db = dbOverride ?? getD1(env);
   const { itemId, verifiable, securityReport } = buildVerifiableAndSecurity(itemRow);
@@ -355,7 +364,9 @@ async function analyzeAndPersistOrThrow(
     await persistVerificationResult(db, itemId, result);
     return result;
   } catch (err) {
-    await d1Run(db, `UPDATE items SET status = 'failed' WHERE id = ?`, [itemId]).catch(() => {});
+    if (!budget || budget.trySpend()) {
+      await d1Run(db, `UPDATE items SET status = 'failed' WHERE id = ?`, [itemId]).catch(() => {});
+    }
     throw err;
   }
 }
@@ -369,9 +380,8 @@ async function insertSignalRow(
   rawContent: string,
   metadata: Record<string, unknown>
 ): Promise<DbRow | null> {
-  const inserted = await d1All<DbRow>(
-    db,
-    `INSERT INTO items (
+  const [inserted] = await d1Batch<DbRow>(db, [{
+    sql: `INSERT INTO items (
       source_id,
       canonical_url,
       content_type,
@@ -387,7 +397,7 @@ async function insertSignalRow(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (canonical_url) DO NOTHING
     RETURNING *`,
-    [
+    params: [
       source ? source.id : null,
       signal.canonicalUrl,
       contentType,
@@ -400,10 +410,13 @@ async function insertSignalRow(
       'pending',
       toIso(signal.publishedAt),
       nowIso(),
-    ]
-  );
+    ],
+  }, {
+    sql: 'DELETE FROM fetch_candidates WHERE canonical_url = ?',
+    params: [signal.canonicalUrl],
+  }]);
 
-  return inserted[0] ?? null;
+  return inserted.results[0] ?? null;
 }
 
 async function enrichAndInsertSignal(
@@ -462,261 +475,251 @@ export async function runFetchCycle(
       ? Math.trunc(options.maxNewPerSource)
       : DEFAULT_MAX_NEW_PER_SOURCE;
 
-  let sourceRows: DbRow[];
-  budget.record(1);
-
-  if (options?.sourceId != null) {
-    sourceRows = await d1All<DbRow>(
-      db,
-      `SELECT * FROM sources WHERE id = ? LIMIT 1`,
-      [options.sourceId]
-    );
-    if (sourceRows.length === 0) {
-      throw new Error(`Source not found: ${options.sourceId}`);
-    }
-  } else {
-    const limit = resolveCronBatchSize(env, options?.batchSize);
-    sourceRows = await d1All<DbRow>(
-      db,
-      `SELECT * FROM sources
-       WHERE enabled = 1
-       ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
-       LIMIT ?`,
-      [limit]
-    );
+  const newPublicItemIds: number[] = [];
+  const summary: FetchRunSummary = {
+    triggered: false,
+    alreadyRunning: false,
+    sourcesProcessed: 0,
+    itemsDiscovered: 0,
+    itemsAnalyzed: 0,
+    retries: 0,
+    newPublicItemIds,
+    errors: [],
+  };
+  // 预留互斥租约、选源、候选与状态批处理、释放租约各一次。未领到额度不推进任何游标。
+  if (!budget.trySpend(4)) {
+    return { ...summary, status: 'error', errors: ['抓取预算不足'] };
   }
+  const startedAt = nowIso();
+  const leaseUntil = new Date(Date.now() + FETCH_LEASE_MS).toISOString();
+  const lock = await d1First(db,
+    `INSERT INTO task_status (task, status, updated_at, lease_until)
+     VALUES ('fetch', 'running', ?, ?)
+     ON CONFLICT(task) DO UPDATE SET status = 'running',
+       updated_at = excluded.updated_at, lease_until = excluded.lease_until
+     WHERE lease_until IS NULL OR lease_until <= excluded.updated_at
+     RETURNING task`, [startedAt, leaseUntil]);
+  if (!lock) return { ...summary, alreadyRunning: true };
 
-  const sources = sourceRows.map(mapSourceRow);
-  if (sources.length === 0) {
-    return {
-      triggered: true,
-      alreadyRunning: false,
-      sourcesProcessed: 0,
-      itemsDiscovered: 0,
-      itemsAnalyzed: 0,
-      newPublicItemIds: [],
-      errors: [],
-    };
-  }
+  summary.triggered = true;
+  summary.status = 'error';
+  try {
+    const now = options?.scheduledTime ?? Date.now();
+    const attemptedAt = new Date(now).toISOString();
+    const sourceId = options?.sourceId ?? null;
+    const limit = Math.min(resolveCronBatchSize(env, options?.batchSize), budget.remaining());
+    // 有待处理候选的源先消化这一轮，再请求下一轮，避免积压无限增长。
+    const sourceRows = await d1All<DbRow>(db, sourceId === null
+      ? `SELECT s.* FROM sources s LEFT JOIN source_attempts a ON a.source_id = s.id
+         WHERE s.enabled = 1
+           AND (COALESCE(a.attempted_at, s.last_fetched_at) IS NULL OR
+                unixepoch(?) >= unixepoch(COALESCE(a.attempted_at, s.last_fetched_at)) + 60 * s.fetch_interval_min)
+           AND NOT EXISTS (SELECT 1 FROM fetch_candidates q WHERE q.source_id = s.id)
+         ORDER BY COALESCE(a.attempted_at, s.last_fetched_at) ASC NULLS FIRST, s.id
+         LIMIT ?`
+      : 'SELECT * FROM sources WHERE id = ?',
+      sourceId === null ? [attemptedAt, limit] : [sourceId]);
+    if (sourceId !== null && !sourceRows.length) throw new Error(`Source not found: ${sourceId}`);
 
-  // Advance rotation pointer UP FRONT in ONE single SQL query before any external fetches.
-  // Guarantees zero starvation even if Cloudflare kills an invocation mid-source.
-  const selectedSourceIds = sources.map((s) => s.id);
-  budget.record(1);
-  const rotationTimestamp = nowIso();
-  await d1Batch(
-    db,
-    chunkArray(selectedSourceIds, 80).map((ids) => ({
-      sql: `UPDATE sources SET last_fetched_at = ?, updated_at = ? WHERE id IN (${sqlPlaceholders(ids.length)})`,
-      params: [rotationTimestamp, rotationTimestamp, ...ids],
-    }))
-  );
-
-  const collectedSources: Array<{ source: SourceItem; signals: CollectedSignal[] }> = [];
-  const failedSources: Array<{ source: SourceItem; reason: string }> = [];
-  const errors: string[] = [];
-
-  // Phase 1: Collect raw candidate signals (1 external fetch per source; no pre-dedup enrichment).
-  for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
-    const slice = sources.slice(i, i + SOURCE_CONCURRENCY);
-    await Promise.all(
-      slice.map(async (source) => {
-        if (!budget.trySpend(1)) {
-          return;
-        }
+    const sources = sourceRows.map(mapSourceRow);
+    const attempts: { id: number; error: string | null }[] = [];
+    const statements: D1Statement[] = [];
+    for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
+      const results = await Promise.all(sources.slice(i, i + SOURCE_CONCURRENCY).map(async source => {
+        if (!budget.trySpend()) return;
         try {
           const signals = await runCollectorForSource(source, env);
-          collectedSources.push({ source, signals });
+          return { source, signals, error: null };
         } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err);
-          errors.push(`${source.name}: ${reason}`);
-          failedSources.push({ source, reason });
+          const status = err instanceof Error && err.message.match(/\bHTTP \d{3}\b/)?.[0];
+          const error = err instanceof Error && err.name === 'TimeoutError'
+            ? '抓取超时' : status ? `抓取失败（${status}）` : '抓取失败';
+          return { source, signals: [], error };
         }
-      })
+      }));
+      for (const result of results) {
+        if (!result) continue;
+        const { source, signals, error } = result;
+        attempts.push({ id: source.id, error });
+        if (error) summary.errors.push(`${source.name}：${error}`);
+        // 同一事务持久化整轮候选和成功时间。只保留未入库网址，避免重复富化。
+        for (const chunk of chunkArray(signals, 10)) {
+          statements.push({
+            sql: `INSERT OR IGNORE INTO fetch_candidates (source_id, canonical_url, signal_json)
+                  SELECT ?, value ->> '$.canonicalUrl', value FROM json_each(?)
+                  WHERE (value ->> '$.canonicalUrl') <> ''
+                    AND NOT EXISTS (SELECT 1 FROM items WHERE canonical_url = (value ->> '$.canonicalUrl'))`,
+            params: [source.id, toJsonText(chunk)],
+          });
+        }
+      }
+    }
+    summary.sourcesProcessed = attempts.length;
+    const fetchFailures = summary.errors.length;
+    const llmEnabled = Boolean(env.FATHOM_LLM_API_KEY?.trim());
+    const minSubrequestsForItem = llmEnabled ? MIN_SUBREQUESTS_FOR_NEW_ITEM : 2;
+    const capacity = Math.min(maxNewItems, Math.floor(budget.remaining() / minSubrequestsForItem));
+    const sourceFilter = sourceId === null ? 's.enabled = 1' : 's.id = ?';
+    const sourceParams = sourceId === null ? [] : [sourceId];
+    const attemptJson = toJsonText(attempts);
+    statements.push(
+      {
+        sql: `INSERT OR REPLACE INTO source_attempts (source_id, attempted_at)
+              SELECT value ->> '$.id', ? FROM json_each(?)`,
+        params: [attemptedAt, attemptJson],
+      },
+      {
+        sql: `UPDATE sources SET last_error = a.value ->> '$.error', updated_at = ?,
+                last_fetched_at = CASE WHEN (a.value ->> '$.error') IS NULL THEN ? ELSE last_fetched_at END
+              FROM json_each(?) a WHERE sources.id = (a.value ->> '$.id')`,
+        params: [startedAt, startedAt, attemptJson],
+      },
+      {
+        // 仅恢复最近一天内未产出分析的信源条目。首次至少等待一小时，重试后再等两小时。
+        sql: `SELECT i.* FROM items i JOIN sources s ON s.id = i.source_id
+              LEFT JOIN analysis_retries r ON r.item_id = i.id
+              WHERE ${sourceFilter} AND i.status IN ('pending', 'failed')
+                AND i.fetched_at >= ? AND i.fetched_at <= ?
+                AND (r.item_id IS NULL OR (r.attempts < ? AND r.next_retry_at <= ?))
+                AND NOT EXISTS (SELECT 1 FROM item_analyses WHERE item_id = i.id)
+              ORDER BY COALESCE(r.next_retry_at, i.fetched_at), i.id LIMIT ?`,
+        params: [...sourceParams, new Date(now - RETRY_WINDOW_MS).toISOString(),
+          new Date(now - RETRY_DELAY_MS).toISOString(), MAX_ANALYSIS_RETRIES, attemptedAt,
+          capacity > 0 && maxNewPerSource > 0 ? 1 : 0],
+      },
+      {
+        // 每一轮每源各取一条。用最近一次实际入库的条目编号确定下轮起点，不依赖网络返回顺序。
+        sql: `WITH ranked AS (
+                SELECT q.id, q.source_id,
+                  ROW_NUMBER() OVER (PARTITION BY q.source_id ORDER BY q.id) AS position
+                FROM fetch_candidates q JOIN sources s ON s.id = q.source_id WHERE ${sourceFilter}
+              )
+              SELECT s.*, q.signal_json FROM ranked r
+              JOIN fetch_candidates q ON q.id = r.id JOIN sources s ON s.id = r.source_id
+              WHERE r.position <= ?
+              ORDER BY r.position, (SELECT MAX(i.id) FROM items i WHERE i.source_id = s.id), s.id
+              LIMIT ?`,
+        params: [...sourceParams, maxNewPerSource, capacity],
+      }
     );
-  }
+    const results = await d1Batch<DbRow>(db, statements);
+    const [retry] = results[results.length - 2].results;
+    const candidates = results[results.length - 1].results;
+    let attempted = 0;
+    const planned = Math.min(capacity, candidates.length + (retry ? 1 : 0));
+    let retriedSourceCount = 0;
 
-  // Phase 1b: Persist source health immediately so succeeded sources always clear last_error = NULL
-  // (even when 0 new items are found or subrequest budget caps new-item analysis).
-  if (collectedSources.length > 0) {
-    budget.record(1);
-    const successTimestamp = nowIso();
-    const collectedIds = collectedSources.map((entry) => entry.source.id);
-    await d1Batch(
-      db,
-      chunkArray(collectedIds, 80).map((ids) => ({
-        sql: `UPDATE sources SET last_fetched_at = ?, last_error = NULL, updated_at = ? WHERE id IN (${sqlPlaceholders(ids.length)})`,
-        params: [successTimestamp, successTimestamp, ...ids],
-      }))
-    ).catch(() => {});
-  }
-  for (const failed of failedSources) {
-    budget.record(1);
-    const failedTimestamp = nowIso();
-    await d1Run(
-      db,
-      `UPDATE sources
-       SET last_fetched_at = ?, last_error = ?, updated_at = ?
-       WHERE id = ?`,
-      [failedTimestamp, truncateText(failed.reason, 500), failedTimestamp, failed.source.id]
-    ).catch(() => {});
-  }
-
-  // Phase 2: ONE single batch SQL deduplication query across all collected candidate URLs.
-  const uniqueCandidateUrls = Array.from(
-    new Set(
-      collectedSources.flatMap((entry) =>
-        entry.signals.map((sig) => sig.canonicalUrl).filter((u) => Boolean(u))
-      )
-    )
-  );
-
-  const existingUrlSet = new Set<string>();
-  const llmEnabled = Boolean(env.FATHOM_LLM_API_KEY?.trim());
-  const minSubrequestsForItem = llmEnabled ? MIN_SUBREQUESTS_FOR_NEW_ITEM : 2;
-
-  if (
-    uniqueCandidateUrls.length > 0 &&
-    maxNewItems > 0 &&
-    maxNewPerSource > 0 &&
-    budget.canSpend(1)
-  ) {
-    budget.record(1);
-    for (const chunk of chunkArray(uniqueCandidateUrls, 80)) {
-      const existingRows = await d1All<DbRow>(
-        db,
-        `SELECT canonical_url FROM items WHERE canonical_url IN (${sqlPlaceholders(chunk.length)})`,
-        chunk
-      );
-      for (const row of existingRows) {
-        const url = typeof row.canonical_url === 'string' ? row.canonical_url : '';
-        if (url) existingUrlSet.add(url);
-      }
-    }
-  }
-
-  // Phase 3: Enrich, insert, and analyze ONLY genuinely NEW candidates within caps & subrequest budget.
-  let itemsDiscovered = 0;
-  let itemsAnalyzed = 0;
-  let totalNewProcessed = 0;
-  const newPublicItemIds: number[] = [];
-  const seenInRun = new Set<string>();
-
-  for (const { source, signals } of collectedSources) {
-    if (totalNewProcessed >= maxNewItems) break;
-    if (!budget.canSpend(minSubrequestsForItem)) break;
-
-    let newForSource = 0;
-    for (const rawSignal of signals) {
-      if (newForSource >= maxNewPerSource || totalNewProcessed >= maxNewItems) break;
-      if (!budget.canSpend(minSubrequestsForItem)) break;
-
-      const canonicalUrl = rawSignal.canonicalUrl;
-      if (!canonicalUrl || existingUrlSet.has(canonicalUrl) || seenInRun.has(canonicalUrl)) {
-        continue;
-      }
-      seenInRun.add(canonicalUrl);
-
-      let signal = rawSignal;
-      const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
-      metadata.pack_code = source.packCode;
-
-      let rawContent = signal.rawContent ?? '';
-      let rawSummary = signal.rawSummary ?? '';
-      let contentType = signal.contentType || 'article';
-
-      // Selective enrichment ONLY for genuinely NEW items, leaving headroom for INSERT + LLM + analysis write.
-      const enrichmentFetchRoom = Math.max(0, budget.remaining() - minSubrequestsForItem);
-      const repoRef = extractRepoRef(canonicalUrl);
-      const isReleaseUrl = canonicalUrl.includes('/releases/tag/');
-
-      if (repoRef && !isReleaseUrl && !('detected_files' in metadata) && enrichmentFetchRoom > 0) {
-        const hasRepoMetadata =
-          source.sourceType.toLowerCase() === 'github_search' &&
-          typeof metadata.stars === 'number';
-        const topics = Array.isArray(metadata.topics)
-          ? metadata.topics.filter((t): t is string => typeof t === 'string')
-          : [];
-        const enriched = await enrichGitHubRepoLean(repoRef.canonicalRepoUrl, env, {
-          description: rawSummary || rawContent,
-          contentType,
-          packCode: source.packCode,
-          topics,
-          hasRepoMetadata,
-          maxFetches: Math.min(2, enrichmentFetchRoom),
-          canFetch: () => budget.remaining() > minSubrequestsForItem,
-          onFetch: () => budget.record(1),
-        });
-        if (enriched) {
-          Object.assign(metadata, enriched.metadata);
-          if (rawContent.length < 220 && enriched.readme) {
-            rawContent = enriched.readme;
-          }
-          if (!rawSummary && enriched.description) {
-            rawSummary = enriched.description;
-          }
-          if (enriched.skillMdContent && contentType.toLowerCase() === 'repo') {
-            contentType = 'skill';
-          }
+    for (const row of retry ? [retry, ...candidates] : candidates) {
+      if (attempted >= maxNewItems || !budget.canSpend(minSubrequestsForItem)) break;
+      let item: DbRow;
+      if (row === retry) {
+        // 先记次数再调模型，即使在写分析前被中断也不会无限重算。
+        budget.record();
+        await d1Run(db,
+          `INSERT INTO analysis_retries (item_id, attempts, next_retry_at) VALUES (?, 1, ?)
+           ON CONFLICT(item_id) DO UPDATE SET attempts = attempts + 1, next_retry_at = excluded.next_retry_at`,
+          [row.id, new Date(now + 2 * RETRY_DELAY_MS).toISOString()]);
+        summary.retries = 1;
+        item = row;
+      } else {
+        const source = mapSourceRow(row);
+        if (retry && source.id === Number(retry.source_id)) {
+          retriedSourceCount++;
+          if (retriedSourceCount >= maxNewPerSource) continue;
         }
-      } else if (
-        source.sourceType.toLowerCase() === 'rss' &&
-        rawContent.length < SHORT_CONTENT_THRESHOLD &&
-        enrichmentFetchRoom >= 1 &&
-        budget.trySpend(1)
-      ) {
-        const [enrichedRss] = await enrichShortSignals([signal]);
-        if (enrichedRss) {
-          signal = enrichedRss;
-          rawContent = enrichedRss.rawContent ?? rawContent;
-          rawSummary = enrichedRss.rawSummary ?? rawSummary;
-          Object.assign(metadata, enrichedRss.metadata ?? {});
-        }
-      }
+        let signal = JSON.parse(String(row.signal_json)) as CollectedSignal;
+        const canonicalUrl = signal.canonicalUrl;
+        const metadata: Record<string, unknown> = { ...(signal.metadata ?? {}) };
+        metadata.pack_code = source.packCode;
 
-      budget.record(1);
-      const inserted = await insertSignalRow(
-        db,
-        signal,
-        source,
-        contentType,
-        rawSummary,
-        rawContent,
-        metadata
-      );
-      if (!inserted) {
-        continue;
-      }
+        let rawContent = signal.rawContent ?? '';
+        let rawSummary = signal.rawSummary ?? '';
+        let contentType = signal.contentType || 'article';
 
-      itemsDiscovered++;
-      newForSource++;
-      totalNewProcessed++;
+        // 仅在插入、分析、写回之外还有额度时才补全文本。
+        const reserved = (planned - attempted) * minSubrequestsForItem;
+        const enrichmentFetchRoom = budget.remaining() - reserved;
+        const repoRef = extractRepoRef(canonicalUrl);
+        const isReleaseUrl = canonicalUrl.includes('/releases/tag/');
 
-      budget.record(llmEnabled ? 2 : 1);
-      const analysis = await analyzeAndPersist(env, inserted, db);
-      if (analysis) {
-        itemsAnalyzed++;
-        const insertedId = Number(inserted.id);
-        if (
-          Number.isSafeInteger(insertedId) &&
-          insertedId > 0 &&
-          isPubliclyIndexableItem(analysis)
+        if (repoRef && !isReleaseUrl && !('detected_files' in metadata) && enrichmentFetchRoom > 0) {
+          const hasRepoMetadata =
+            source.sourceType.toLowerCase() === 'github_search' &&
+            typeof metadata.stars === 'number';
+          const topics = Array.isArray(metadata.topics)
+            ? metadata.topics.filter((t): t is string => typeof t === 'string')
+            : [];
+          const enriched = await enrichGitHubRepoLean(repoRef.canonicalRepoUrl, env, {
+            description: rawSummary || rawContent,
+            contentType,
+            packCode: source.packCode,
+            topics,
+            hasRepoMetadata,
+            maxFetches: Math.min(2, enrichmentFetchRoom),
+            canFetch: () => budget.remaining() > reserved,
+            onFetch: () => budget.record(1),
+          });
+          if (enriched) {
+            Object.assign(metadata, enriched.metadata);
+            if (rawContent.length < 220 && enriched.readme) {
+              rawContent = enriched.readme;
+            }
+            if (!rawSummary && enriched.description) {
+              rawSummary = enriched.description;
+            }
+            if (enriched.skillMdContent && contentType.toLowerCase() === 'repo') {
+              contentType = 'skill';
+            }
+          }
+        } else if (
+          source.sourceType.toLowerCase() === 'rss' &&
+          rawContent.length < SHORT_CONTENT_THRESHOLD &&
+          enrichmentFetchRoom >= 1 &&
+          budget.trySpend(1)
         ) {
-          newPublicItemIds.push(insertedId);
+          const [enrichedRss] = await enrichShortSignals([signal]);
+          if (enrichedRss) {
+            signal = enrichedRss;
+            rawContent = enrichedRss.rawContent ?? rawContent;
+            rawSummary = enrichedRss.rawSummary ?? rawSummary;
+            Object.assign(metadata, enrichedRss.metadata ?? {});
+          }
         }
-      }
-    }
-  }
 
-  return {
-    triggered: true,
-    alreadyRunning: false,
-    sourcesProcessed: sources.length,
-    itemsDiscovered,
-    itemsAnalyzed,
-    newPublicItemIds,
-    errors,
-  };
+        budget.record();
+        const inserted = await insertSignalRow(
+          db, signal, source, contentType, rawSummary, rawContent, metadata
+        );
+        if (!inserted) continue;
+        summary.itemsDiscovered++;
+        item = inserted;
+      }
+
+      attempted++;
+      budget.record(llmEnabled ? 2 : 1);
+      const analysis = await analyzeAndPersist(env, item, db, budget);
+      if (!analysis) {
+        summary.errors.push(`条目 #${item.id} 分析写入失败`);
+        continue;
+      }
+      summary.itemsAnalyzed++;
+      if (llmEnabled && analysis.modelName === 'heuristic-v1') {
+        summary.errors.push(`条目 #${item.id} 模型分析失败，已保留规则评分`);
+      }
+      if (isPubliclyIndexableItem(analysis)) newPublicItemIds.push(Number(item.id));
+    }
+
+    const allFailed = !summary.itemsAnalyzed && (attempted > 0 || fetchFailures === attempts.length);
+    summary.status = !summary.errors.length ? 'ok' : allFailed ? 'error' : 'partial';
+    return summary;
+  } finally {
+    const finishedAt = nowIso();
+    await d1Run(db,
+      `UPDATE task_status SET status = ?, updated_at = ?, lease_until = NULL, failures = ?,
+         last_success_at = CASE WHEN ? = 'ok' THEN ? ELSE last_success_at END
+       WHERE task = 'fetch' AND lease_until = ?`,
+      [summary.status, finishedAt, summary.errors.length, summary.status, finishedAt, leaseUntil]);
+  }
 }
 
 /**
@@ -730,7 +733,7 @@ export async function healTopRecentBilingualGaps(
   env: WorkerEnv,
   budget: SubrequestBudget,
   maxHeal = DEFAULT_SELF_HEAL_MAX_ITEMS
-): Promise<BilingualSelfHealResult> {
+): Promise<BilingualSelfHealResult | null> {
   const effectiveMaxHeal = Math.max(
     0,
     Math.min(Math.trunc(Number.isFinite(maxHeal) ? maxHeal : DEFAULT_SELF_HEAL_MAX_ITEMS), 1)
@@ -740,7 +743,8 @@ export async function healTopRecentBilingualGaps(
     effectiveMaxHeal <= 0 ||
     budget.remaining() < SELF_HEAL_MIN_START_BUDGET
   ) {
-    return { checked: 0, healed: 0 };
+    // 跳过时不更新任务状态，查询成功且没有缺项时才返回零计数。
+    return null;
   }
 
   budget.record(1);

@@ -115,6 +115,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: ['stats'] });
       void queryClient.invalidateQueries({ queryKey: ['packs'] });
       void queryClient.invalidateQueries({ queryKey: ['sources'] });
+      if (summary.errors.length) {
+        setBannerMessage(summary.status === 'error'
+          ? t('sources.fetchFailed')
+          : t('sources.fetchPartial', { count: summary.errors.length }));
+        return;
+      }
       setBannerMessage(
         summary.alreadyRunning
           ? t('feed.fetchRunningNotice')
@@ -125,6 +131,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             })
       );
     },
+    onError: () => setBannerMessage(t('sources.fetchFailed')),
   });
 
   const markScopeReadMutation = useMutation({
