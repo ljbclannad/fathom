@@ -33,6 +33,7 @@ export function createTestD1(options: CreateTestD1Options = {}): TestD1Context {
     }
     adapter.rawDb.exec(TEST_CONTENT_CACHE_SQL);
     adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0004_feed_tasks.sql'), 'utf8'));
+    adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0005_indexnow_queue.sql'), 'utf8'));
   }
   const close = () => {
     const index = openAdapters.indexOf(adapter);

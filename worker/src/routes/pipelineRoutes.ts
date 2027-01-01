@@ -14,9 +14,8 @@ import {
 import { EXCLUDE_SKIP_SQL, ITEM_PACK_CODE_SQL } from './items';
 import {
   INDEXNOW_MAX_URLS_PER_BATCH,
-  submitIndexNowForItems,
+  submitQueuedIndexNow,
 } from '../lib/indexnow';
-import { resolvePublicBaseUrl } from '../og';
 import { SITEMAP_MIN_SCORE } from '../seo';
 import type {
   AppEnv,
@@ -621,7 +620,7 @@ itemActionRoutes.post('/indexnow-push', requireAdmin, async (c) => {
       : 50;
   const minScore =
     typeof body.minScore === 'number' && Number.isFinite(body.minScore)
-      ? Math.max(0, Math.min(Math.trunc(body.minScore), 100))
+      ? Math.max(SITEMAP_MIN_SCORE, Math.min(Math.trunc(body.minScore), 100))
       : SITEMAP_MIN_SCORE;
   const includeHubs = typeof body.includeHubs === 'boolean' ? body.includeHubs : true;
 
@@ -654,12 +653,7 @@ itemActionRoutes.post('/indexnow-push', requireAdmin, async (c) => {
       .filter((id) => Number.isSafeInteger(id) && id > 0);
   }
 
-  const result = await submitIndexNowForItems(c.env, itemIds, {
-    baseUrl: resolvePublicBaseUrl(c.env, c.req.url),
-    includeHubs,
-    maxUrls: INDEXNOW_MAX_URLS_PER_BATCH,
-  });
-
+  const result = await submitQueuedIndexNow(c.env, itemIds, { includeHubs });
   return c.json(result);
 });
 

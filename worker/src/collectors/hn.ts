@@ -95,7 +95,7 @@ export function parseAlgoliaResponse(
   return results;
 }
 
-export async function collectHackerNews(source: SourceItem): Promise<CollectedSignal[]> {
+export async function collectHackerNews(source: SourceItem, timeoutMs = 15_000): Promise<CollectedSignal[]> {
   const cfg = source.configJson ?? {};
   const tags = String(cfg.tags ?? 'story');
   const minPoints = parseIntConfig(cfg.minPoints, 40);
@@ -117,10 +117,10 @@ export async function collectHackerNews(source: SourceItem): Promise<CollectedSi
       'User-Agent': 'Fathom-Worker',
       Accept: 'application/json',
     },
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
-    throw new Error(`HN Algolia HTTP ${response.status} for query "${source.endpoint}"`);
+    throw new Error(`HN Algolia HTTP ${response.status}`);
   }
   const rawJson = await response.text();
   return parseAlgoliaResponse(rawJson, defaultContentType, provenance);

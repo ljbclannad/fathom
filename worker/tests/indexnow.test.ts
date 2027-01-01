@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { d1Batch, type D1Statement } from '../src/dbD1';
+import { healthRoutes } from '../src/routes/health';
 import { signJwt } from '../src/auth';
 import workerDefault, { app } from '../src/index';
 import * as pipeline from '../src/collectors/pipeline';
@@ -16,11 +18,14 @@ import {
   isPubliclyIndexableItem,
   resolveIndexNowKey,
   submitIndexNowForItems,
+  submitQueuedIndexNow,
 } from '../src/lib/indexnow';
 import type { WorkerEnv } from '../src/types';
 import { closeAllTestD1, createTestD1, insertRow } from './helpers/d1Harness';
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   closeAllTestD1();
 });
 
@@ -336,7 +341,7 @@ describe('submitIndexNowForItems guards & fault tolerance', () => {
         timeoutMs: 25,
       });
       expect(timeoutRes.submitted).toBe(false);
-      expect(timeoutRes.error).toContain('timed out');
+      expect(timeoutRes.issue).toBe('timeout');
 
       const errorFetch = vi.fn(async () => {
         throw new Error('ECONNRESET');
@@ -345,7 +350,8 @@ describe('submitIndexNowForItems guards & fault tolerance', () => {
         fetchImpl: errorFetch as unknown as typeof fetch,
       });
       expect(errRes.submitted).toBe(false);
-      expect(errRes.error).toContain('ECONNRESET');
+      expect(errRes.issue).toBe('network');
+      expect(errRes.error).not.toContain('ECONNRESET');
       expect(warnSpy).toHaveBeenCalledTimes(2);
     } finally {
       warnSpy.mockRestore();
@@ -440,7 +446,7 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
           FATHOM_LLM_BASE_URL: 'https://llm.example.test/v1',
           FATHOM_LLM_MODEL: 'test-model',
         }),
-        { dbOverride: db, maxNewItems: 5 }
+        { dbOverride: db, maxNewItems: 5, indexNowHost: 'radar.manbangbang.com' }
       );
 
       expect(summary.itemsDiscovered).toBe(3);
@@ -448,6 +454,10 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       // 只有第一条高分 must_read 信号进入公开 IndexNow 队列
       const publicIds = summary.newPublicItemIds ?? [];
       expect(publicIds).toHaveLength(1);
+      // 即使调度器此刻中断，分析提交后也必须已能从 D1 恢复，仅包含达标项。
+      expect((await db.prepare('SELECT host, item_id, attempts FROM indexnow_queue').all()).results).toEqual([
+        { host: 'radar.manbangbang.com', item_id: publicIds[0], attempts: 0 },
+      ]);
       const publicItem = await db
         .prepare('SELECT canonical_url FROM items WHERE id = ?')
         .bind(publicIds[0])
@@ -501,6 +511,10 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       } as unknown as ScheduledController;
       const { db } = createTestD1({ seedSources: false });
 
+      await seedTargets(db, [701, 702]);
+      for (const item_id of [701, 702]) {
+        await insertRow(db, 'indexnow_queue', { host: 'radar.manbangbang.com', item_id });
+      }
       await workerDefault.scheduled(controller, createTestEnv({ DB: db }), ctx);
       await Promise.all(pending);
 
@@ -572,6 +586,158 @@ describe('Pipeline visibility filtering & scheduled cron IndexNow integration', 
       fetchCycleSpy.mockRestore();
       digestSpy.mockRestore();
     }
+  });
+});
+
+async function seedTargets(db: D1Database, ids: readonly number[]) {
+  for (const id of ids) {
+    await insertRow(db, 'items', { id, canonical_url: 'https://example.test/' + id, title: '测试', status: 'analyzed' });
+    await insertRow(db, 'item_analyses', { item_id: id, one_liner: '摘要', score: 75 });
+  }
+}
+
+describe('索引队列跨轮恢复', () => {
+  const hourMs = 3_600_000;
+  const start = Date.parse('2027-01-01T00:00:00Z');
+
+  it('同站并发只领取一次，过期租约的迟到结果不能覆盖新批次', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    await seedTargets(db, [1, 2]);
+    const post = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('', { status: 202 }))
+      .mockResolvedValueOnce(new Response('', { status: 429 }));
+    const late: D1Statement[] = [];
+    const [first, concurrent] = await Promise.all([
+      submitQueuedIndexNow(env, [1], { finalBatch: late }),
+      submitQueuedIndexNow(env, [1, 2]),
+    ]);
+    expect(first.submitted).toBe(true);
+    expect(concurrent.skippedReason).toBe('busy');
+    expect(post).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(start + 61_000);
+    expect((await submitQueuedIndexNow(env, [1, 2])).status).toBe(429);
+    await d1Batch(db, late);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM indexnow_queue WHERE attempts=1 AND submitted_at IS NULL')
+      .first()).toEqual({ n: 2 });
+    expect(await db.prepare("SELECT status, issue FROM task_status WHERE task='indexNow'").first())
+      .toEqual({ status: 'partial', issue: 'HTTP 429' });
+  });
+
+  it('按日期冷却并脱敏，手动成功只确认选中目标，剩余失败可继续恢复', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    await seedTargets(db, [1, 2, 3]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const due = start + 3 * hourMs;
+    const post = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('私密响应', {
+      status: 429, headers: { 'Retry-After': new Date(due).toUTCString() },
+    })).mockImplementation(async () => new Response('', { status: 202 }));
+    const finalBatch: D1Statement[] = [];
+    const result = await submitQueuedIndexNow(env, [1, 2], { finalBatch });
+    await d1Batch(db, finalBatch);
+    expect(result.retryAt).toBe(due);
+    expect(JSON.stringify([result, warn.mock.calls])).not.toContain('私密响应');
+    vi.setSystemTime(due - 1);
+    expect((await submitQueuedIndexNow(env, [3])).skippedReason).toBe('cooldown');
+    expect(post).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(due);
+    const manual = await submitQueuedIndexNow(env, [1, 1], { includeHubs: false });
+    expect(manual.urls).toEqual([env.FATHOM_FRONTEND_BASE_URL + '/items/1']);
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({
+      status: 'UP', tasks: [{ task: 'indexNow', status: 'partial', issue: 'HTTP 429',
+        failures: 1, lastSuccessAt: null, retryAt: new Date(due + hourMs).toISOString() }],
+    });
+    vi.setSystemTime(due + hourMs);
+    expect((await submitQueuedIndexNow(env, [1])).skippedReason).toBe('no_items');
+    const settlement: D1Statement[] = [];
+    const recovered = await submitQueuedIndexNow(env, null, { finalBatch: settlement });
+    await d1Batch(db, settlement);
+    expect(recovered.urls.slice(0, 2)).toEqual([2, 3].map(id => env.FATHOM_FRONTEND_BASE_URL + '/items/' + id));
+    expect(await db.prepare("SELECT status, issue, failures FROM task_status WHERE task='indexNow'").first())
+      .toEqual({ status: 'ok', issue: null, failures: 0 });
+  });
+
+  it('无有效退避头时逐步延迟，单目标最多四次，后续新批的退避不超过一天', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    await seedTargets(db, [1, 2]);
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response('', { status: 429, headers: { 'Retry-After': 'invalid' } }));
+    let now = start;
+    for (const hours of [2, 4, 8, 16]) {
+      vi.setSystemTime(now);
+      const failed = await submitQueuedIndexNow(env, [1]);
+      now += hours * hourMs;
+      expect(failed.retryAt).toBe(now);
+    }
+    vi.setSystemTime(now);
+    expect((await submitQueuedIndexNow(env, [1])).skippedReason).toBe('no_items');
+    expect(await (await healthRoutes.request('/?live=1', {}, env)).json()).toMatchObject({
+      status: 'UP', tasks: [{ exhausted: 1, retryAt: null, status: 'partial' }],
+    });
+    expect((await submitQueuedIndexNow(env, [2])).retryAt).toBe(now + 24 * hourMs);
+    expect(post).toHaveBeenCalledTimes(5);
+  });
+
+  it('保留超出批次的目标，并在补投时复核降分、空摘要和跳过项', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    const ids = Array.from({ length: 102 }, (_, i) => i + 1);
+    await seedTargets(db, ids);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('', { status: 200 }));
+    expect((await submitQueuedIndexNow(env, ids)).urlCount).toBe(100);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM indexnow_queue WHERE submitted_at IS NULL').first())
+      .toEqual({ n: 4 });
+    await db.exec(`UPDATE item_analyses SET verdict = 'skip' WHERE item_id = 99;
+      UPDATE item_analyses SET score = 74 WHERE item_id = 100;
+      UPDATE item_analyses SET one_liner = ' ' WHERE item_id = 101;`);
+    vi.setSystemTime(start + hourMs);
+    const sent = await submitQueuedIndexNow(env, ids, { includeHubs: false });
+    expect(sent.urls).toEqual([env.FATHOM_FRONTEND_BASE_URL + '/items/102']);
+  });
+
+  it('429 后新批次不能绕开两小时冷却，到期无新文章也能补投', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    const { db } = createTestD1({ seedSources: false });
+    const env = createTestEnv({ DB: db });
+    await seedTargets(db, [1, 2, 3]);
+    const post = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('私密信息', { status: 429, headers: { 'Retry-After': '7200' } }))
+      .mockImplementation(async () => new Response('', { status: 202 }));
+    const cycle = vi.spyOn(pipeline, 'runFetchCycle');
+    vi.spyOn(qaAndDigest, 'ensureDailyDigest').mockResolvedValue({
+      generated: false, reason: 'already_exists', digestDate: '2027-01-01', digest: null,
+    });
+    for (const [hour, ids] of [[0, [1, 2]], [1, [2, 3]], [2, []], [3, []]] as const) {
+      vi.setSystemTime(start + hour * 3_600_000);
+      for (const id of ids) {
+        await db.prepare('INSERT OR IGNORE INTO indexnow_queue(host, item_id) VALUES (?, ?)')
+          .bind('radar.manbangbang.com', id).run();
+      }
+      cycle.mockResolvedValue({
+        triggered: true, alreadyRunning: false, sourcesProcessed: 1, itemsDiscovered: ids.length,
+        itemsAnalyzed: ids.length, newPublicItemIds: [...ids], errors: [],
+      });
+      const tasks: Promise<unknown>[] = [];
+      await workerDefault.scheduled({ cron: '0 * * * *', scheduledTime: Date.now() } as ScheduledController,
+        env, { waitUntil: (p: Promise<unknown>) => tasks.push(p) } as unknown as ExecutionContext);
+      await Promise.all(tasks);
+      expect(post).toHaveBeenCalledTimes(hour < 2 ? 1 : 2);
+      expect(await db.prepare("SELECT status, updated_at FROM task_status WHERE task='indexNow'").first())
+        .toEqual({ status: hour < 2 ? 'partial' : 'ok', updated_at: new Date(start + (hour < 2 ? 0 : 7_200_000)).toISOString() });
+    }
+    expect(JSON.parse(String(post.mock.calls[1][1]?.body)).urlList).toEqual(
+      ['/items/1', '/items/2', '/items/3', '/', '/weekly'].map(path => env.FATHOM_FRONTEND_BASE_URL + path)
+    );
   });
 });
 
@@ -675,7 +841,8 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
         env
       );
       expect(adminRes.status).toBe(200);
-      const body = (await adminRes.json()) as {
+      expect(await adminRes.json()).toMatchObject({ submitted: false, skippedReason: 'cooldown' });
+      const body = (await defaultRes.json()) as {
         submitted: boolean;
         status: number;
         host: string;
@@ -694,7 +861,7 @@ describe('Admin manual trigger POST /api/items/indexnow-push', () => {
           'https://radar.manbangbang.com/weekly',
         ],
       });
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
       infoSpy.mockRestore();
