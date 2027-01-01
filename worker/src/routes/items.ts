@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { requireAuth } from '../auth';
 import {
   chunkArray,
@@ -8,7 +8,9 @@ import {
   fromBoolInt,
   fromJsonText,
   getD1,
+  isD1DailyLimitError,
   nowIso,
+  reduceDetailReads,
   sqlPlaceholders,
   toBoolInt,
   toIso,
@@ -646,10 +648,66 @@ export async function queryItemCards(
   return sorted.slice(safeOffset, safeOffset + max);
 }
 
+const DETAIL_WINDOW_MS = 6 * 60_000;
+const DETAIL_MISS_LIMIT = 60;
+const MAX_DETAIL_CLIENTS = 1024;
+const clients = new Map<string, { until: number; misses: number }>();
+
+// 仅在正文命中、整页缓存未命中后计数。只信任边缘提供的地址，不按爬虫标识拦截。
+export function allowDetailExtras(request: Request): boolean {
+  if (reduceDetailReads()) return false;
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (!ip) return true;
+  const now = Date.now();
+  const client = clients.get(ip);
+  if (client && now < client.until) {
+    client.misses++;
+    return client.misses <= DETAIL_MISS_LIMIT;
+  }
+  clients.delete(ip);
+  for (const [key, value] of clients) {
+    if (value.until > now && clients.size < MAX_DETAIL_CLIENTS) break;
+    clients.delete(key);
+  }
+  clients.set(ip, { until: now + DETAIL_WINDOW_MS, misses: 1 });
+  return true;
+}
+
+export async function queryDetailSiblings(
+  db: D1Database,
+  item: { id: number; eventKey?: string | null; publishedAt?: string | null },
+  limit: number
+): Promise<Record<string, unknown>[]> {
+  const pattern = toSqlLikePattern(extractSearchToken(item.eventKey));
+  const anchor = Date.parse(item.publishedAt ?? '');
+  if (!pattern || !Number.isFinite(anchor)) return [];
+  const range = DEFAULT_PROXIMITY_DAYS * MS_PER_DAY;
+  // 先由有效时间索引限定 ±14 天。LIKE 只筛候选，调用方仍核对完整事件标识。
+  return d1All(db, `
+    SELECT i.id, i.source_id, i.canonical_url, i.provenance, i.title, i.metadata_json,
+           i.published_at, i.fetched_at, s.name AS source_name,
+           a.id AS analysis_id, a.title_zh, a.verdict, a.score
+    FROM items i
+    LEFT JOIN sources s ON s.id = i.source_id
+    LEFT JOIN item_analyses a ON a.item_id = i.id
+    WHERE COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?
+      AND i.id <> ?
+      AND (LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\'
+           OR LOWER(i.metadata_json) LIKE LOWER(?) ESCAPE '\\')
+      AND LOWER(TRIM(COALESCE(a.verdict, ''))) <> 'skip'
+    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+    LIMIT ?
+  `, [
+    new Date(anchor - range).toISOString(), new Date(anchor + range).toISOString(),
+    item.id, pattern, pattern, limit,
+  ]);
+}
+
 export async function getItemDetailById(
   db: D1Database,
   itemId: number,
-  userId: number | null
+  userId: number | null,
+  context?: Context<AppEnv>
 ): Promise<ItemDetail | null> {
   const queryText = `
     SELECT
@@ -723,77 +781,20 @@ export async function getItemDetailById(
     return baseDetail;
   }
 
-  const searchToken = extractSearchToken(baseDetail.eventKey);
-  const likePattern = toSqlLikePattern(searchToken);
-  if (!likePattern) {
-    return baseDetail;
+  if (!context || allowDetailExtras(context.req.raw)) {
+    try {
+      const rows = await queryDetailSiblings(db, baseDetail, 50);
+      if (!rows.length) return baseDetail;
+      return enrichItemDetail(baseDetail, rows.map(mapSiblingCard), DEFAULT_PROXIMITY_DAYS);
+    } catch (error) {
+      if (!isD1DailyLimitError(error)) {
+        console.warn('[fathom-worker] 详情关联查询失败，保留正文', error);
+      }
+    }
   }
-
-  const anchorMs = Date.parse(baseDetail.publishedAt || baseDetail.fetchedAt);
-  const siblingParams: unknown[] = [itemId, likePattern, likePattern];
-  let timeClause = '';
-  if (!Number.isNaN(anchorMs)) {
-    const proximityMs = DEFAULT_PROXIMITY_DAYS * 24 * 60 * 60 * 1000;
-    const windowStart = new Date(anchorMs - proximityMs).toISOString();
-    const windowEnd = new Date(anchorMs + proximityMs).toISOString();
-    siblingParams.push(windowStart, windowEnd);
-    timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?`;
-  }
-
-  const siblingQuery = `
-    SELECT
-      i.id,
-      i.source_id,
-      i.canonical_url,
-      i.content_type,
-      i.provenance,
-      i.title,
-      i.author,
-      i.raw_summary,
-      i.metadata_json,
-      i.status,
-      i.published_at,
-      i.fetched_at,
-      s.name AS source_name,
-      s.pack_code AS source_pack_code,
-      a.id AS analysis_id,
-      a.one_liner,
-      a.title_zh,
-      a.title_en,
-      a.summary_zh,
-      a.summary_en,
-      a.highlights_zh_json,
-      a.highlights_en_json,
-      a.verdict,
-      a.score,
-      a.highlights_json,
-      a.fit_scenarios,
-      a.tags_json,
-      a.security_report_json,
-      a.model_name,
-      a.analyzed_at,
-      NULL AS note_id,
-      0 AS note_is_bookmarked,
-      0 AS note_is_read,
-      NULL AS note_markdown,
-      NULL AS note_updated_at
-    FROM items i
-    LEFT JOIN sources s ON s.id = i.source_id
-    LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> ?
-      AND (LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\' OR LOWER(COALESCE(i.metadata_json, '')) LIKE LOWER(?) ESCAPE '\\')
-      ${timeClause}
-    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-    LIMIT 50
-  `;
-
-  const siblingRows = await d1All<Record<string, unknown>>(db, siblingQuery, siblingParams);
-  if (siblingRows.length === 0) {
-    return baseDetail;
-  }
-
-  const siblingCards = siblingRows.map((sibRow) => mapItemCard(sibRow, false));
-  return enrichItemDetail(baseDetail, siblingCards, DEFAULT_PROXIMITY_DAYS);
+  context?.header('Cache-Control', 'no-store');
+  context?.header('X-Fathom-Skip-Cache', '1');
+  return baseDetail;
 }
 
 function parseBoolParam(val: string | undefined): boolean {
@@ -962,7 +963,7 @@ itemRoutes.get('/:id', async (c) => {
 
   const user = c.get('user') ?? null;
   const db = getD1(c.env);
-  const detail = await getItemDetailById(db, itemId, user?.id ?? null);
+  const detail = await getItemDetailById(db, itemId, user?.id ?? null, c);
   if (!detail) {
     return c.json({ error: 'NOT_FOUND', message: `Item not found: ${itemId}` }, 404);
   }

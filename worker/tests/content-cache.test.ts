@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
+import { d1All } from '../src/dbD1';
 import { edgeCacheMiddleware } from '../src/lib/edgeCache';
 import { loadModelCatalog, resolveModelsCatalogCacheVersion, seedModelCatalogIfEmpty } from '../src/lib/modelsStore';
 import type { AppEnv, WorkerEnv } from '../src/types';
 import {
-  closeAllTestD1, createTestD1, insertRow, TEST_CONTENT_CACHE_SQL, TEST_INIT_SQL, TEST_SEED_SQL,
+  closeAllTestD1, createTestD1, insertRow, TEST_CONTENT_CACHE_SQL, TEST_EFFECTIVE_TIME_SQL,
+  TEST_INIT_SQL, TEST_SEED_SQL,
 } from './helpers/d1Harness';
 
 const legacyLinks = [
@@ -28,7 +30,7 @@ function request(db: D1Database, path: string, headers?: Record<string, string>)
   const env: WorkerEnv = {
     DB: db,
     ASSETS: {
-      fetch: async () => new Response('<html><head></head><body><div id="root"></div></body></html>', {
+      fetch: async () => new Response('<html><head><link rel="canonical" href="/" /></head><body><div id="root"></div></body></html>', {
         headers: { ETag: '"bundle-1"' },
       }),
     } as unknown as Fetcher,
@@ -40,6 +42,221 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   closeAllTestD1();
+});
+
+describe('文章详情的读取保护', () => {
+  it('3119 篇中访问 84 个不同详情，旧库可读，迁移后按评分和时间索引查找，三包各取一次候选', async () => {
+    const { db, adapter } = createTestD1({ migrate: false });
+    const sql = adapter.rawDb;
+    sql.exec(TEST_INIT_SQL);
+    sql.exec(TEST_CONTENT_CACHE_SQL);
+    sql.exec(`
+      INSERT INTO sources(id, pack_code, source_type, name, endpoint)
+        VALUES (1, 'ai_agent', 'rss', '源1', 'a'), (2, 'dev', 'rss', '源2', 'b'), (3, 'paper', 'rss', '源3', 'c');
+      WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 3119)
+      INSERT INTO items(id, source_id, title, canonical_url, metadata_json, published_at, fetched_at)
+        SELECT n, 1 + n % 3, '文章' || n, 'https://example.org/article/' || n || '/post',
+          json_object('external_url', 'https://example.org/article/' || (n - 1) || '/post', 'repo_full_name', 'org/lib_' || n),
+          CASE WHEN n % 5 <> 0 THEN strftime('%Y-%m-%dT%H:%M:%fZ', '2026-12-31', '-' || (n % 180) || ' days') END,
+          strftime('%Y-%m-%dT%H:%M:%fZ', '2026-12-31', '-' || (n % 180) || ' days') FROM ids;
+      INSERT INTO item_analyses(item_id, one_liner, score, verdict, analyzed_at)
+        SELECT id, '摘要', 45 + (id * 17) % 56, CASE WHEN id % 11 = 0 THEN 'skip' ELSE 'skim' END, fetched_at FROM items;
+    `);
+    const before = await (await request(db, '/items/1')).text();
+    sql.exec(TEST_EFFECTIVE_TIME_SQL);
+    sql.exec(TEST_EFFECTIVE_TIME_SQL);
+    const prepare = vi.spyOn(db, 'prepare');
+    const node = new Map<string, Response>();
+    useNode(node);
+    const ids = Array.from({ length: 93 }, (_, i) => i + 1).filter(id => id % 11 !== 0).slice(0, 84);
+    for (const id of ids) {
+      const res = await request(db, '/items/' + id);
+      expect(res.headers.get('X-Fathom-Cache')).toBe('MISS');
+      const html = await res.text();
+      if (id === 1) expect(html).toBe(before);
+      expect(html.match(/href="\/items\/\d+"/g)).toHaveLength(5);
+      expect(html).not.toContain(`href="/items/${id}"`);
+    }
+    const queries = prepare.mock.calls.map(([query]) => query);
+    const related = queries.filter(q => q.includes('a.score >= 70'));
+    const siblings = queries.filter(q => q.includes('BETWEEN'));
+    expect(related).toHaveLength(3);
+    expect(siblings).toHaveLength(84);
+    for (const [query, index] of [[related[0], 'idx_item_analyses_score'], [siblings[0], 'idx_items_effective_time']]) {
+      const plan = sql.prepare('EXPLAIN QUERY PLAN ' + query).all().map(row => row.detail).join('\n');
+      expect(plan).toContain(index);
+      expect(plan).not.toMatch(/SCAN [ia]\b/);
+    }
+    prepare.mockClear();
+    for (const id of ids) {
+      const hit = await request(db, '/items/' + id + '?__cv=wrong');
+      expect(hit.headers.get('X-Fathom-Cache')).toBe('HIT');
+    }
+    expect(prepare).toHaveBeenCalledTimes(84);
+    expect(prepare.mock.calls.every(([q]) => q.includes('content_cache_version'))).toBe(true);
+  });
+
+  it('同包共享的六条公开候选按页面排除自身，鉴权绕过，内容修改立即失效', async () => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    adapter.rawDb.exec(`
+      WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 7)
+      INSERT INTO items(id, title, canonical_url, raw_content)
+        SELECT n, '文章' || n, 'https://local.test/' || n, '原始全文' FROM ids;
+      INSERT INTO item_analyses(item_id, one_liner, score) SELECT id, '摘要', 100 - id FROM items;
+    `);
+    const node = new Map<string, Response>();
+    useNode(node);
+    const first = await (await request(db, '/items/1')).text();
+    expect(first).toContain('href="/items/6"');
+    expect(first).not.toContain('href="/items/1"');
+    const prepare = vi.spyOn(db, 'prepare');
+    const second = await (await request(db, '/items/2?__cv=bad')).text();
+    expect(second).toContain('href="/items/1"');
+    expect(second).not.toContain('href="/items/2"');
+    expect(prepare.mock.calls.some(([q]) => q.includes('a.score >= 70'))).toBe(false);
+    const shared = [...node.keys()].filter(k => k.includes('/.fathom/related-v1'));
+    expect(shared).toHaveLength(1);
+    const candidates = await node.get(shared[0])!.clone().json<Record<string, unknown>[]>();
+    expect(candidates.map(r => r.id)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(Object.keys(candidates[0]).sort()).toEqual(['id', 'score', 'sourceName', 'title', 'titleZh']);
+    const matches = vi.spyOn(caches.default, 'match');
+    const puts = vi.spyOn(caches.default, 'put');
+    for (const path of ['/items/3', '/api/items/3']) {
+      const auth = await request(db, path, { Cookie: 'fathom_session=invalid' });
+      expect(auth.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+    expect(matches).not.toHaveBeenCalled();
+    expect(puts).not.toHaveBeenCalled();
+    adapter.rawDb.exec("UPDATE item_analyses SET verdict = 'skip' WHERE item_id = 1");
+    const updated = await (await request(db, '/items/2')).text();
+    expect(updated).not.toContain('href="/items/1"');
+    expect(updated).toContain('href="/items/7"');
+    expect((await request(db, '/items/1')).status).toBe(404);
+    expect((await request(db, '/api/items/2?ref=a')).headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect((await request(db, '/api/items/2?ref=b')).headers.get('X-Fathom-Cache')).toBe('HIT');
+  });
+
+  it('同一地址六分钟内大量访问冷详情只省略附加信息，保留收录、正文、热缓存和其他访客', async () => {
+    const start = Date.parse('2026-12-20T12:00:00Z');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const { db, adapter } = createTestD1({ seedSources: false });
+    adapter.rawDb.exec(`
+      WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 62)
+      INSERT INTO items(id, title, canonical_url, raw_content)
+        SELECT n, '文章' || n, 'https://local.test/' || n, '原始全文' FROM ids;
+      INSERT INTO item_analyses(item_id, one_liner, score) SELECT id, '摘要', 90 FROM items;
+    `);
+    const node = new Map<string, Response>();
+    useNode(node);
+    const headers = { 'CF-Connecting-IP': '192.0.2.1', 'User-Agent': 'Googlebot' };
+    for (let id = 1; id <= 60; id++) {
+      now.mockReturnValue(start + id * 4000);
+      const response = await request(db, '/items/' + id, headers);
+      expect(response.headers.get('X-Fathom-Cache')).toBe('MISS');
+    }
+    expect((await request(db, '/items/1', headers)).headers.get('X-Fathom-Cache')).toBe('HIT');
+    const prepare = vi.spyOn(db, 'prepare');
+    const page = await request(db, '/items/61', headers);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    const html = await page.text();
+    expect(html).toContain('文章61');
+    expect(html).toContain('rel="canonical" href="https://local.test/items/61"');
+    expect(html).toContain('TechArticle');
+    expect(html).not.toContain('noindex');
+    expect(html).not.toContain('相关高分信号');
+    const detail = await request(db, '/api/items/61', headers);
+    expect(detail.headers.get('Cache-Control')).toBe('no-store');
+    expect(detail.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(await detail.json()).toMatchObject({ id: 61, rawContent: '原始全文', relatedSignals: [] });
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(prepare.mock.calls.every(([q]) => q.includes('content_cache_version') || q.includes('WHERE i.id = ?'))).toBe(true);
+    const other = await request(db, '/items/61', { 'CF-Connecting-IP': '192.0.2.2' });
+    expect(await other.text()).toContain('相关高分信号');
+    now.mockReturnValue(start + 365_000);
+    expect(await (await request(db, '/items/62', headers)).text()).toContain('相关高分信号');
+  });
+
+  it('按现有 D1 结果在实例内预警，达到软预算时只读正文，UTC 次日恢复', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-21T23:59:58Z'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { db, adapter } = createTestD1({ seedSources: false });
+    adapter.rawDb.exec(`
+      INSERT INTO items(id, title, canonical_url, raw_content) VALUES
+        (1, '原文', 'https://local.test/1', '文章内容'), (2, '推荐', 'https://local.test/2', '');
+      INSERT INTO item_analyses(item_id, one_liner, score) VALUES (2, '摘要', 90);
+    `);
+    const prepare = vi.spyOn(db, 'prepare');
+    for (const rows_read of [3_500_000, 1, 499_999]) {
+      prepare.mockReturnValueOnce({
+        all: async () => ({ results: [], meta: { rows_read } }),
+      } as unknown as D1PreparedStatement);
+      await d1All(db, 'SELECT 1');
+      if (rows_read === 1) {
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(await (await request(db, '/items/1')).text()).toContain('相关高分信号');
+      }
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    prepare.mockClear();
+    const node = new Map<string, Response>();
+    useNode(node);
+    expect(await (await request(db, '/items/1')).text()).not.toContain('相关高分信号');
+    const detail = await request(db, '/api/items/1');
+    expect(await detail.json()).toMatchObject({ rawContent: '文章内容' });
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(node.size).toBe(0);
+    now.mockReturnValue(Date.parse('2026-12-22T00:00:01Z'));
+    expect(await (await request(db, '/items/1')).text()).toContain('相关高分信号');
+    expect((await request(db, '/items/1')).headers.get('X-Fathom-Cache')).toBe('HIT');
+  });
+
+  it('关联查询触发日限额保留已读正文，不缓存降级结果，正文也不可读时返回可重试的 503', async () => {
+    const start = Date.parse('2026-12-23T10:00:00Z');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { db, adapter } = createTestD1({ seedSources: false });
+    adapter.rawDb.exec(`
+      INSERT INTO items(id, title, canonical_url, raw_content) VALUES
+        (1, '原文', 'https://github.com/org/project', '完整正文'),
+        (2, '同一事件', 'https://github.com/org/project/releases', '');
+      INSERT INTO item_analyses(item_id, one_liner, score) VALUES (2, '摘要', 90);
+    `);
+    const node = new Map<string, Response>();
+    useNode(node);
+    const original = db.prepare.bind(db);
+    let failing = 'BETWEEN';
+    const prepare = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      if (sql.includes(failing)) throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.");
+      return original(sql);
+    });
+    const detail = await request(db, '/api/items/1');
+    expect(detail.status).toBe(200);
+    expect(detail.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(await detail.json()).toMatchObject({ rawContent: '完整正文', relatedSignals: [] });
+    expect(node.size).toBe(0);
+    prepare.mockClear();
+    const during = await request(db, '/items/1');
+    expect(await during.text()).toContain('原文');
+    expect(during.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+    expect(prepare).toHaveBeenCalledTimes(2);
+    failing = 'WHERE i.id = ?';
+    for (const path of ['/items/1', '/api/items/1']) {
+      const unavailable = await request(db, path);
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Cache-Control')).toBe('no-store');
+      expect(unavailable.headers.get('Retry-After')).toBe('300');
+      expect(await unavailable.text()).not.toContain('D1_ERROR');
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(node.size).toBe(0);
+    prepare.mockRestore();
+    now.mockReturnValue(start + 301_000);
+    expect(await (await request(db, '/items/1')).text()).toContain('多源共振');
+    const recovered = await request(db, '/api/items/1');
+    expect(recovered.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(await recovered.json()).toMatchObject({ relatedSignals: [{ id: 2 }] });
+  });
 });
 
 describe('模型关联与跨节点缓存', () => {

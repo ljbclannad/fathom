@@ -8,6 +8,7 @@ const migrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../mi
 export const TEST_INIT_SQL = readFileSync(resolve(migrationsDir, '0001_init.sql'), 'utf8');
 export const TEST_SEED_SQL = readFileSync(resolve(migrationsDir, '0002_seed_sources.sql'), 'utf8');
 export const TEST_CONTENT_CACHE_SQL = readFileSync(resolve(migrationsDir, '0003_content_cache.sql'), 'utf8');
+export const TEST_EFFECTIVE_TIME_SQL = readFileSync(resolve(migrationsDir, '0006_items_effective_time.sql'), 'utf8');
 
 const openAdapters: SqliteD1Database[] = [];
 
@@ -34,6 +35,7 @@ export function createTestD1(options: CreateTestD1Options = {}): TestD1Context {
     adapter.rawDb.exec(TEST_CONTENT_CACHE_SQL);
     adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0004_feed_tasks.sql'), 'utf8'));
     adapter.rawDb.exec(readFileSync(resolve(migrationsDir, '0005_indexnow_queue.sql'), 'utf8'));
+    adapter.rawDb.exec(TEST_EFFECTIVE_TIME_SQL);
   }
   const close = () => {
     const index = openAdapters.indexOf(adapter);

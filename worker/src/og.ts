@@ -1,11 +1,6 @@
 import { d1All, d1First, fromJsonText, toIsoOrNull } from './dbD1';
-import { ITEM_PACK_CODE_SQL } from './routes/items';
-import {
-  DEFAULT_PROXIMITY_DAYS,
-  extractEventKey,
-  extractSearchToken,
-  toSqlLikePattern,
-} from './lib/clustering';
+import { ITEM_PACK_CODE_SQL, queryDetailSiblings } from './routes/items';
+import { extractEventKey } from './lib/clustering';
 import {
   buildItemJsonLd,
   buildItemSemanticHtml,
@@ -182,57 +177,59 @@ export async function queryRelatedItemsForSeo(
   db: D1Database,
   itemId: number,
   packCode?: string | null,
-  limit = ITEM_RELATED_SSR_LIMIT
+  limit = ITEM_RELATED_SSR_LIMIT,
+  cache?: { edgeCache: Cache | null; cacheKey: Request }
 ): Promise<RelatedItemSeoLink[]> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 10));
   const targetPack = packCode?.trim() || 'ai_agent';
-  const queryText = `
-    SELECT
-      i.id,
-      i.title,
-      a.title_zh,
-      s.name AS source_name,
-      a.score
-    FROM items i
-    LEFT JOIN sources s ON s.id = i.source_id
-    LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> ?
-      AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
-      AND COALESCE(a.score, 0) >= ${ITEM_RELATED_MIN_SCORE}
-    ORDER BY
-      CASE WHEN LOWER(${ITEM_PACK_CODE_SQL}) = LOWER(?) THEN 0 ELSE 1 END ASC,
-      COALESCE(a.score, 0) DESC,
-      COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST,
-      i.id DESC
-    LIMIT ?
-  `;
-
-  const rows = await d1All<Record<string, unknown>>(db, queryText, [itemId, targetPack, safeLimit]);
-  const seen = new Set<number>();
-  const related: RelatedItemSeoLink[] = [];
-  for (const row of rows) {
-    const id = Number(row.id);
-    if (!Number.isSafeInteger(id) || id <= 0 || id === itemId || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    const rawScore = row.score;
-    const score =
-      rawScore !== null && rawScore !== undefined && rawScore !== '' && Number.isFinite(Number(rawScore))
-        ? Math.round(Number(rawScore))
-        : null;
-    related.push({
-      id,
-      title: String(row.title ?? '').trim(),
-      titleZh: normalizeNullableText(row.title_zh),
-      sourceName: normalizeNullableText(row.source_name),
-      score,
-    });
-    if (related.length >= safeLimit) {
-      break;
-    }
+  // 多取一条，在每篇文章渲染时再排除自己。版本由回源前的同一次读取确定。
+  const candidateLimit = safeLimit + 1;
+  const edge = cache?.edgeCache;
+  const versioned = edge && new URL(cache.cacheKey.url);
+  const version = versioned && versioned.searchParams.get('__cv');
+  let key: Request | undefined;
+  if (edge && versioned && version) {
+    const url = new URL('/.fathom/related-v1', versioned);
+    url.searchParams.set('__cv', version);
+    url.searchParams.set('pack', targetPack);
+    url.searchParams.set('limit', String(candidateLimit));
+    key = new Request(url);
+    const cached = await edge.match(key).then(hit => hit?.json<RelatedItemSeoLink[]>()).catch(() => null);
+    if (cached) return cached.filter(row => row.id !== itemId).slice(0, safeLimit);
   }
-  return related;
+
+  // 两段分别按评分索引取前几条，避免跨包 CASE 排序扫描所有文章。
+  const select = `
+    SELECT i.id, i.title, a.title_zh, s.name AS source_name, a.score
+    FROM item_analyses a
+    JOIN items i ON i.id = a.item_id
+    LEFT JOIN sources s ON s.id = i.source_id
+    WHERE a.score >= ${ITEM_RELATED_MIN_SCORE}
+      AND LOWER(TRIM(a.verdict)) <> 'skip'
+      AND LOWER(${ITEM_PACK_CODE_SQL})`;
+  const order = `ORDER BY a.score DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
+    LIMIT ?`;
+  const rows = await d1All<Record<string, unknown>>(db, `${select} = LOWER(?) ${order}`, [
+    targetPack, candidateLimit,
+  ]);
+  if (rows.length < candidateLimit) {
+    rows.push(...await d1All<Record<string, unknown>>(db, `${select} <> LOWER(?) ${order}`, [
+      targetPack, candidateLimit - rows.length,
+    ]));
+  }
+  const candidates = rows.map(row => ({
+    id: Number(row.id),
+    title: String(row.title).trim(),
+    titleZh: normalizeNullableText(row.title_zh),
+    sourceName: normalizeNullableText(row.source_name),
+    score: Number(row.score),
+  }));
+  if (edge && key) {
+    await edge.put(key, Response.json(candidates, {
+      headers: { 'Cache-Control': 'public, max-age=1800' },
+    })).catch(() => {});
+  }
+  return candidates.filter(row => row.id !== itemId).slice(0, safeLimit);
 }
 
 export async function queryItemResonanceForSeo(
@@ -242,49 +239,7 @@ export async function queryItemResonanceForSeo(
   if (!item.eventKey) {
     return null;
   }
-  const searchToken = extractSearchToken(item.eventKey);
-  const likePattern = toSqlLikePattern(searchToken);
-  if (!likePattern) {
-    return null;
-  }
-
-  const params: unknown[] = [item.id, likePattern, likePattern];
-  let timeClause = '';
-  if (item.publishedAt) {
-    const anchorMs = Date.parse(item.publishedAt);
-    if (!Number.isNaN(anchorMs)) {
-      const proximityMs = DEFAULT_PROXIMITY_DAYS * 24 * 60 * 60 * 1000;
-      params.push(
-        new Date(anchorMs - proximityMs).toISOString(),
-        new Date(anchorMs + proximityMs).toISOString()
-      );
-      timeClause = `AND COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?`;
-    }
-  }
-
-  const queryText = `
-    SELECT
-      i.id,
-      i.title,
-      i.canonical_url,
-      i.metadata_json,
-      s.name AS source_name,
-      a.verdict
-    FROM items i
-    LEFT JOIN sources s ON s.id = i.source_id
-    LEFT JOIN item_analyses a ON a.item_id = i.id
-    WHERE i.id <> ?
-      AND LOWER(COALESCE(a.verdict, '')) <> 'skip'
-      AND (
-        LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\'
-        OR LOWER(COALESCE(i.metadata_json, '')) LIKE LOWER(?) ESCAPE '\\'
-      )
-      ${timeClause}
-    ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
-    LIMIT 20
-  `;
-
-  const rows = await d1All<Record<string, unknown>>(db, queryText, params);
+  const rows = await queryDetailSiblings(db, item, 20);
   const matchedSiblings: Array<{ id: number; sourceName: string | null }> = [];
   const seenIds = new Set<number>();
 
