@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { app } from '../src/index';
+import { app, LEGACY_ITEM_REDIRECTS } from '../src/index';
 import { resolveCachePolicy } from '../src/lib/edgeCache';
 import {
   injectItemOgTags,
@@ -390,6 +391,140 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
         900, 899, 898, 897, 896, 895, 894, 893,
       ]);
       expect(items[8].id).toBe(700);
+    });
+  });
+
+  describe('旧文章网页的精确跳转', () => {
+    const origin = 'https://radar.manbangbang.com';
+    const assets = { fetch: async () => new Response(SAMPLE_INDEX_HTML) } as unknown as Fetcher;
+    const url = 'https://example.com/原文?b=2&a=1';
+    const digest44 = Uint8Array.from(Buffer.from(
+      '4fab33da78714cc20d4d123fce384cd72a33a76d263d67cd14414a13e7cb4e74', 'hex'
+    )).buffer;
+
+    it('仅核准的 50 组旧号、目标和原文指纹可以单跳，目标不能再是旧号', async () => {
+      const entries = [...LEGACY_ITEM_REDIRECTS];
+      expect(entries).toHaveLength(50);
+      const manifest = entries.map(([from, [to, hash]]) => `${from},${to},${hash}`).join('|');
+      expect(createHash('sha256').update(manifest).digest('hex')).toBe(
+        '3f2ed531774f4876f3d9490f5c1edc21d81b344b305ddadb7c3141e4a7b3bfc5'
+      );
+
+      const { db } = createTestD1({ seedSources: false });
+      const digest = vi.spyOn(crypto.subtle, 'digest');
+      for (const [from, [to, hash]] of entries) {
+        expect(LEGACY_ITEM_REDIRECTS.has(to)).toBe(false);
+        await seedSeoItem(db, { id: to, title: `目标文章 ${to}` });
+        digest.mockResolvedValueOnce(Uint8Array.from(Buffer.from(hash, 'hex')).buffer);
+        const res = await app.fetch(new Request(`${origin}/items/${from}`), { DB: db, ASSETS: assets });
+        expect(res.status, String(from)).toBe(301);
+        expect(res.headers.get('Location')).toBe(`/items/${to}`);
+      }
+    });
+
+    it('旧号 2474 的 GET 和 HEAD 只跳到本站 44，不沿用查询参数或缓存跳转', async () => {
+      const { db } = createTestD1({ seedSources: false });
+      const rawUrl = ` ${url} `;
+      await seedSeoItem(db, { id: 44, title: '当前文章', canonicalUrl: rawUrl });
+      const env = { DB: db, ASSETS: assets };
+      const cache = createMockEdgeCache();
+      Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: cache.cache } });
+      // 用本地示例地址模拟已核准的原文指纹，确保保留原始空格和查询参数顺序。
+      const digest = vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(digest44);
+      for (const method of ['GET', 'HEAD']) {
+        const res = await app.fetch(new Request(`${origin}/items/2474?next=//evil.example`, { method }), env);
+        expect(res.status).toBe(301);
+        expect(res.headers.get('Location')).toBe('/items/44');
+        expect(res.headers.get('Cache-Control')).toBe('no-store');
+        expect(res.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+        expect(await res.text()).toBe('');
+      }
+      expect(digest).toHaveBeenCalledWith('SHA-256', new TextEncoder().encode(rawUrl));
+      expect(cache.match).not.toHaveBeenCalled();
+      expect(cache.put).not.toHaveBeenCalled();
+      const signedIn = await app.fetch(new Request(`${origin}/items/2474`, {
+        headers: { Cookie: 'fathom_session=test' },
+      }), env);
+      expect(signedIn.status).toBe(301);
+      expect(signedIn.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(signedIn.headers.get('Vary')).toBe('Authorization, Cookie');
+      const target = await app.fetch(new Request(`${origin}/items/44`), env);
+      expect(target.status).toBe(200);
+      expect(target.headers.get('X-Fathom-Cache')).toBe('MISS');
+      expect(await target.text()).toContain(`rel="canonical" href="${origin}/items/44"`);
+      const cached = await app.fetch(new Request(`${origin}/items/44`), env);
+      expect(cached.headers.get('X-Fathom-Cache')).toBe('HIT');
+    });
+
+    it('旧号重新占用时展示原记录，即使原记录被过滤也不能跳走', async () => {
+      const { db, adapter } = createTestD1({ seedSources: false });
+      const env = { DB: db, ASSETS: assets };
+      await seedSeoItem(db, { id: 44, title: '目标文章', canonicalUrl: url });
+      await seedSeoItem(db, { id: 2474, title: '原编号的文章' });
+      const digest = vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(digest44);
+      const res = await app.fetch(new Request(`${origin}/items/2474`), env);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain(`rel="canonical" href="${origin}/items/2474"`);
+      adapter.rawDb.exec("UPDATE item_analyses SET verdict = 'skip' WHERE item_id = 2474");
+      const hidden = await app.fetch(new Request(`${origin}/items/2474`), env);
+      expect(hidden.status).toBe(404);
+      expect(hidden.headers.has('Location')).toBe(false);
+      expect(digest).not.toHaveBeenCalled();
+    });
+
+    it('目标缺失、没有分析、被过滤或原文指纹不符均保留 404', async () => {
+      const { db, adapter } = createTestD1({ seedSources: false });
+      const env = { DB: db, ASSETS: assets };
+      const digest = vi.spyOn(crypto.subtle, 'digest');
+      const expectMissing = async () => {
+        const res = await app.fetch(new Request(`${origin}/items/2474`), env);
+        expect(res.status).toBe(404);
+        expect(res.headers.has('Location')).toBe(false);
+        expect(res.headers.get('Cache-Control')).toBe('no-store');
+        expect(await res.text()).toContain('noindex, follow');
+      };
+      await expectMissing();
+      await seedSeoItem(db, { id: 44, title: '另一篇文章', canonicalUrl: url, score: null });
+      await expectMissing();
+      await insertRow(db, 'item_analyses', { item_id: 44, one_liner: '已过滤', verdict: ' sKiP ' });
+      await expectMissing();
+      expect(digest).not.toHaveBeenCalled();
+      adapter.rawDb.exec("UPDATE item_analyses SET verdict = 'skim' WHERE item_id = 44");
+      await expectMissing();
+      expect(digest).toHaveBeenCalledOnce();
+    });
+
+    it('数据库出错时沿用原网页降级，不按静态编号跳转', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const res = await app.fetch(new Request(`${origin}/items/2474`), {
+        DB: createFailingD1(), ASSETS: assets,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.has('Location')).toBe(false);
+      expect(res.headers.get('X-Fathom-Cache')).toBe('BYPASS');
+      expect(await res.text()).toBe(SAMPLE_INDEX_HTML);
+    });
+
+    it('其他编号、非精确路径、API 和写请求不走映射，无关网页不多查库', async () => {
+      const { db } = createTestD1({ seedSources: false });
+      await seedSeoItem(db, { id: 44, title: '目标文章', canonicalUrl: url });
+      const counting = createCountingD1(db);
+      const env = { DB: counting.db, ASSETS: assets };
+      const digest = vi.spyOn(crypto.subtle, 'digest');
+      for (const path of ['/items/2473', '/items/24740', '/items/02474', '/items/%32474', '/items/2474%20']) {
+        counting.reset();
+        const res = await app.fetch(new Request(origin + path), env);
+        expect(res.status, path).toBe(404);
+        expect(counting.getCount()).toBeLessThanOrEqual(1);
+      }
+      const api = await app.fetch(new Request(`${origin}/api/items/2474`), env);
+      expect(api.status).toBe(404);
+      expect(await api.json()).toMatchObject({ error: 'NOT_FOUND' });
+      const post = await app.fetch(new Request(`${origin}/items/2474`, { method: 'POST' }), env);
+      expect(post.headers.has('Location')).toBe(false);
+      const note = await app.fetch(new Request(`${origin}/api/items/2474/note`, { method: 'PUT' }), env);
+      expect(note.status).toBe(401);
+      expect(digest).not.toHaveBeenCalled();
     });
   });
 

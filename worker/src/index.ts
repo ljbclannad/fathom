@@ -19,7 +19,7 @@ import {
   loadModelCatalog,
   queryModelsCatalogUpdatedAt,
 } from './lib/modelsStore';
-import { d1Batch, getD1, nowIso } from './dbD1';
+import { d1Batch, d1First, getD1, nowIso } from './dbD1';
 import {
   buildAssetVersionedCacheKey,
   edgeCacheMiddleware,
@@ -718,6 +718,61 @@ const redirectBareItemsToHome = () =>
 app.on(['GET', 'HEAD'], '/items', redirectBareItemsToHome);
 app.on(['GET', 'HEAD'], '/items/', redirectBareItemsToHome);
 
+// 只收录迁移时已核实的空闲旧号，指纹按 canonical_url 原始 UTF-8 字节计算。
+type LegacyItemRedirect = readonly [targetId: number, urlSha256: string];
+export const LEGACY_ITEM_REDIRECTS: ReadonlyMap<number, LegacyItemRedirect> = new Map([
+  [124, [77, '3ae556345626a1af135da52e354526ddc98dc209626770850823bd25fdaa0925']],
+  [157, [89, '69fbec9981f84b435a9deadb2f44143e2e52e655849d0255056557c8b934cbaf']],
+  [260, [61, '5cc41335d9b90895027decf99700d73ed9d2831495a6e0e31e352c54d3220cfe']],
+  [261, [31, '4e4027f73fb45fbd5f186cabe0adb31d89893153c9a282d98d27a660da1deb9d']],
+  [268, [27, 'dcc51d121573e6a9e96d6e3f63cfb4aea485900eb3c404896b4e0e3b6405a68d']],
+  [273, [110, '7cbcf3136252aa225380ac4e5cf7f2488eec12691c39a4df347563009f60f81e']],
+  [276, [28, '5267a8a9965b2917c3d1e41dd23e71157646a7962c25e75ed8d8c839f4cd7346']],
+  [285, [64, 'd06b63846d7a54293de8a82c7f10b26883452308529ebba61c2b9d9bd71aceda']],
+  [308, [78, '1922d9d520f9ceba156c8955a8a60040d5e2afc0876ccc29f015a1849842ed78']],
+  [309, [102, '03a93e25380255fd32e8b3ef17b2af30d8fa27966c5092852cd46a8e3fe39337']],
+  [315, [83, 'a5e43b1572bfaf36e2648a8679bb6d6c1304267e28a5add3ce5a3d2947a21312']],
+  [324, [82, '13d96f6971fff698ebc53296b5f40ff14d755c304dc9f7e1b703b58e032f85a9']],
+  [326, [18, 'ac7fc762e340cf363a551aaad637aba02dafd3f1545c475c58ddff7d0b6f615e']],
+  [369, [19, '0b22ca37fd3884c923ac214e3cf2efde652c9f3083c83a4b7ec3e12802fdbd51']],
+  [407, [4, 'd6c04b6931fe925ac7165cf7a5e0124af4d0d95d31222aa3942bcbe7af6a11a1']],
+  [459, [3, '05196ec7145b12b92c842e69b2fbbd04ba0e13847d77a9df23cfeec2e6596392']],
+  [508, [104, '00e1094b39c9bd7db4d5a179b1d56173f85c915075057fd3cc64bfbb9b735b11']],
+  [559, [41, '5db6dc603d48729507a4d2e9cc6ca4f9f6939d86b831f3c9af0c83a73b131819']],
+  [853, [30, '8b3f4385e5941a15f758b2d84e9c2fd42e545719375e99a196c1e4f972892f5a']],
+  [1082, [95, 'f840e500fe6ff0f174bd487f8b51bb422cfd5b1aef536a76df1d46b4213f3e64']],
+  [1132, [20, '31b15211a72c299a3e20a60cf9649f046539178dd16240029ee48d0f5fe6e69d']],
+  [1294, [75, '4cebee8e00bfdb0d777c3d233e5e45cf1edb306e3a08ed9decd6c5e5e63e66c5']],
+  [1310, [108, '678a1dbb537494b10e9536b5e44a16cad037cc7d693f55133d9c022cff0dbfc2']],
+  [1328, [12, '426d0015ac9915237d670771b8358e1381d0be7482963a410ca2abd077a2e9fd']],
+  [1357, [51, '4259f931d6d0b1220ee183fe798a3d53f41bd47e5307596adaa78a1dcad084d4']],
+  [1440, [65, '259b49d0f833a9c134c3d34eacbedcbdf0391daaeeaab70e79bdcef26b42dbb0']],
+  [1530, [74, '04f365e3534c7676b173e6b251e1b6d4b1f351ed1e25d357448ca31fe687eb23']],
+  [1557, [26, '5fa8ed454b1399f2c002042ea54b518733df59c4988dd95a9e3f43265bee9457']],
+  [1593, [33, '820179cedc73c6960c32dceeeead0213742e6cc1cbc9ebdfafd0e0f1a0f1f789']],
+  [1621, [76, '69748ed582278ac19b50f77da7481342db8340b5dcbeb1b8a9289c3c9e085552']],
+  [1655, [48, 'fb12ccf47eab03c6ed1a608747170f16bd256db865418c7cb463d6c57dfb74b1']],
+  [1673, [84, '2c802c4c70e69d955f5ef99713964ecf56d89dc04aa0dc4a3d187cd0618b5930']],
+  [1772, [50, '8685b2ba77c31eda1341d23cad9e45e234e686ced4c5fff5866db95f014a7788']],
+  [1926, [42, '101760f18991cee508bc0fd447f31773d6bbca2b37ec0a996ece0310e1e6af6b']],
+  [2048, [1, 'be8df0964f9bf43cee141e8db504ecc61e89802ec8a9907e9bb4f60008f35d33']],
+  [2097, [13, '67626c11204e8ab4f9dea6b14845afa606a4e6a87b259e3358b0e833a76e48a5']],
+  [2098, [14, '52890464b930b8e67fe19c59a1fa2cc44da6553cc815283b74f3861ec4517c8c']],
+  [2127, [47, 'eb973781eaccfab945dcf5dfa19f5450fa7f69144233da610e5c6923f0d47c66']],
+  [2239, [11, '405742c61e44c0a92470f34c5a546b76f8721ac0a55914d2845d359b0e8a99e0']],
+  [2269, [109, '41f69273b0f052fc3017e551b4cf4407a6bb0c4222a50f7ecb33459ef901c0a2']],
+  [2274, [71, '19e5bf25f88546e50c3f756db153a75db2e5425d30f7e0ffda7df64334ee9e84']],
+  [2275, [45, '485b3725f878d0a2ea3e616c21dc54c943f5e826eea4820477d087db0ee87d58']],
+  [2276, [103, 'bcb138e2775990be6991134609da10ff5fd28a9a6e2fe1ffd80cf02ee21f8f94']],
+  [2411, [72, '52cf3ca1129d8ab5cff8560869f786042053fd14dd9d65cd507d1e00c4367302']],
+  [2474, [44, '4fab33da78714cc20d4d123fce384cd72a33a76d263d67cd14414a13e7cb4e74']],
+  [2517, [46, '08aea7ba9a78806882193d243a66e0c875d08dc8f113d68987108361703edcd5']],
+  [2758, [32, 'c50be22723c3b556bcd6a19a80e0422b1140d2316241c47dceb46f2dfa626f47']],
+  [2810, [90, 'ed62d92017d769f7e1531181a6493b06ee17a45e07ef750ed72ee2f3f22a3114']],
+  [2917, [94, '14abc07a730e5b2bb486ba14e5fc771e4ca00b944514047e3d01811855d2356f']],
+  [3232, [101, 'ec7ba34467225292d5006ed82f435c0d304bac13ae61df0a8276502b53c8f0af']],
+]);
+
 // Dynamic per-item Open Graph, JSON-LD & semantic pre-render for GET /items/:id
 // Returns real HTTP 404 (noindex, follow + semantic nav) for invalid, missing, or skip items.
 // Versioned by current ASSETS index.html bundle hash so redeploys never serve stale JS chunks.
@@ -753,6 +808,37 @@ app.get('/items/:id', async (c) => {
   const baseHtmlRes = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url)));
   if (!baseHtmlRes.ok) {
     return baseHtmlRes;
+  }
+
+  const legacy = LEGACY_ITEM_REDIRECTS.get(itemId);
+  if (legacy && c.env.DB && new URL(c.req.url).pathname === `/items/${itemId}`) {
+    const [targetId, expectedHash] = legacy;
+    // 同次读取先排除任何占用旧号的记录（包括 skip）。不能确认时沿用原网页逻辑。
+    const target = await d1First<{ canonical_url: string; verdict: string }>(
+      c.env.DB,
+      `SELECT i.canonical_url, a.verdict
+       FROM items i JOIN item_analyses a ON a.item_id = i.id
+       WHERE i.id = ? AND NOT EXISTS (SELECT 1 FROM items WHERE id = ?)`,
+      [targetId, itemId]
+    ).catch(() => null);
+    const verdict = target?.verdict.trim().toLowerCase();
+    if (target && verdict && verdict !== 'skip') {
+      const bytes = new TextEncoder().encode(target.canonical_url);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+      if (hash === expectedHash) {
+        return new Response(null, {
+          status: 301,
+          headers: {
+            Location: `/items/${targetId}`,
+            'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'no-store',
+            Vary: 'Authorization, Cookie',
+            'X-Fathom-Cache': 'BYPASS',
+            ...HTML_SECURITY_HEADERS,
+          },
+        });
+      }
+    }
   }
 
   const baseHtml = await baseHtmlRes.text();
