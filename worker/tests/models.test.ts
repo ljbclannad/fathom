@@ -231,6 +231,8 @@ describe('Consumer-friendly New Models Quick Guide (/api/models & /models SEO)',
 
   describe('GET /api/models HTTP endpoint & edge caching', () => {
     it('serves GET /api/models with Cache-Control, canonical cache key, MISS -> HIT, and auth bypass', async () => {
+      // 新品按发布月份滚动计算，缓存用例固定在样例目录的更新日。
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse(MODEL_CATALOG_UPDATED_AT));
       expect(resolveCachePolicy('/api/models')).toEqual({
         maxAge: 300,
         sMaxAge: 3600,
