@@ -137,6 +137,22 @@ afterEach(() => {
   }
 });
 
+it('0005 增量迁移保留原告警和成功时间，不回填历史条目', async () => {
+  const { db } = createDb();
+  await applyAllMigrations(db);
+  for (const migration of ['0003_content_cache.sql', '0004_feed_tasks.sql']) {
+    await db.exec(readFileSync(resolve(migrationsDir, migration), 'utf8'));
+  }
+  await db.exec(`INSERT INTO items(id, canonical_url, title, status) VALUES (1, 'https://example.test', '旧文', 'analyzed');
+    INSERT INTO item_analyses(item_id, one_liner, score) VALUES (1, '摘要', 90);
+    INSERT INTO task_status(task, status, updated_at, last_success_at, failures)
+    VALUES ('indexNow', 'partial', '2027-01-01', '2026-12-31', 1);`);
+  await db.exec(readFileSync(resolve(migrationsDir, '0005_indexnow_queue.sql'), 'utf8'));
+  expect(await d1First(db, 'SELECT status, issue, last_success_at, failures FROM task_status'))
+    .toEqual({ status: 'partial', issue: 'history', last_success_at: '2026-12-31', failures: 1 });
+  expect(await d1All(db, 'SELECT * FROM indexnow_queue')).toEqual([]);
+});
+
 describe('D1 migrations (0001_init + 0002_seed_sources)', () => {
   it('executes cleanly on a fresh SQLite database and creates the full V1-V9 schema', async () => {
     const { db } = createDb();

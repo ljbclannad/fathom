@@ -6,6 +6,7 @@ import {
   HEALTH_CACHE_POLICY,
   isTruthyQueryFlag,
 } from '../lib/edgeCache';
+import { INDEXNOW_MAX_ATTEMPTS, parseIndexNowBase } from '../lib/indexnow';
 import type { AppEnv, HealthStatus, TaskStatus } from '../types';
 
 export const healthRoutes = new Hono<AppEnv>();
@@ -50,19 +51,28 @@ healthRoutes.get('/', async (c) => {
     dbUp = !!schema;
     if (schema?.count) schemaVersion = String(schema.count);
     const now = Date.now();
-    const rows = await d1All<TaskStatus & { queued: number }>(db,
+    const host = parseIndexNowBase(c.env)?.host ?? '';
+    const rows = await d1All<TaskStatus & { queued: number; cooldown: number; exhausted: number }>(db,
       `SELECT task, CASE
           WHEN status = 'running' AND lease_until <= ? THEN 'stale'
           WHEN task = 'hourly' AND updated_at < ? THEN 'stale'
           WHEN task IN ('models', 'cleanup') AND updated_at < ? THEN 'stale'
           ELSE status END AS status,
-        updated_at AS updatedAt, last_success_at AS lastSuccessAt, failures,
+        updated_at AS updatedAt, last_success_at AS lastSuccessAt, failures, issue, run_id AS runId,
+        CASE WHEN task = 'indexNow' THEN (SELECT next_allowed_at FROM indexnow_sites WHERE host = ?) END AS cooldown,
+        CASE WHEN task = 'indexNow' THEN (SELECT COUNT(*) FROM indexnow_queue
+          WHERE host = ? AND submitted_at IS NULL AND attempts >= ?) END AS exhausted,
         (SELECT COUNT(*) FROM fetch_candidates q JOIN sources s ON s.id = q.source_id
          WHERE s.enabled = 1) AS queued
        FROM task_status ORDER BY task`,
       [new Date(now).toISOString(), new Date(now - 2 * 3_600_000).toISOString(),
-        new Date(now - 26 * 3_600_000).toISOString()]);
-    tasks = rows.map(({ queued, ...task }) => task);
+        new Date(now - 26 * 3_600_000).toISOString(), host, host, INDEXNOW_MAX_ATTEMPTS]);
+    tasks = rows.map(({ queued, cooldown, exhausted, ...task }) => {
+      if (task.task !== 'indexNow') return task;
+      const retryAt = cooldown && task.failures > exhausted && task.status === 'partial'
+        ? new Date(cooldown).toISOString() : null;
+      return { ...task, exhausted, retryAt };
+    });
     schedule = {
       batchSize: resolveCronBatchSize(c.env),
       maxNewItems: resolveCronMaxNewItems(c.env),
@@ -73,7 +83,9 @@ healthRoutes.get('/', async (c) => {
     // 未应用任务迁移或数据库不可用时，未知状态不能视作空闲。
   }
   const degraded = !dbUp || !tasks || tasks.some(t =>
-    t.status === 'error' || t.status === 'partial' || t.status === 'stale'
+    t.status === 'error' || t.status === 'stale' ||
+    (t.status === 'partial' && t.task !== 'indexNow' &&
+      !((t.task === 'fetch' || t.task === 'hourly') && t.issue === 'source'))
   );
 
   const status: HealthStatus = {
@@ -89,7 +101,7 @@ healthRoutes.get('/', async (c) => {
     timestamp: new Date().toISOString(),
   };
 
-  if (degraded || pipelineRunning) {
+  if (degraded || pipelineRunning || tasks?.some(t => t.status === 'partial')) {
     c.header('X-Fathom-Skip-Cache', '1');
     c.header('Cache-Control', 'no-store');
     if (forceLive) {

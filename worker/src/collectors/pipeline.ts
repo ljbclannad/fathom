@@ -50,6 +50,8 @@ import { collectWebIndex } from './webIndex';
 type DbRow = Record<string, unknown>;
 
 const SOURCE_CONCURRENCY = 3;
+const HN_RETRY_TIMEOUT_MS = 8_000;
+const HN_RETRY_WINDOW_MS = 30_000;
 const FETCH_LEASE_MS = 15 * 60_000;
 const RETRY_DELAY_MS = 60 * 60_000;
 const RETRY_WINDOW_MS = 24 * RETRY_DELAY_MS;
@@ -82,6 +84,8 @@ export const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 export interface RunFetchCycleOptions {
   scheduledTime?: number;
+  runId?: string;
+  indexNowHost?: string;
   sourceId?: number;
   batchSize?: number;
   maxNewItems?: number;
@@ -240,10 +244,11 @@ async function analyzeAndPersist(
   env: WorkerEnv,
   itemRow: DbRow,
   dbOverride?: D1Database,
-  budget?: SubrequestBudget
+  budget?: SubrequestBudget,
+  indexNowHost?: string
 ): Promise<VerificationResult | null> {
   try {
-    return await analyzeAndPersistOrThrow(env, itemRow, dbOverride, budget);
+    return await analyzeAndPersistOrThrow(env, itemRow, dbOverride, budget, indexNowHost);
   } catch {
     return null;
   }
@@ -280,7 +285,8 @@ function buildVerifiableAndSecurity(itemRow: DbRow): {
 async function persistVerificationResult(
   db: D1Database,
   itemId: number,
-  result: VerificationResult
+  result: VerificationResult,
+  indexNowHost?: string
 ): Promise<void> {
   const highlightsZhText =
     result.highlightsZh.length > 0 ? toJsonText(result.highlightsZh) : null;
@@ -288,7 +294,7 @@ async function persistVerificationResult(
     result.highlightsEn.length > 0 ? toJsonText(result.highlightsEn) : null;
   const analyzedAt = nowIso();
 
-  await d1Batch(db, [
+  const statements: D1Statement[] = [
     {
       sql: `INSERT INTO item_analyses (
           item_id,
@@ -347,21 +353,30 @@ async function persistVerificationResult(
       sql: `UPDATE items SET status = 'analyzed' WHERE id = ?`,
       params: [itemId],
     },
-  ]);
+  ];
+  // 让调度中断后已提交的分析也能补投，不增加 D1 往返。
+  if (indexNowHost && isPubliclyIndexableItem(result)) {
+    statements.push({
+      sql: 'INSERT OR IGNORE INTO indexnow_queue(host, item_id) VALUES (?, ?)',
+      params: [indexNowHost, itemId],
+    });
+  }
+  await d1Batch(db, statements);
 }
 
 async function analyzeAndPersistOrThrow(
   env: WorkerEnv,
   itemRow: DbRow,
   dbOverride?: D1Database,
-  budget?: SubrequestBudget
+  budget?: SubrequestBudget,
+  indexNowHost?: string
 ): Promise<VerificationResult> {
   const db = dbOverride ?? getD1(env);
   const { itemId, verifiable, securityReport } = buildVerifiableAndSecurity(itemRow);
 
   try {
     const result = await analyzeItem(verifiable, securityReport, env);
-    await persistVerificationResult(db, itemId, result);
+    await persistVerificationResult(db, itemId, result, indexNowHost);
     return result;
   } catch (err) {
     if (!budget || budget.trySpend()) {
@@ -495,7 +510,7 @@ export async function runFetchCycle(
   const lock = await d1First(db,
     `INSERT INTO task_status (task, status, updated_at, lease_until)
      VALUES ('fetch', 'running', ?, ?)
-     ON CONFLICT(task) DO UPDATE SET status = 'running',
+     ON CONFLICT(task) DO UPDATE SET status = 'running', issue = NULL, run_id = NULL,
        updated_at = excluded.updated_at, lease_until = excluded.lease_until
      WHERE lease_until IS NULL OR lease_until <= excluded.updated_at
      RETURNING task`, [startedAt, leaseUntil]);
@@ -524,40 +539,53 @@ export async function runFetchCycle(
     const sources = sourceRows.map(mapSourceRow);
     const attempts: { id: number; error: string | null }[] = [];
     const statements: D1Statement[] = [];
+    const llmEnabled = Boolean(env.FATHOM_LLM_API_KEY?.trim());
+    const minSubrequestsForItem = llmEnabled ? MIN_SUBREQUESTS_FOR_NEW_ITEM : 2;
+    const retryDeadline = Date.now() + HN_RETRY_WINDOW_MS;
+    const collected = [];
     for (let i = 0; i < sources.length; i += SOURCE_CONCURRENCY) {
-      const results = await Promise.all(sources.slice(i, i + SOURCE_CONCURRENCY).map(async source => {
-        if (!budget.trySpend()) return;
-        try {
-          const signals = await runCollectorForSource(source, env);
-          return { source, signals, error: null };
-        } catch (err) {
-          const status = err instanceof Error && err.message.match(/\bHTTP \d{3}\b/)?.[0];
-          const error = err instanceof Error && err.name === 'TimeoutError'
-            ? '抓取超时' : status ? `抓取失败（${status}）` : '抓取失败';
-          return { source, signals: [], error };
-        }
-      }));
-      for (const result of results) {
-        if (!result) continue;
-        const { source, signals, error } = result;
-        attempts.push({ id: source.id, error });
-        if (error) summary.errors.push(`${source.name}：${error}`);
-        // 同一事务持久化整轮候选和成功时间。只保留未入库网址，避免重复富化。
-        for (const chunk of chunkArray(signals, 10)) {
-          statements.push({
-            sql: `INSERT OR IGNORE INTO fetch_candidates (source_id, canonical_url, signal_json)
-                  SELECT ?, value ->> '$.canonicalUrl', value FROM json_each(?)
-                  WHERE (value ->> '$.canonicalUrl') <> ''
-                    AND NOT EXISTS (SELECT 1 FROM items WHERE canonical_url = (value ->> '$.canonicalUrl'))`,
-            params: [source.id, toJsonText(chunk)],
-          });
-        }
+      const batch = sources.slice(i, i + SOURCE_CONCURRENCY);
+      // 手动指定信源会跳过轮转的选源上限，仍须校验首抓额度。
+      if (!budget.trySpend(batch.length)) break;
+      collected.push(...await Promise.allSettled(batch.map(source => runCollectorForSource(source, env))));
+    }
+    // 先完成所有首抓，整轮只补试一次，并为计划内的分析留足额度。
+    const timedOut = collected.findIndex((result, i) =>
+      sources[i].sourceType.toLowerCase() === 'hn' && result.status === 'rejected' &&
+      result.reason instanceof Error && result.reason.name === 'TimeoutError'
+    );
+    if (timedOut >= 0 && Date.now() + HN_RETRY_TIMEOUT_MS <= retryDeadline &&
+        budget.remaining() > maxNewItems * minSubrequestsForItem && budget.trySpend()) {
+      [collected[timedOut]] = await Promise.allSettled([
+        collectHackerNews(sources[timedOut], HN_RETRY_TIMEOUT_MS),
+      ]);
+    }
+
+    for (const [i, result] of collected.entries()) {
+      const source = sources[i];
+      let error = null;
+      if (result.status === 'rejected') {
+        const err = result.reason;
+        const status = err instanceof Error && err.message.match(/\bHTTP \d{3}\b/)?.[0];
+        error = err instanceof Error && err.name === 'TimeoutError'
+          ? '抓取超时' : status ? `抓取失败（${status}）` : '抓取失败';
+      }
+      const signals = result.status === 'fulfilled' ? result.value : [];
+      attempts.push({ id: source.id, error });
+      if (error) summary.errors.push(`${source.name}：${error}`);
+      // 同一事务持久化整轮候选和成功时间。只保留未入库网址，避免重复富化。
+      for (const chunk of chunkArray(signals, 10)) {
+        statements.push({
+          sql: `INSERT OR IGNORE INTO fetch_candidates (source_id, canonical_url, signal_json)
+                SELECT ?, value ->> '$.canonicalUrl', value FROM json_each(?)
+                WHERE (value ->> '$.canonicalUrl') <> ''
+                  AND NOT EXISTS (SELECT 1 FROM items WHERE canonical_url = (value ->> '$.canonicalUrl'))`,
+          params: [source.id, toJsonText(chunk)],
+        });
       }
     }
     summary.sourcesProcessed = attempts.length;
     const fetchFailures = summary.errors.length;
-    const llmEnabled = Boolean(env.FATHOM_LLM_API_KEY?.trim());
-    const minSubrequestsForItem = llmEnabled ? MIN_SUBREQUESTS_FOR_NEW_ITEM : 2;
     const capacity = Math.min(maxNewItems, Math.floor(budget.remaining() / minSubrequestsForItem));
     const sourceFilter = sourceId === null ? 's.enabled = 1' : 's.id = ?';
     const sourceParams = sourceId === null ? [] : [sourceId];
@@ -697,7 +725,7 @@ export async function runFetchCycle(
 
       attempted++;
       budget.record(llmEnabled ? 2 : 1);
-      const analysis = await analyzeAndPersist(env, item, db, budget);
+      const analysis = await analyzeAndPersist(env, item, db, budget, options?.indexNowHost);
       if (!analysis) {
         summary.errors.push(`条目 #${item.id} 分析写入失败`);
         continue;
@@ -711,14 +739,19 @@ export async function runFetchCycle(
 
     const allFailed = !summary.itemsAnalyzed && (attempted > 0 || fetchFailures === attempts.length);
     summary.status = !summary.errors.length ? 'ok' : allFailed ? 'error' : 'partial';
+    if (summary.status === 'partial' && fetchFailures === 1 && attempts.length > 1 && summary.errors.length === 1) {
+      summary.issue = 'source';
+    }
     return summary;
   } finally {
     const finishedAt = nowIso();
     await d1Run(db,
       `UPDATE task_status SET status = ?, updated_at = ?, lease_until = NULL, failures = ?,
+         issue = ?, run_id = ?,
          last_success_at = CASE WHEN ? = 'ok' THEN ? ELSE last_success_at END
        WHERE task = 'fetch' AND lease_until = ?`,
-      [summary.status, finishedAt, summary.errors.length, summary.status, finishedAt, leaseUntil]);
+      [summary.status, finishedAt, summary.errors.length, summary.issue ?? null, options?.runId ?? null,
+        summary.status, finishedAt, leaseUntil]);
   }
 }
 

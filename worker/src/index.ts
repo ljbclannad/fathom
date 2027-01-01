@@ -19,7 +19,7 @@ import {
   loadModelCatalog,
   queryModelsCatalogUpdatedAt,
 } from './lib/modelsStore';
-import { d1Batch, d1First, getD1, nowIso } from './dbD1';
+import { d1Batch, d1First, getD1, nowIso, type D1Statement } from './dbD1';
 import {
   buildAssetVersionedCacheKey,
   edgeCacheMiddleware,
@@ -31,7 +31,7 @@ import {
   purgeModelsEdgeCache,
   resolveContentCache,
 } from './lib/edgeCache';
-import { resolveIndexNowKey, submitIndexNowForItems } from './lib/indexnow';
+import { resolveIndexNowTarget, resolveIndexNowKey, submitQueuedIndexNow } from './lib/indexnow';
 import {
   injectItemOgTags,
   parsePositiveItemId,
@@ -970,10 +970,13 @@ export default {
     // 失败直接反馈给调度器。只允许流水线按额度和退避重试，避免整轮重复消耗。
     controller.noRetry?.();
     ctx.waitUntil((async () => {
+      const finalBatch: D1Statement[] = [];
       const states: {
         task: TaskStatus['task'];
         status: 'ok' | 'partial' | 'error';
         failures?: number;
+        issue?: string;
+        runId?: string;
       }[] = [];
       if (controller.cron === DAILY_MODELS_REFRESH_CRON) {
         try {
@@ -1009,41 +1012,36 @@ export default {
           states.push({ task: 'digest', status: 'error' });
         }
 
+        // 队列认领和提交各预留一次，提交结果与任务状态共用最后一次批处理。
+        const target = resolveIndexNowTarget(env);
+        const indexNowHost = 'base' in target ? target.base.host : undefined;
+        if (indexNowHost) initialSubrequests += 2;
+        const runId = crypto.randomUUID();
         const maxNewItems = resolveCronMaxNewItems(env);
         const budget = new SubrequestBudget(DEFAULT_CRON_SUBREQUEST_LIMIT, initialSubrequests);
-        let newPublicItemIds: number[] = [];
+        const hourly: typeof states[number] = { task: 'hourly', runId, status: 'error' };
         let allowHeal = false;
         try {
           const summary = await runFetchCycle(env, {
             scheduledTime,
+            runId,
+            indexNowHost,
             batchSize: resolveCronBatchSize(env),
             maxNewItems,
             subrequestLimit: DEFAULT_CRON_SUBREQUEST_LIMIT,
             initialSubrequests,
             budget,
           });
-          newPublicItemIds = summary.newPublicItemIds ?? [];
           allowHeal = !summary.alreadyRunning && !summary.errors.length &&
             summary.itemsDiscovered + (summary.retries ?? 0) < maxNewItems;
-          states.push({
-            task: 'hourly',
-            status: summary.status ?? (summary.alreadyRunning || summary.errors.length ? 'partial' : 'ok'),
-            failures: summary.errors.length,
-          });
+          hourly.status = summary.status ?? (summary.alreadyRunning || summary.errors.length ? 'partial' : 'ok');
+          hourly.issue = summary.issue;
+          hourly.failures = summary.errors.length;
         } catch {
-          states.push({ task: 'hourly', status: 'error' });
+          hourly.failures = 1;
         }
+        states.push(hourly);
 
-        if (newPublicItemIds.length && budget.trySpend()) {
-          try {
-            const result = await submitIndexNowForItems(env, newPublicItemIds);
-            if (!result.skippedReason) {
-              states.push({ task: 'indexNow', status: result.submitted ? 'ok' : 'partial' });
-            }
-          } catch {
-            states.push({ task: 'indexNow', status: 'partial' });
-          }
-        }
         if (allowHeal) {
           try {
             const result = await healTopRecentBilingualGaps(
@@ -1064,21 +1062,34 @@ export default {
             states.push({ task: 'cleanup', status: 'error' });
           }
         }
+        // 紧邻最终批处理发送，缩短外部响应与确认之间的间隔。
+        if (indexNowHost) {
+          try {
+            await submitQueuedIndexNow(env, null, { finalBatch });
+          } catch {
+            // 内部队列故障随下一轮调度恢复，不覆盖最近一次真实的外部提交结果。
+            hourly.status = 'error';
+            hourly.issue = 'queue';
+            hourly.failures = (hourly.failures ?? 0) + 1;
+          }
+        }
       }
 
       const updatedAt = nowIso();
       const alerts = states.filter(state => state.status !== 'ok');
       if (alerts.length) console.warn('[fathom-worker] 定时任务告警', alerts);
       try {
-        await d1Batch(getD1(env), states.map(({ task, status, failures }) => ({
-          sql: `INSERT INTO task_status (task, status, updated_at, last_success_at, failures)
-                VALUES (?, ?, ?, ?, ?)
+        finalBatch.push(...states.map(({ task, status, failures, issue, runId }) => ({
+          sql: `INSERT INTO task_status (task, status, updated_at, last_success_at, failures, issue, run_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(task) DO UPDATE SET status = excluded.status,
                   updated_at = excluded.updated_at, failures = excluded.failures,
+                  issue = excluded.issue, run_id = excluded.run_id,
                   last_success_at = COALESCE(excluded.last_success_at, task_status.last_success_at)`,
           params: [task, status, updatedAt, status === 'ok' ? updatedAt : null,
-            failures ?? (status === 'ok' ? 0 : 1)],
+            failures ?? (status === 'ok' ? 0 : 1), issue ?? null, runId ?? null],
         })));
+        await d1Batch(getD1(env), finalBatch);
       } catch {
         throw new Error('定时任务状态写入失败');
       }

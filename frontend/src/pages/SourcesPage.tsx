@@ -503,21 +503,40 @@ export function SourcesPage() {
                 )
               ))}
               {tasks?.map(row => {
-                const alert = row.status !== 'ok' && row.status !== 'running';
                 if (row.status === 'ok' && row.task !== 'hourly' && row.task !== 'models') return null;
-                // 同一轮抓取已有调度结果时，只展示一次告警。
-                if (row.task === 'fetch' && alert && hourly && hourly.updatedAt >= row.updatedAt) return null;
+                // 仅合并同一轮同状态的告警，手动抓取和租约过期独立展示。
+                if (row.task === 'fetch' && row.runId && row.runId === hourly?.runId &&
+                    row.status === hourly.status && row.issue === hourly.issue) {
+                  return null;
+                }
+                const external = row.task === 'indexNow' && row.status === 'partial';
+                const sourceWarning = row.status === 'partial' && row.issue === 'source';
+                const alert = row.status !== 'ok' && row.status !== 'running' && !external && !sourceWarning;
+                let label = t(`sources.state.${row.status}`);
+                if (sourceWarning) label = t('sources.singleSource');
+                if (row.issue === 'queue' && row.status === 'error') label = t('sources.indexQueueError');
+                if (external) {
+                  label = row.issue === 'history'
+                    ? t('sources.indexHistory')
+                    : t('sources.indexPending', { count: row.failures });
+                }
                 return (
                   <div
                     key={row.task}
                     role={alert ? 'alert' : 'status'}
-                    className={cn('flex flex-wrap items-center gap-x-3 gap-y-1', alert && 'text-destructive')}
+                    className={cn('flex flex-wrap items-center gap-x-3 gap-y-1',
+                      alert && 'text-destructive', (external || sourceWarning) && 'text-amber-700 dark:text-amber-400')}
                   >
                     <span className="font-medium">
-                      {t(`sources.task.${row.task}`)} · {t(`sources.state.${row.status}`)}
+                      {t(`sources.task.${row.task}`)} · {label}
                     </span>
+                    {external && row.issue?.startsWith('HTTP ') && <span>{row.issue}</span>}
+                    {external && row.issue === 'timeout' && <span>{t('sources.indexTimeout')}</span>}
+                    {external && row.issue === 'network' && <span>{t('sources.indexNetwork')}</span>}
+                    {external && row.retryAt && <span>{t('sources.indexRetry', { time: formatDateTime(row.retryAt, locale) })}</span>}
+                    {external && !!row.exhausted && <span>{t('sources.indexExhausted', { count: row.exhausted })}</span>}
                     <span>{formatDateTime(row.updatedAt, locale)}</span>
-                    {alert && (
+                    {(alert || external || sourceWarning) && (
                       <span>{row.lastSuccessAt
                         ? t('sources.taskSuccess', { time: formatDateTime(row.lastSuccessAt, locale) })
                         : t('sources.neverFetched')}</span>

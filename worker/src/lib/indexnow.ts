@@ -1,3 +1,4 @@
+import { d1Batch, getD1, type D1Statement } from '../dbD1';
 import { DEFAULT_PUBLIC_BASE_URL, SITEMAP_MIN_SCORE, stripTrailingSlashes } from '../seo';
 import type { WorkerEnv } from '../types';
 
@@ -22,6 +23,8 @@ export interface IndexNowPayload {
 }
 
 export type IndexNowSkipReason =
+  | 'cooldown'
+  | 'busy'
   | 'disabled'
   | 'invalid_key'
   | 'invalid_base_url'
@@ -37,6 +40,8 @@ export interface IndexNowSubmitResult {
   urlCount: number;
   urls: string[];
   error?: string;
+  retryAt?: number;
+  issue?: string;
 }
 
 export interface IndexNowSubmitOptions {
@@ -87,6 +92,14 @@ export function resolveIndexNowBaseUrl(
     return stripTrailingSlashes(configured);
   }
   return DEFAULT_PUBLIC_BASE_URL;
+}
+
+export function parseIndexNowBase(env: Partial<WorkerEnv>, explicitBaseUrl?: string): URL | null {
+  try {
+    return new URL(resolveIndexNowBaseUrl(env, explicitBaseUrl));
+  } catch {
+    return null;
+  }
 }
 
 export function isNonProductionHost(hostname: string): boolean {
@@ -245,53 +258,32 @@ function isMockedFetchFunction(fn: unknown): boolean {
   return typeof candidate.mock === 'object' || candidate._isMockFunction === true;
 }
 
+export function resolveIndexNowTarget(
+  env: Partial<WorkerEnv>,
+  options: IndexNowSubmitOptions = {}
+): { base: URL; key: string } | { skippedReason: IndexNowSkipReason } {
+  if (!isIndexNowEnabled(env)) return { skippedReason: 'disabled' };
+  const key = resolveIndexNowKey(env);
+  if (!key) return { skippedReason: 'invalid_key' };
+  const base = parseIndexNowBase(env, options.baseUrl);
+  if (!base) return { skippedReason: 'invalid_base_url' };
+  if (base.protocol !== 'https:' || isNonProductionHost(base.hostname)) {
+    return { skippedReason: 'non_production_host' };
+  }
+  if (!options.fetchImpl && isRunningInTestEnvironment() && !isMockedFetchFunction(globalThis.fetch)) {
+    return { skippedReason: 'test_env_without_mock_fetch' };
+  }
+  return { base, key };
+}
+
 export async function submitIndexNowForItems(
   env: Partial<WorkerEnv>,
   itemIds: readonly number[],
   options: IndexNowSubmitOptions = {}
 ): Promise<IndexNowSubmitResult> {
-  if (!isIndexNowEnabled(env)) {
-    return {
-      submitted: false,
-      skippedReason: 'disabled',
-      urlCount: 0,
-      urls: [],
-    };
-  }
-
-  const key = resolveIndexNowKey(env);
-  if (!key) {
-    return {
-      submitted: false,
-      skippedReason: 'invalid_key',
-      urlCount: 0,
-      urls: [],
-    };
-  }
-
-  const baseUrl = resolveIndexNowBaseUrl(env, options.baseUrl);
-  let parsedBase: URL;
-  try {
-    parsedBase = new URL(baseUrl);
-  } catch {
-    return {
-      submitted: false,
-      skippedReason: 'invalid_base_url',
-      urlCount: 0,
-      urls: [],
-    };
-  }
-
-  if (isNonProductionHost(parsedBase.hostname) || parsedBase.protocol !== 'https:') {
-    return {
-      submitted: false,
-      skippedReason: 'non_production_host',
-      host: parsedBase.host.toLowerCase(),
-      urlCount: 0,
-      urls: [],
-    };
-  }
-
+  const target = resolveIndexNowTarget(env, options);
+  if ('skippedReason' in target) return { ...target, submitted: false, urlCount: 0, urls: [] };
+  const { base: parsedBase, key } = target;
   const payload = buildIndexNowPayload({
     itemIds,
     baseUrl: parsedBase.origin,
@@ -307,17 +299,6 @@ export async function submitIndexNowForItems(
       host: parsedBase.host.toLowerCase(),
       urlCount: 0,
       urls: [],
-    };
-  }
-
-  const hasExplicitFetch = typeof options.fetchImpl === 'function';
-  if (!hasExplicitFetch && isRunningInTestEnvironment() && !isMockedFetchFunction(globalThis.fetch)) {
-    return {
-      submitted: false,
-      skippedReason: 'test_env_without_mock_fetch',
-      host: payload.host,
-      urlCount: payload.urlList.length,
-      urls: payload.urlList,
     };
   }
 
@@ -364,56 +345,141 @@ export async function submitIndexNowForItems(
       };
     }
 
-    const bodySnippet = await response
-      .text()
-      .then((text) => text.trim().slice(0, 200))
-      .catch(() => '');
-
-    console.warn(
-      '[fathom-indexnow] submission rejected',
-      JSON.stringify({
-        event: 'indexnow_push_failed',
-        host: payload.host,
-        urlCount: payload.urlList.length,
-        status: response.status,
-        ...(bodySnippet ? { responseBody: bodySnippet } : {}),
-      })
-    );
-
+    // 上游响应和网络异常可能包含请求内容，只保留状态码和可公开的分类。
+    const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+    const retryAt = /^\d+$/.test(retryAfter)
+      ? Date.now() + Number(retryAfter) * 1000
+      : Date.parse(retryAfter);
+    console.warn('[fathom-indexnow] 提交被拒绝', { status: response.status, urlCount: payload.urlList.length });
     return {
       submitted: false,
       status: response.status,
       host: payload.host,
       urlCount: payload.urlList.length,
       urls: payload.urlList,
-      error: `IndexNow HTTP ${response.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
+      error: `IndexNow HTTP ${response.status}`,
+      issue: `HTTP ${response.status}`,
+      retryAt: Number.isFinite(new Date(retryAt).getTime()) && retryAt > Date.now() ? retryAt : undefined,
     };
-  } catch (err) {
-    const message = timedOut
-      ? `IndexNow request timed out after ${timeoutMs}ms`
-      : err instanceof Error
-        ? err.message
-        : String(err);
-
-    console.warn(
-      '[fathom-indexnow] submission error',
-      JSON.stringify({
-        event: 'indexnow_push_error',
-        host: payload.host,
-        urlCount: payload.urlList.length,
-        timedOut,
-        error: message,
-      })
-    );
-
+  } catch {
+    const issue = timedOut ? 'timeout' : 'network';
+    console.warn('[fathom-indexnow] 提交失败', { issue, urlCount: payload.urlList.length });
     return {
       submitted: false,
       host: payload.host,
       urlCount: payload.urlList.length,
       urls: payload.urlList,
-      error: message,
+      error: timedOut ? '索引提交超时' : '索引提交网络异常',
+      issue,
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export const INDEXNOW_MAX_ATTEMPTS = 4;
+const SITE_INTERVAL_MS = 3_600_000;
+const SITE_LEASE_MS = 60_000;
+const MAX_BACKOFF_MS = 24 * SITE_INTERVAL_MS;
+
+// 显式指定 ID 也必须符合公开门槛。领取时再次检查，避免补投已降分或隐藏的条目。
+const ELIGIBLE_ANALYSIS = `LOWER(TRIM(a.verdict)) <> 'skip' AND a.score >= ${SITEMAP_MIN_SCORE}
+  AND COALESCE(NULLIF(TRIM(a.summary_zh), ''), NULLIF(TRIM(a.summary_en), ''), NULLIF(TRIM(a.one_liner), '')) IS NOT NULL`;
+
+export async function submitQueuedIndexNow(
+  env: WorkerEnv,
+  itemIds: readonly number[] | null,
+  options: { includeHubs?: boolean; finalBatch?: D1Statement[] } = {}
+): Promise<IndexNowSubmitResult> {
+  const empty = { submitted: false, urlCount: 0, urls: [] };
+  const target = resolveIndexNowTarget(env);
+  if ('skippedReason' in target) return { ...empty, ...target };
+  const { host } = target.base;
+  const db = getD1(env);
+  const now = Date.now();
+  const token = crypto.randomUUID();
+  const ids = itemIds === null ? null : JSON.stringify(normalizePositiveItemIds(itemIds));
+  const limit = INDEXNOW_MAX_URLS_PER_BATCH - (options.includeHubs === false ? 0 : 2);
+  // 手动入口只提交所选目标。定时轮询同时领取旧目标，即使本轮没有新增。
+  const pending = `FROM indexnow_queue q JOIN item_analyses a ON a.item_id = q.item_id
+    WHERE q.host = ? AND q.submitted_at IS NULL AND q.attempts < ? AND ${ELIGIBLE_ANALYSIS}
+    ${ids === null ? '' : 'AND q.item_id IN (SELECT value FROM json_each(?))'}`;
+  const params = ids === null ? [host, INDEXNOW_MAX_ATTEMPTS] : [host, INDEXNOW_MAX_ATTEMPTS, ids];
+  const claim: D1Statement[] = [];
+  if (ids !== null) {
+    claim.push({
+      sql: `INSERT OR IGNORE INTO indexnow_queue(host, item_id)
+            SELECT ?, a.item_id FROM json_each(?) j JOIN item_analyses a ON a.item_id = j.value
+            WHERE ${ELIGIBLE_ANALYSIS} ORDER BY CAST(j.key AS INTEGER)`,
+      params: [host, ids],
+    });
+  }
+  claim.push(
+    {
+      sql: `INSERT INTO indexnow_sites(host, lease_token, lease_until)
+            SELECT ?, ?, ? WHERE EXISTS (SELECT 1 ${pending})
+            ON CONFLICT(host) DO UPDATE SET lease_token = excluded.lease_token, lease_until = excluded.lease_until
+            WHERE lease_until <= ? AND next_allowed_at <= ?`,
+      params: [host, token, now + SITE_LEASE_MS, ...params, now, now],
+    },
+    {
+      sql: `SELECT q.item_id ${pending}
+            AND EXISTS (SELECT 1 FROM indexnow_sites WHERE host = ? AND lease_token = ?)
+            ORDER BY q.attempts DESC, q.rowid LIMIT ?`,
+      params: [...params, host, token, limit],
+    },
+    {
+      sql: 'SELECT failures, next_allowed_at, lease_until FROM indexnow_sites WHERE host = ?',
+      params: [host],
+    },
+  );
+  const results = await d1Batch<{
+    item_id: number; failures: number; next_allowed_at: number; lease_until: number;
+  }>(db, claim);
+  const batch = results[results.length - 2].results.map(row => row.item_id);
+  const [site] = results[results.length - 1].results;
+  if (!batch.length) {
+    if (site?.next_allowed_at > now) return { ...empty, skippedReason: 'cooldown', retryAt: site.next_allowed_at };
+    if (site?.lease_until > now) return { ...empty, skippedReason: 'busy' };
+    return { ...empty, skippedReason: 'no_items' };
+  }
+
+  const result = await submitIndexNowForItems(env, batch, { includeHubs: options.includeHubs });
+  const finished = Date.now();
+  const timestamp = new Date(finished).toISOString();
+  const backoff = Math.min(MAX_BACKOFF_MS, SITE_INTERVAL_MS * 2 ** (site.failures + 1));
+  const next = result.submitted ? finished + SITE_INTERVAL_MS
+    : Math.max(finished + SITE_INTERVAL_MS, result.retryAt ?? finished + backoff);
+  if (!result.submitted) result.retryAt = next;
+
+  // 只确认本次实际发出的目标。租约被接管后，旧请求不能覆盖新批次的状态。
+  const outstanding = `FROM indexnow_queue WHERE host = ? AND submitted_at IS NULL AND last_error IS NOT NULL`;
+  const settle: D1Statement[] = [
+    {
+      sql: `UPDATE indexnow_queue SET attempts = attempts + 1, submitted_at = ?, last_error = ?
+            WHERE host = ? AND item_id IN (SELECT value FROM json_each(?))
+              AND EXISTS (SELECT 1 FROM indexnow_sites WHERE host = ? AND lease_token = ?)`,
+      params: [result.submitted ? timestamp : null, result.issue ?? null, host, JSON.stringify(batch), host, token],
+    },
+    {
+      sql: `INSERT INTO task_status(task, status, updated_at, last_success_at, failures, issue)
+            SELECT 'indexNow', CASE WHEN failed = 0 THEN 'ok' ELSE 'partial' END, ?,
+              CASE WHEN failed = 0 THEN ? END, failed,
+              COALESCE(?, (SELECT last_error ${outstanding} ORDER BY attempts, rowid LIMIT 1))
+            FROM (SELECT COUNT(*) AS failed ${outstanding})
+            WHERE EXISTS (SELECT 1 FROM indexnow_sites WHERE host = ? AND lease_token = ?)
+            ON CONFLICT(task) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at,
+              last_success_at = COALESCE(excluded.last_success_at, task_status.last_success_at),
+              failures = excluded.failures, issue = excluded.issue`,
+      params: [timestamp, result.submitted ? timestamp : null, result.issue ?? null, host, host, host, token],
+    },
+    {
+      sql: `UPDATE indexnow_sites SET lease_token = NULL, lease_until = 0, next_allowed_at = ?,
+            failures = CASE WHEN ? THEN 0 ELSE failures + 1 END WHERE host = ? AND lease_token = ?`,
+      params: [next, result.submitted ? 1 : 0, host, token],
+    },
+  ];
+  if (options.finalBatch) options.finalBatch.push(...settle);
+  else await d1Batch(db, settle);
+  return result;
 }

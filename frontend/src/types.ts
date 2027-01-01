@@ -154,6 +154,10 @@ export interface AuthStatus {
 }
 
 export interface TaskStatus {
+  issue?: string | null;
+  runId?: string | null;
+  retryAt?: string | null;
+  exhausted?: number;
   task: 'fetch' | 'hourly' | 'models' | 'digest' | 'cleanup' | 'indexNow' | 'selfHeal';
   status: 'running' | 'ok' | 'partial' | 'error' | 'stale';
   updatedAt: string;
