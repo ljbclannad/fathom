@@ -96,6 +96,49 @@ describe('文章详情的读取保护', () => {
     expect(prepare.mock.calls.every(([q]) => q.includes('content_cache_version'))).toBe(true);
   });
 
+  it.each([
+    'short',
+    'articles/edge-cache-test-2027-01',  // 原 LIKE 模式恰好 50 字节
+    'articles/edge-cache-tests-2027-01', // 多一个字母后为 51 字节
+    'articles/edge-cache_文',            // URL 编码和通配符转义后为 51 字节
+    'articles/2027/01/how-to-cache-article-pages-and-related-signals',
+  ])('详情网页与接口在 D1 的 50 字节模式限制下仍能关联并缓存 %s', async (path) => {
+    const { db, adapter } = createTestD1({ seedSources: false });
+    const sql = adapter.rawDb;
+    // Node 的 SQLite 默认允许 50000 字节。仅模拟 D1 的上限，匹配仍由另一条 SQLite 连接执行。
+    const nativeLike = createTestD1({ migrate: false }).adapter.rawDb.prepare(
+      'SELECT ? LIKE ? ESCAPE ? AS matched'
+    );
+    sql.function('like', { varargs: true }, (pattern, value, escape) => {
+      if (new TextEncoder().encode(String(pattern)).length > 50) {
+        throw new Error('LIKE or GLOB pattern too complex');
+      }
+      return nativeLike.get(value, pattern, escape ?? '\\')?.matched ?? 0;
+    });
+    const url = new URL(path, 'https://example.invalid/').href;
+    sql.prepare(`
+      INSERT INTO items(id, title, canonical_url, metadata_json, raw_content) VALUES
+        (1, '正文', ?, '{}', '原文'),
+        (2, '同一网址', ? || '?utm_source=rss', '{}', ''),
+        (3, '讨论外链', 'https://news.ycombinator.com/item?id=3', json_object('external_url', ?), ''),
+        (4, '不同事件', ? || '-other', '{}', ''),
+        (5, '跳过项', ? || '?utm_source=skip', '{}', '')
+    `).run(url, url, url.replace('example.invalid', 'EXAMPLE.INVALID'), url, url);
+    sql.exec(`INSERT INTO item_analyses(item_id, one_liner, score, verdict) VALUES
+      (2, '摘要', 90, 'skim'), (3, '摘要', 80, 'skim'), (5, '摘要', 99, 'skip')`);
+    useNode(new Map());
+
+    const page = await request(db, '/items/1');
+    expect(page.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(await page.text()).toContain('已在 3 个信源同步出现');
+    const detail = await request(db, '/api/items/1');
+    expect(detail.headers.get('X-Fathom-Cache')).toBe('MISS');
+    expect(await detail.json()).toMatchObject({ rawContent: '原文', relatedSignals: [{ id: 2 }, { id: 3 }] });
+    for (const route of ['/items/1', '/api/items/1']) {
+      expect((await request(db, route)).headers.get('X-Fathom-Cache')).toBe('HIT');
+    }
+  });
+
   it('同包共享的六条公开候选按页面排除自身，鉴权绕过，内容修改立即失效', async () => {
     const { db, adapter } = createTestD1({ seedSources: false });
     adapter.rawDb.exec(`
