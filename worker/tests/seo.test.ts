@@ -899,6 +899,50 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(await queryItemForOg(db, 750)).toBeNull();
     });
 
+    it('推荐先取同包，再按评分、有效时间和编号补足，排除自己、低分和跳过的文章', async () => {
+      const { db, adapter } = createTestD1({ seedSources: false });
+      for (const [id, sourceId, score] of [
+        [1, 1, 100], [2, 1, 70], [3, 1, 69], [4, 2, 98], [5, 2, 98],
+        [6, 2, 98], [7, 2, 99], [8, 2, 100], [9, 1, 80],
+      ]) {
+        await seedSeoItem(db, {
+          id, title: '文章' + id, score, sourceId,
+          packCode: sourceId === 1 ? 'ai_agent' : 'other',
+          publishedAt: id === 4 ? '2026-12-04T00:00:00.000Z' : '2026-12-01T00:00:00.000Z',
+          verdict: id === 8 ? 'SKIP' : 'skim',
+        });
+      }
+      adapter.rawDb.exec(`UPDATE items SET published_at = NULL WHERE id = 4;
+        UPDATE items SET source_id = NULL, metadata_json = '{"pack_code":"AI_AGENT"}' WHERE id = 9;`);
+      const related = await queryRelatedItemsForSeo(db, 1, 'ai_agent');
+      expect(related.map(r => r.id)).toEqual([9, 2, 7, 4, 6]);
+      expect((await queryRelatedItemsForSeo(db, 7, 'other', 2)).map(r => r.id)).toEqual([4, 6]);
+    });
+
+    it('详情网页和接口均核实事件与 ±14 天边界，保留元数据匹配，过滤近似事件及跳过项', async () => {
+      const { db, adapter } = createTestD1({ seedSources: false });
+      const repo = 'https://github.com/example/one_two';
+      for (const [id, date] of [[1, 15], [2, 1], [3, 29], [4, 30], [5, 16], [6, 17]]) {
+        await seedSeoItem(db, {
+          id, sourceId: id, title: '文章' + id, sourceName: '来源' + id, score: 65,
+          canonicalUrl: id === 1 ? repo : 'https://news.ycombinator.com/item?id=' + id,
+          metadata: id === 1 ? {} : { external_url: id === 5 ? repo + '-other' : repo },
+          publishedAt: `2026-12-${String(date).padStart(2, '0')}T12:00:00.000Z`,
+          verdict: id === 6 ? 'skip' : 'skim',
+        });
+      }
+      adapter.rawDb.exec('UPDATE items SET published_at = NULL WHERE id IN (1, 3)');
+      const record = await queryItemForOg(db, 1);
+      expect(await queryItemResonanceForSeo(db, record!)).toEqual({
+        count: 3, sources: ['来源1', '来源3', '来源2'],
+      });
+      const response = await app.fetch(new Request('https://local.test/api/items/1'), { DB: db } as WorkerEnv);
+      const detail = await response.json<ItemCard>();
+      expect(detail.relatedSignals.map(r => r.id)).toEqual([3, 2]);
+      expect(detail.resonanceCount).toBe(3);
+      expect(detail.analysis?.score).toBe(71);
+    });
+
     it('injects robots noindex, follow whether base HTML already has a robots meta or not', () => {
       const htmlWithRobots = injectNotFoundSeoHtml(SAMPLE_INDEX_HTML, 'invalid_id');
       expect(htmlWithRobots).toContain('<meta name="robots" content="noindex, follow" />');
@@ -1062,7 +1106,9 @@ describe('SEO upgrade: dynamic /sitemap.xml, JSON-LD, semantic pre-render for /i
       expect(html1).toContain('/assets/index-BUNDLEV1.js');
       const queriesAfterFirst = counting.getCount();
       expect(queriesAfterFirst).toBeGreaterThanOrEqual(3); // item lookup + related items + resonance lookup
-      expect(mockCache.put).toHaveBeenCalledTimes(1);
+      expect(mockCache.put).toHaveBeenCalledTimes(2);
+      expect([...mockCache.store.keys()].map(key => new URL(key).pathname).sort())
+        .toEqual(['/.fathom/related-v1', '/items/736']);
 
       // 2. 命中时只查询版本，保留四项安全响应头
       const res2 = await app.fetch(new Request('https://radar.manbangbang.com/items/736'), env);

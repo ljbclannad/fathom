@@ -39,6 +39,55 @@ function bindParams(statement: D1PreparedStatement, params: readonly unknown[] =
   return params.length > 0 ? statement.bind(...params) : statement;
 }
 
+// 仅累计当前实例实际收到的行数。冷启动会清零，无法据此推断账户剩余额度。
+const UTC_DAY_MS = 86_400_000;
+const WARN_READS = 3_500_000;
+const REDUCE_READS = 4_000_000;
+export const D1_QUOTA_RETRY_SECONDS = 5 * 60;
+let readDay = -1;
+let localReads = 0;
+let quotaUntil = 0;
+
+export function isD1DailyLimitError(error: unknown): boolean {
+  return error instanceof Error && /daily row (?:read|write) limit/i.test(error.message);
+}
+
+export function reduceDetailReads(): boolean {
+  const now = Date.now();
+  return Math.floor(now / UTC_DAY_MS) === readDay &&
+    (localReads >= REDUCE_READS || now < quotaUntil);
+}
+
+async function observeD1<T extends D1Result | D1Result[]>(execute: () => Promise<T>): Promise<T> {
+  const day = Math.floor(Date.now() / UTC_DAY_MS);
+  if (day !== readDay) {
+    readDay = day;
+    localReads = 0;
+    quotaUntil = 0;
+  }
+  try {
+    const result = await execute();
+    if (readDay !== day) return result;
+    const previous = localReads;
+    for (const statement of Array.isArray(result) ? result : [result]) {
+      localReads += statement.meta.rows_read;
+    }
+    if (previous < REDUCE_READS && localReads >= REDUCE_READS) {
+      console.warn('[fathom-worker] 本实例今日 D1 读取量较高，暂停详情附加查询', { localReads });
+    } else if (previous < WARN_READS && localReads >= WARN_READS) {
+      console.warn('[fathom-worker] 本实例 D1 读取预警，请核对账户用量', { localReads });
+    }
+    return result;
+  } catch (error) {
+    const now = Date.now();
+    if (readDay === day && isD1DailyLimitError(error) && now >= quotaUntil) {
+      quotaUntil = now + D1_QUOTA_RETRY_SECONDS * 1000;
+      console.warn('[fathom-worker] D1 已报告日限额错误，暂时跳过详情附加查询');
+    }
+    throw error;
+  }
+}
+
 /**
  * 查询多行结果。
  */
@@ -47,7 +96,7 @@ export async function d1All<T>(
   sql: string,
   params: readonly unknown[] = []
 ): Promise<T[]> {
-  const result = await bindParams(db.prepare(sql), params).all<T>();
+  const result = await observeD1(() => bindParams(db.prepare(sql), params).all<T>());
   return result.results ?? [];
 }
 
@@ -59,8 +108,9 @@ export async function d1First<T>(
   sql: string,
   params: readonly unknown[] = []
 ): Promise<T | null> {
-  const row = await bindParams(db.prepare(sql), params).first<T>();
-  return row ?? null;
+  // first() 不返回读取计量，复用同一次查询的结果和 meta。
+  const rows = await d1All<T>(db, sql, params);
+  return rows[0] ?? null;
 }
 
 /**
@@ -71,7 +121,7 @@ export async function d1Run<T = Record<string, unknown>>(
   sql: string,
   params: readonly unknown[] = []
 ): Promise<D1Result<T>> {
-  return bindParams(db.prepare(sql), params).run<T>();
+  return observeD1(() => bindParams(db.prepare(sql), params).run<T>());
 }
 
 /**
@@ -84,7 +134,7 @@ export async function d1Batch<T = unknown>(
   const prepared = statements.map(({ sql, params }) =>
     bindParams(db.prepare(sql), params ?? [])
   );
-  return db.batch<T>(prepared);
+  return observeD1(() => db.batch<T>(prepared));
 }
 
 /**

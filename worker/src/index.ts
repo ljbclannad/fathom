@@ -19,7 +19,15 @@ import {
   loadModelCatalog,
   queryModelsCatalogUpdatedAt,
 } from './lib/modelsStore';
-import { d1Batch, d1First, getD1, nowIso, type D1Statement } from './dbD1';
+import {
+  D1_QUOTA_RETRY_SECONDS,
+  d1Batch,
+  d1First,
+  getD1,
+  isD1DailyLimitError,
+  nowIso,
+  type D1Statement,
+} from './dbD1';
 import {
   buildAssetVersionedCacheKey,
   edgeCacheMiddleware,
@@ -55,6 +63,7 @@ import {
   injectSourcesSeoHtml,
   injectWeeklySeoHtml,
   isDefaultHomeSeoRequest,
+  ITEM_RELATED_SSR_LIMIT,
   mapCardToLlmsTxtItem,
   queryDigestSeoData,
   queryEnabledSourceCount,
@@ -67,7 +76,7 @@ import {
 } from './seo';
 import { feedRoutes } from './routes/feed';
 import { healthRoutes } from './routes/health';
-import { itemRoutes } from './routes/items';
+import { allowDetailExtras, itemRoutes } from './routes/items';
 import { libraryRoutes } from './routes/library';
 import { modelsRoutes } from './routes/models';
 import {
@@ -244,6 +253,12 @@ app.use('/api/*', attachUser);
 
 // Global error handler returning structured JSON
 app.onError((err, c) => {
+  if (isD1DailyLimitError(err) && /^\/api\/items\/\d+$/.test(c.req.path)) {
+    c.header('Cache-Control', hasAuthCredentials(c.req.raw) ? 'private, no-store' : 'no-store');
+    c.header('X-Fathom-Cache', 'BYPASS');
+    c.header('Retry-After', String(D1_QUOTA_RETRY_SECONDS));
+    return c.json({ error: 'SERVICE_UNAVAILABLE', message: '文章暂时无法读取，请稍后重试。' }, 503);
+  }
   if (err instanceof HTTPException) {
     return c.json(
       {
@@ -843,9 +858,10 @@ app.get('/items/:id', async (c) => {
 
   const baseHtml = await baseHtmlRes.text();
   const canonicalItemUrl = new URL(`/items/${itemId}`, c.req.url).toString();
-  const { edgeCache, cacheKey } = await resolveHtmlCache(
+  const htmlCache = await resolveHtmlCache(
     c, isAuthenticatedReq, canonicalItemUrl, baseHtmlRes, baseHtml
   );
+  const { edgeCache, cacheKey } = htmlCache;
 
   const cachedResponse = await matchHtmlEdgeCache(edgeCache, cacheKey);
   if (cachedResponse) {
@@ -854,17 +870,32 @@ app.get('/items/:id', async (c) => {
 
   let item: ItemOgRecord | null = null;
   let dbFailed = false;
+  let complete = false;
   try {
     const sql = getD1(c.env);
     item = await queryItemForOg(sql, itemId);
-    if (item) {
-      const [relatedItems, resonance] = await Promise.all([
-        queryRelatedItemsForSeo(sql, item.id, item.packCode).catch(() => []),
-        queryItemResonanceForSeo(sql, item).catch(() => null),
+    if (item && allowDetailExtras(c.req.raw)) {
+      const [related, resonance] = await Promise.allSettled([
+        queryRelatedItemsForSeo(sql, item.id, item.packCode, ITEM_RELATED_SSR_LIMIT, htmlCache),
+        queryItemResonanceForSeo(sql, item),
       ]);
-      item = { ...item, relatedItems, resonance };
+      if (related.status === 'fulfilled') item.relatedItems = related.value;
+      if (resonance.status === 'fulfilled') item.resonance = resonance.value;
+      complete = related.status === 'fulfilled' && resonance.status === 'fulfilled';
     }
   } catch (err) {
+    if (isD1DailyLimitError(err)) {
+      return new Response('文章暂时无法读取，请稍后重试。', {
+        status: 503,
+        headers: {
+          'Cache-Control': isAuthenticatedReq ? 'private, no-store' : 'no-store',
+          'X-Fathom-Cache': 'BYPASS',
+          'Retry-After': String(D1_QUOTA_RETRY_SECONDS),
+          Vary: 'Authorization, Cookie',
+          ...HTML_SECURITY_HEADERS,
+        },
+      });
+    }
     dbFailed = true;
     console.warn(`[fathom-worker] Dynamic OG lookup failed for /items/${itemId}:`, err);
   }
@@ -906,12 +937,12 @@ app.get('/items/:id', async (c) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': cacheControl,
       Vary: 'Authorization, Cookie',
-      'X-Fathom-Cache': edgeCache ? 'MISS' : 'BYPASS',
+      'X-Fathom-Cache': edgeCache && complete ? 'MISS' : 'BYPASS',
       ...HTML_SECURITY_HEADERS,
     },
   });
 
-  if (edgeCache) {
+  if (edgeCache && complete) {
     await storeHtmlEdgeCache(c, edgeCache, cacheKey, response, HTML_EDGE_CACHE_CONTROL);
   }
 

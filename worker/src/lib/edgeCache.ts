@@ -159,6 +159,8 @@ export function buildCanonicalCacheKey(rawUrl: string): Request {
   const url = new URL(rawUrl);
   url.pathname = normalizePathname(url.pathname);
   url.hash = '';
+  // 详情接口只按路径中的编号取数，跟踪参数无需拆分缓存。
+  if (NUMERIC_ITEM_PATH_PATTERN.test(url.pathname)) url.search = '';
 
   const normalizedEntries: Array<[string, string]> = [];
   for (const [key, rawValue] of url.searchParams.entries()) {
@@ -328,6 +330,7 @@ export const edgeCacheMiddleware: MiddlewareHandler<AppEnv> = async (c, next) =>
   // STRICT auth bypass: authenticated GET requests never read or write caches.default
   if (hasAuthCredentials(c.req.raw)) {
     await next();
+    c.header('X-Fathom-Skip-Cache', undefined);
     c.header('Cache-Control', 'private, no-store');
     c.header('X-Fathom-Cache', 'BYPASS');
     return;
