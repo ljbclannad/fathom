@@ -43,6 +43,76 @@ afterEach(() => {
 });
 
 describe('跨轮抓取和分析预算', () => {
+  it('有积压的 32 个源与空队列源按到期顺序轮转，慢源仍能追加新候选并推进旧队列', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    for (let id = 1; id <= 54; id++) {
+      await seed(db, id);
+      await insertRow(db, 'source_attempts', {
+        source_id: id, attempted_at: new Date(NOW - (id <= 34 ? 25 : 2) * HOUR),
+      });
+      // 34 个超期源中 32 个积压 144 条，其余 20 个源中 3 个积压 5 条。
+      const queued = id <= 32 ? (id <= 16 ? 5 : 4) : ({ 35: 2, 36: 2, 37: 1 }[id] ?? 0);
+      for (let n = 0; n < queued; n++) {
+        const canonicalUrl = `https://example.test/${id}/old-${n}`;
+        await insertRow(db, 'fetch_candidates', {
+          source_id: id, canonical_url: canonicalUrl,
+          signal_json: JSON.stringify({ canonicalUrl, title: '旧候选' + n }),
+        });
+      }
+    }
+    const completed: number[] = [];
+    vi.mocked(fetch).mockImplementation(async input => {
+      const id = Number(String(input).split('/').pop());
+      if (id === 1) await new Promise(resolve => setTimeout(resolve, 5));
+      completed.push(id);
+      return new Response((id <= 32 ? ['old-0', 'new', 'new'] : ['new']).map(path =>
+        `<a href="${input}/${path}">测试文章标题</a>`).join(''));
+    });
+    for (let tick = 0; tick < 6; tick++) {
+      vi.setSystemTime(NOW + tick * HOUR);
+      const budget = new SubrequestBudget(36, 4);
+      const result = await runFetchCycle({ ASSETS, DB: db }, { budget });
+      expect(result.sourcesProcessed).toBe(10);
+      expect(result.itemsAnalyzed).toBe(6);
+      expect(budget.consumed).toBeLessThanOrEqual(36);
+      if (tick === 0) {
+        expect(completed.indexOf(1)).toBeGreaterThan(completed.indexOf(2));
+        expect(await d1First(db, 'SELECT COUNT(*) AS n FROM fetch_candidates WHERE source_id = 1'))
+          .toEqual({ n: 5 });
+        expect(await d1First(db, 'SELECT canonical_url FROM items WHERE source_id = 1'))
+          .toEqual({ canonical_url: 'https://example.test/1/old-0' });
+      }
+    }
+    expect(vi.mocked(fetch).mock.calls.slice(0, 54).map(([input]) => String(input)))
+      .toEqual(Array.from({ length: 54 }, (_, i) => `https://example.test/${i + 1}`));
+    expect(await d1First(db, "SELECT COUNT(*) AS n FROM items WHERE canonical_url LIKE '%/old-0' AND source_id <= 32"))
+      .toEqual({ n: 32 });
+    expect(await d1First(db, "SELECT COUNT(*) AS n FROM fetch_candidates WHERE canonical_url LIKE '%/new' AND source_id <= 32"))
+      .toEqual({ n: 32 });
+  });
+
+  it('持续新增时每源最多积压十五条，重复网址不占余量，满队列继续抓取并保留队首', async () => {
+    const { db } = createTestD1({ seedSources: false });
+    await seed(db);
+    vi.mocked(fetch).mockImplementation(async () => new Response(
+      Array.from({ length: 10 }, (_, n) =>
+        `<a href="/story-${n < 5 ? n : Date.now() + n}">测试文章标题</a>`).join('')
+    ));
+    for (let tick = 0; tick < 3; tick++) {
+      vi.setSystemTime(NOW + tick * HOUR);
+      const summary = await runFetchCycle({ ASSETS, DB: db }, { maxNewItems: 0 });
+      expect(summary.sourcesProcessed).toBe(1);
+      expect(await d1First(db, 'SELECT COUNT(*) AS n FROM fetch_candidates'))
+        .toEqual({ n: tick === 0 ? 10 : 15 });
+    }
+    vi.setSystemTime(NOW + 3 * HOUR);
+    await runFetchCycle({ ASSETS, DB: db });
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(await d1First(db, 'SELECT canonical_url FROM items ORDER BY id LIMIT 1'))
+      .toEqual({ canonical_url: 'https://example.test/story-0' });
+    expect(await d1First(db, 'SELECT COUNT(*) AS n FROM fetch_candidates')).toEqual({ n: 12 });
+  });
+
   it('十源各三条，首轮六源，五轮处理完已从上游消失的三十条', async () => {
     const { db } = createTestD1({ seedSources: false });
     for (let id = 1; id <= 10; id++) await seed(db, id);

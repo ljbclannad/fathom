@@ -56,6 +56,8 @@ const FETCH_LEASE_MS = 15 * 60_000;
 const RETRY_DELAY_MS = 60 * 60_000;
 const RETRY_WINDOW_MS = 24 * RETRY_DELAY_MS;
 const MAX_ANALYSIS_RETRIES = 2;
+// 按种子信源中最大的一页（HN 15 条）限制每源积压，超限的旧队列只出不进。
+const MAX_QUEUED_PER_SOURCE = 15;
 const REANALYZE_BATCH_CONCURRENCY = 2;
 
 export const DEFAULT_CRON_BATCH_SIZE = 10;
@@ -523,13 +525,11 @@ export async function runFetchCycle(
     const attemptedAt = new Date(now).toISOString();
     const sourceId = options?.sourceId ?? null;
     const limit = Math.min(resolveCronBatchSize(env, options?.batchSize), budget.remaining());
-    // 有待处理候选的源先消化这一轮，再请求下一轮，避免积压无限增长。
     const sourceRows = await d1All<DbRow>(db, sourceId === null
       ? `SELECT s.* FROM sources s LEFT JOIN source_attempts a ON a.source_id = s.id
          WHERE s.enabled = 1
            AND (COALESCE(a.attempted_at, s.last_fetched_at) IS NULL OR
                 unixepoch(?) >= unixepoch(COALESCE(a.attempted_at, s.last_fetched_at)) + 60 * s.fetch_interval_min)
-           AND NOT EXISTS (SELECT 1 FROM fetch_candidates q WHERE q.source_id = s.id)
          ORDER BY COALESCE(a.attempted_at, s.last_fetched_at) ASC NULLS FIRST, s.id
          LIMIT ?`
       : 'SELECT * FROM sources WHERE id = ?',
@@ -579,8 +579,11 @@ export async function runFetchCycle(
           sql: `INSERT OR IGNORE INTO fetch_candidates (source_id, canonical_url, signal_json)
                 SELECT ?, value ->> '$.canonicalUrl', value FROM json_each(?)
                 WHERE (value ->> '$.canonicalUrl') <> ''
-                  AND NOT EXISTS (SELECT 1 FROM items WHERE canonical_url = (value ->> '$.canonicalUrl'))`,
-          params: [source.id, toJsonText(chunk)],
+                  AND NOT EXISTS (SELECT 1 FROM items WHERE canonical_url = (value ->> '$.canonicalUrl'))
+                  AND NOT EXISTS (SELECT 1 FROM fetch_candidates WHERE canonical_url = (value ->> '$.canonicalUrl'))
+                GROUP BY value ->> '$.canonicalUrl' ORDER BY MIN(key)
+                LIMIT MAX(0, ? - (SELECT COUNT(*) FROM fetch_candidates WHERE source_id = ?))`,
+          params: [source.id, toJsonText(chunk), MAX_QUEUED_PER_SOURCE, source.id],
         });
       }
     }
