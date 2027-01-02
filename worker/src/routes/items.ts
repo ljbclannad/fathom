@@ -24,7 +24,6 @@ import {
   extractEventKey,
   extractSearchToken,
   sortItemCards,
-  toSqlLikePattern,
 } from '../lib/clustering';
 import type {
   Analysis,
@@ -678,11 +677,11 @@ export async function queryDetailSiblings(
   item: { id: number; eventKey?: string | null; publishedAt?: string | null },
   limit: number
 ): Promise<Record<string, unknown>[]> {
-  const pattern = toSqlLikePattern(extractSearchToken(item.eventKey));
+  const token = extractSearchToken(item.eventKey);
   const anchor = Date.parse(item.publishedAt ?? '');
-  if (!pattern || !Number.isFinite(anchor)) return [];
+  if (!token?.trim() || !Number.isFinite(anchor)) return [];
   const range = DEFAULT_PROXIMITY_DAYS * MS_PER_DAY;
-  // 先由有效时间索引限定 ±14 天。LIKE 只筛候选，调用方仍核对完整事件标识。
+  // 在 ±14 天内按字面子串筛选，避开 D1 的 LIKE 模式 50 字节上限。调用方仍核对完整事件标识。
   return d1All(db, `
     SELECT i.id, i.source_id, i.canonical_url, i.provenance, i.title, i.metadata_json,
            i.published_at, i.fetched_at, s.name AS source_name,
@@ -692,14 +691,14 @@ export async function queryDetailSiblings(
     LEFT JOIN item_analyses a ON a.item_id = i.id
     WHERE COALESCE(i.published_at, i.fetched_at) BETWEEN ? AND ?
       AND i.id <> ?
-      AND (LOWER(i.canonical_url) LIKE LOWER(?) ESCAPE '\\'
-           OR LOWER(i.metadata_json) LIKE LOWER(?) ESCAPE '\\')
+      AND (INSTR(LOWER(i.canonical_url), LOWER(?)) > 0
+           OR INSTR(LOWER(i.metadata_json), LOWER(?)) > 0)
       AND LOWER(TRIM(COALESCE(a.verdict, ''))) <> 'skip'
     ORDER BY COALESCE(a.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC NULLS LAST, i.id DESC
     LIMIT ?
   `, [
     new Date(anchor - range).toISOString(), new Date(anchor + range).toISOString(),
-    item.id, pattern, pattern, limit,
+    item.id, token, token, limit,
   ]);
 }
 
